@@ -14,7 +14,9 @@ the release plan are in `docs/design.md`.
   they can.
 - C++ code, including what `sacrist new` writes and the sources in the tests,
   follows the
-  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
+  with one exception: a header starts with `#pragma once` and has no include
+  guard.
 - Tests are end-to-end: they run the `sacrist` command line on packages in
   temporary directories, with the real toolchain. Each feature has its own file
   in `tests/`, and `tests/helpers.py` holds what they share.
