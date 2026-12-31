@@ -58,13 +58,15 @@ build.
 - `src/main.cpp`, whatever is in `src/bin/` and the tests, named `*_test.cpp`
   (or `.cc`, `.cxx`, `.c`), are not part of the library. Neither are hidden
   files and directories.
+- The path of a source, from the package root, cannot have a `;`, a `\`, a
+  `$`, a `|` or a line break: CMake and Ninja cannot carry them.
 - The public headers go in `include/<package>/`, with the hyphens of the
   package name turned into `_`: `include/my_project/` for `my-project`. A
   header elsewhere in `include/` gives a warning.
 - `src/` is an include directory for the library and the binary of the package
   only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
-- A package with no `src/main.cpp` is a library alone. A package with headers
-  and no library sources is header-only.
+- A package with no `src/main.cpp` is a library alone. A package with files in
+  `include/` and no library sources is header-only.
 
 The library is static by default, and its code is always position-independent.
 The `[lib]` table of `sacrist.toml` changes that:
@@ -81,7 +83,8 @@ global object, is dropped, unless `whole-archive` is `true`. A shared library
 keeps everything, so the option changes nothing there.
 
 The library is written to `build/dev/`, next to the binary, as `lib<package>.a`
-or `lib<package>.so`.
+or `lib<package>.so`. A build removes from there the binary and the library
+that the package no longer produces.
 
 ## Development
 

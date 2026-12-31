@@ -2,16 +2,23 @@
 
 import pathlib
 
+from sacrist import cmake as cmake_lib
 from sacrist import errors
 from sacrist import package as package_lib
 
 _SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c")
 _HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx")
 
-
-def target(package: package_lib.Package) -> str:
-    """Returns the name of the CMake target of the library of a package."""
-    return f"{package.name}.lib"
+# What CMake or Ninja cannot carry in the path of a source, with the name to
+# give each in an error.
+_UNSUPPORTED = {
+    ";": "';'",
+    "\\": "'\\'",
+    "$": "'$'",
+    "|": "'|'",
+    "\n": "a line break",
+    "\r": "a line break",
+}
 
 
 def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
@@ -29,7 +36,8 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
         or a header-only one.
 
     Raises:
-        errors.SacristError: There is a C++ module among the sources.
+        errors.SacristError: There is a C++ module among the sources, or a
+            source with a path that CMake and Ninja cannot carry.
     """
     src = package.root / "src"
     sources = []
@@ -50,8 +58,50 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
             and relative.parts[0] != "bin"
             and not path.stem.endswith("_test")
         ):
+            _check_path(path.relative_to(package.root).as_posix())
             sources.append(path)
     return sources
+
+
+def has_headers(package: package_lib.Package) -> bool:
+    """Returns whether a package has a file in `include/` or below."""
+    return any(p.is_file() for p in (package.root / "include").rglob("*"))
+
+
+def output_name(
+    package: package_lib.Package, sources: list[pathlib.Path]
+) -> str | None:
+    """Returns the name of the file that the library of a package is built as.
+
+    Args:
+        package: The package.
+        sources: The sources of the library.
+
+    Returns:
+        The name, such as `libnet.a`, or None for a library with no sources,
+        which is built as no file.
+    """
+    if not sources:
+        return None
+    suffix = "so" if package.lib_type == "shared" else "a"
+    return f"lib{package.name}.{suffix}"
+
+
+def link_item(package: package_lib.Package) -> str:
+    """Returns what a binary of a package gives CMake to link to its library.
+
+    Args:
+        package: The package.
+
+    Returns:
+        An argument of `target_link_libraries`.
+    """
+    # A static library only gives the binary the objects that something
+    # refers to, unless the linker is told to take the whole archive. For a
+    # library of another type, CMake links it as if nothing was asked.
+    if package.whole_archive:
+        return f'"$<LINK_LIBRARY:WHOLE_ARCHIVE,{_target(package)}>"'
+    return _target(package)
 
 
 def misplaced_headers(package: package_lib.Package) -> list[str]:
@@ -84,25 +134,22 @@ def cmake(
     package: package_lib.Package,
     sources: list[pathlib.Path],
     output_dir: pathlib.Path,
-    binary_target: str | None,
 ) -> str:
     """Returns the CMake code that defines the library of a package.
 
-    The library is an `INTERFACE` one when it has no sources. The code goes
-    after the one that defines the binary.
+    The library is an `INTERFACE` one when it has no sources.
 
     Args:
         package: The package.
         sources: The sources of the library.
         output_dir: The directory that the library is written to.
-        binary_target: The CMake target of the binary of the package, which
-            is linked to the library. None if the package has no binary.
 
     Returns:
         The CMake code.
     """
-    name = target(package)
-    src = _quoted((package.root / "src").as_posix())
+    name = _target(package)
+    output = cmake_lib.quoted(output_dir.as_posix())
+    src = cmake_lib.quoted((package.root / "src").as_posix())
     include = package.root / "include"
     lines = [""]
     if not sources:
@@ -120,13 +167,15 @@ def cmake(
                 'set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")'
             )
         lines.append(f"add_library({name} {package.lib_type.upper()}")
-        lines += [f"  {_quoted(source.as_posix())}" for source in sources]
+        lines += [
+            f"  {cmake_lib.quoted(source.as_posix())}" for source in sources
+        ]
         lines += [
             ")",
             f"set_target_properties({name} PROPERTIES",
             f'  OUTPUT_NAME "{package.name}"',
-            f"  ARCHIVE_OUTPUT_DIRECTORY {_quoted(output_dir.as_posix())}",
-            f"  LIBRARY_OUTPUT_DIRECTORY {_quoted(output_dir.as_posix())}",
+            f"  ARCHIVE_OUTPUT_DIRECTORY {output}",
+            f"  LIBRARY_OUTPUT_DIRECTORY {output}",
             "  POSITION_INDEPENDENT_CODE ON",
             ")",
             f"target_include_directories({name} PRIVATE {src})",
@@ -135,24 +184,28 @@ def cmake(
     if include.is_dir():
         lines.append(
             f"target_include_directories({name} {scope} "
-            f"{_quoted(include.as_posix())})"
+            f"{cmake_lib.quoted(include.as_posix())})"
         )
-    if binary_target is not None:
-        # A static library only gives the binary the objects that something
-        # refers to, unless the linker is told to take the whole archive.
-        whole = (
-            sources and package.whole_archive and package.lib_type == "static"
-        )
-        linked = f'"$<LINK_LIBRARY:WHOLE_ARCHIVE,{name}>"' if whole else name
-        lines += [
-            f"target_include_directories({binary_target} PRIVATE {src})",
-            f"target_link_libraries({binary_target} PRIVATE {linked})",
-        ]
     return "\n".join(lines) + "\n"
 
 
-def _quoted(text: str) -> str:
-    """Returns the text as a quoted argument of a CMake command."""
-    for special in ("\\", '"', "$"):
-        text = text.replace(special, "\\" + special)
-    return f'"{text}"'
+def _target(package: package_lib.Package) -> str:
+    """Returns the name of the CMake target of the library of a package."""
+    return f"{package.name}.lib"
+
+
+def _check_path(path: str) -> None:
+    """Checks that CMake and Ninja can carry the path of a source.
+
+    Args:
+        path: The path, from the root of the package.
+
+    Raises:
+        errors.SacristError: The path has a character that is not supported.
+    """
+    found = {name for text, name in _UNSUPPORTED.items() if text in path}
+    if found:
+        raise errors.SacristError(
+            f"{path}: the path of a source cannot have "
+            + " or ".join(sorted(found))
+        )

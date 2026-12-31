@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-from sacrist import errors, library
+from sacrist import cmake, errors, library
 from sacrist import package as package_lib
 
 _PROFILE = "dev"
@@ -30,6 +30,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 _BINARY = """
 add_executable({target} {main})
 set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
+target_include_directories({target} PRIVATE {src})
+target_link_libraries({target} PRIVATE {library})
 """
 
 
@@ -50,7 +52,7 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
     """
     has_binary = package.main.is_file()
     sources = library.find_sources(package)
-    if not (has_binary or sources or (package.root / "include").is_dir()):
+    if not (has_binary or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
             "do library sources in src/ or headers in include/"
@@ -65,17 +67,26 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
     build_dir = output_dir / ".cmake" / "build"
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
-        cxx=package.cxx, output_dir=_quoted(output_dir.as_posix())
+        cxx=package.cxx, output_dir=cmake.quoted(output_dir.as_posix())
     )
-    binary_target = f"{package.name}.bin.{package.name}" if has_binary else None
-    if binary_target is not None:
+    cmakelists += library.cmake(package, sources, output_dir)
+    if has_binary:
         cmakelists += _BINARY.format(
-            target=binary_target,
+            target=f"{package.name}.bin.{package.name}",
             name=package.name,
-            main=_quoted(package.main.as_posix()),
+            main=cmake.quoted(package.main.as_posix()),
+            src=cmake.quoted((package.root / "src").as_posix()),
+            library=library.link_item(package),
         )
-    cmakelists += library.cmake(package, sources, output_dir, binary_target)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
+
+    # The output directory only holds what the package produces now, and not
+    # what an earlier build left there.
+    binary = output_dir / package.name if has_binary else None
+    produced = {binary and binary.name, library.output_name(package, sources)}
+    for name in (package.name, f"lib{package.name}.a", f"lib{package.name}.so"):
+        if name not in produced:
+            (output_dir / name).unlink(missing_ok=True)
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -101,7 +112,7 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
     )
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
-    return output_dir / package.name if has_binary else None
+    return binary
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
@@ -123,13 +134,6 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
-
-
-def _quoted(text: str) -> str:
-    """Returns the text as a quoted argument of a CMake command."""
-    for special in ("\\", '"', "$"):
-        text = text.replace(special, "\\" + special)
-    return f'"{text}"'
 
 
 def _write_if_changed(path: pathlib.Path, content: str) -> None:

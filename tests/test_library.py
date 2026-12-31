@@ -6,8 +6,8 @@ import subprocess
 import helpers
 
 _GREETING_H = """\
-#ifndef HELLO_GREETING_H_
-#define HELLO_GREETING_H_
+#ifndef HELLO_INCLUDE_HELLO_GREETING_H_
+#define HELLO_INCLUDE_HELLO_GREETING_H_
 
 #include <string>
 
@@ -17,7 +17,7 @@ std::string Greeting();
 
 }  // namespace hello
 
-#endif  // HELLO_GREETING_H_
+#endif  // HELLO_INCLUDE_HELLO_GREETING_H_
 """
 
 _GREETING_CC = """\
@@ -43,8 +43,8 @@ int main() {
 
 # A registry of names, and a main that prints whatever is in it.
 _REGISTRY_H = """\
-#ifndef HELLO_REGISTRY_H_
-#define HELLO_REGISTRY_H_
+#ifndef HELLO_INCLUDE_HELLO_REGISTRY_H_
+#define HELLO_INCLUDE_HELLO_REGISTRY_H_
 
 #include <string>
 #include <vector>
@@ -59,7 +59,7 @@ struct Registration {
 
 }  // namespace hello
 
-#endif  // HELLO_REGISTRY_H_
+#endif  // HELLO_INCLUDE_HELLO_REGISTRY_H_
 """
 
 _REGISTRY_CC = """\
@@ -143,12 +143,12 @@ def test_sources_in_subdirectories_use_the_private_headers_in_src(
     _write(
         package,
         "src/words.h",
-        "#ifndef WORDS_H_\n"
-        "#define WORDS_H_\n"
+        "#ifndef HELLO_SRC_WORDS_H_\n"
+        "#define HELLO_SRC_WORDS_H_\n"
         "\n"
         'inline constexpr char kWord[] = "private";\n'
         "\n"
-        "#endif  // WORDS_H_\n",
+        "#endif  // HELLO_SRC_WORDS_H_\n",
     )
     _write(
         package,
@@ -252,8 +252,8 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
     _write(
         package,
         "include/hello/answer.h",
-        "#ifndef HELLO_ANSWER_H_\n"
-        "#define HELLO_ANSWER_H_\n"
+        "#ifndef HELLO_INCLUDE_HELLO_ANSWER_H_\n"
+        "#define HELLO_INCLUDE_HELLO_ANSWER_H_\n"
         "\n"
         "namespace hello {\n"
         "\n"
@@ -262,7 +262,7 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
         "\n"
         "}  // namespace hello\n"
         "\n"
-        "#endif  // HELLO_ANSWER_H_\n",
+        "#endif  // HELLO_INCLUDE_HELLO_ANSWER_H_\n",
     )
     helpers.write_main(
         package,
@@ -287,7 +287,9 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
     )
     helpers.write_main(
         package,
-        '#include "hello/answer.h"\n\nint main() { return hello::Question(); }\n',
+        '#include "hello/answer.h"\n'
+        "\n"
+        "int main() { return hello::Question(); }\n",
     )
 
     with_source = helpers.sacrist("run", cwd=package)
@@ -488,3 +490,214 @@ def test_a_library_type_that_does_not_exist_is_refused(
     assert "sacrist.toml" in built.stderr
     assert '"static"' in built.stderr and '"shared"' in built.stderr
     assert "Traceback" not in built.stderr
+
+
+def test_main_uses_a_private_header_that_includes_another_from_src(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(
+        package,
+        "src/numbers/seven.h",
+        "#ifndef HELLO_SRC_NUMBERS_SEVEN_H_\n"
+        "#define HELLO_SRC_NUMBERS_SEVEN_H_\n"
+        "\n"
+        "inline constexpr int kSeven = 7;\n"
+        "\n"
+        "#endif  // HELLO_SRC_NUMBERS_SEVEN_H_\n",
+    )
+    # A header only finds this path if `src/` is searched: it is not next to
+    # the header itself.
+    _write(
+        package,
+        "src/sums/fourteen.h",
+        "#ifndef HELLO_SRC_SUMS_FOURTEEN_H_\n"
+        "#define HELLO_SRC_SUMS_FOURTEEN_H_\n"
+        "\n"
+        '#include "numbers/seven.h"\n'
+        "\n"
+        "inline constexpr int kFourteen = kSeven + kSeven;\n"
+        "\n"
+        "#endif  // HELLO_SRC_SUMS_FOURTEEN_H_\n",
+    )
+    helpers.write_main(
+        package,
+        '#include "sums/fourteen.h"\n\nint main() { return kFourteen; }\n',
+    )
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode == 14, ran.stderr
+
+
+def test_a_shared_library_is_linked_with_lld(tmp_path: pathlib.Path) -> None:
+    package = _new_package(tmp_path)
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write('\n[lib]\ntype = "shared"\n')
+    _write(package, "include/hello/greeting.h", _GREETING_H)
+    _write(package, "src/greeting.cpp", _GREETING_CC)
+    built = helpers.sacrist("build", cwd=package)
+    assert built.returncode == 0, built.stderr
+    (shared,) = _built(package, "libhello.so")
+
+    # A linker leaves its name in the comment section of what it links.
+    comment = subprocess.run(
+        ["readelf", "--string-dump=.comment", shared],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+    assert "LLD" in comment
+
+
+def test_whole_archive_changes_nothing_in_a_shared_library(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write('\n[lib]\ntype = "shared"\nwhole-archive = true\n')
+    _write(package, "include/hello/registry.h", _REGISTRY_H)
+    _write(package, "src/registry.cpp", _REGISTRY_CC)
+    _write(package, "src/plugin.cpp", _registering_source("plugin"))
+    helpers.write_main(package, _REGISTRY_MAIN)
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "plugin\n"
+
+
+def _outputs(package: pathlib.Path) -> set[str]:
+    """Returns the names of the files in the output directory of a package."""
+    return {
+        p.name for p in (package / "build" / "dev").iterdir() if p.is_file()
+    }
+
+
+def test_the_library_of_the_other_type_does_not_stay_after_a_change_of_type(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    manifest = (package / "sacrist.toml").read_text(encoding="utf-8")
+    _write(package, "include/hello/greeting.h", _GREETING_H)
+    _write(package, "src/greeting.cpp", _GREETING_CC)
+    helpers.write_main(package, _GREETING_MAIN)
+    helpers.sacrist("build", cwd=package)
+    assert _outputs(package) == {"hello", "libhello.a"}
+
+    _write(package, "sacrist.toml", manifest + '\n[lib]\ntype = "shared"\n')
+    shared = helpers.sacrist("build", cwd=package)
+
+    assert shared.returncode == 0, shared.stderr
+    assert _outputs(package) == {"hello", "libhello.so"}
+
+    _write(package, "sacrist.toml", manifest)
+    static = helpers.sacrist("build", cwd=package)
+
+    assert static.returncode == 0, static.stderr
+    assert _outputs(package) == {"hello", "libhello.a"}
+
+
+def test_the_library_does_not_stay_after_its_last_source_is_removed(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/one.cpp", "int One() { return 1; }\n")
+    helpers.sacrist("build", cwd=package)
+    assert _outputs(package) == {"hello", "libhello.a"}
+
+    (package / "src" / "one.cpp").unlink()
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert _outputs(package) == {"hello"}
+
+
+def test_the_binary_does_not_stay_after_main_is_removed(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/one.cpp", "int One() { return 1; }\n")
+    helpers.sacrist("build", cwd=package)
+    assert _outputs(package) == {"hello", "libhello.a"}
+
+    (package / "src" / "main.cpp").unlink()
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert _outputs(package) == {"libhello.a"}
+
+
+def test_a_source_with_a_name_that_cmake_cannot_carry_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    cases = (
+        ("c;d.cpp", "';'"),
+        ("n\\o.cpp", "'\\'"),
+        ("$<q>.cpp", "'$'"),
+        ("a|b.cpp", "'|'"),
+    )
+    for index, (name, unsupported) in enumerate(cases):
+        package = _new_package(tmp_path, f"hello{index}")
+        _write(package, f"src/{name}", "int One() { return 1; }\n")
+
+        built = helpers.sacrist("build", cwd=package)
+
+        assert built.returncode == 1
+        assert f"src/{name}" in built.stderr
+        assert f"cannot have {unsupported}" in built.stderr
+        assert "CMake" not in built.stderr
+        assert "Traceback" not in built.stderr
+
+
+def test_sources_with_other_unusual_names_are_built(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    names = ('a "b".cpp', "a#b.cpp", "a<b>.cpp", "é.cpp")
+    for index, name in enumerate(names):
+        _write(
+            package, f"src/{name}", f"int F{index}() {{ return {index}; }}\n"
+        )
+    helpers.write_main(
+        package,
+        "int F0();\n"
+        "int F1();\n"
+        "int F2();\n"
+        "int F3();\n"
+        "\n"
+        "int main() { return F0() + F1() + F2() + F3(); }\n",
+    )
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode == 6, ran.stderr
+
+
+def test_an_include_directory_with_no_files_is_nothing_to_build(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+    (package / "include" / "hello").mkdir(parents=True)
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 1
+    assert "nothing to build" in built.stderr
+    assert "Traceback" not in built.stderr
+
+
+def test_whole_archive_changes_nothing_in_a_header_only_library(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write("\n[lib]\nwhole-archive = true\n")
+    _write(package, "include/hello/greeting.h", "// No declarations.\n")
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "Hello, world!\n"
