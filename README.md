@@ -8,8 +8,8 @@ sacrist compiles nothing itself. It fetches the dependencies, generates a CMake
 project and has CMake build it, with Ninja and Clang.
 
 **Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
-work for a package with a library, a single binary or both, in the `dev` and
-`release` profiles.
+work for a package with a library, one or more binaries or both, in the `dev`
+and `release` profiles.
 
 The design and the release plan are in [docs/design.md](docs/design.md).
 
@@ -51,6 +51,7 @@ sacrist run           # builds, then runs the binary
 sacrist run -- a b    # whatever follows -- goes to the program
 sacrist build --release   # builds the binary in build/release/
 sacrist run --release     # builds in release, then runs the binary
+sacrist run --bin tool    # runs one binary of a package that has several
 ```
 
 `build` and `run` work from the package root and from any directory below it.
@@ -105,17 +106,17 @@ build.
 
 - Sources are `.cpp`, `.cc`, `.cxx` and `.c` files. A `.cppm` is an error: C++
   modules are not supported.
-- `src/main.cpp`, whatever is in `src/bin/` and the tests, named `*_test.cpp`
-  (or `.cc`, `.cxx`, `.c`), are not part of the library. Neither are hidden
-  files and directories.
+- `src/main.cpp`, whatever is in `src/bin/`, the binaries declared in
+  `[[bin]]` and the tests, named `*_test.cpp` (or `.cc`, `.cxx`, `.c`), are
+  not part of the library. Neither are hidden files and directories.
 - The path of a source, from the package root, cannot have a `;`, a `\`, a
   `$`, a `|` or a line break: CMake and Ninja cannot carry them.
 - The public headers go in `include/<package>/`, with the hyphens of the
   package name turned into `_`: `include/my_project/` for `my-project`. A
   header elsewhere in `include/` gives a warning.
-- `src/` is an include directory for the library and the binary of the package
-  only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
-- A package with no `src/main.cpp` is a library alone. A package with files in
+- `src/` is an include directory for the library and the binaries of the
+  package only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
+- A package with no binary is a library alone. A package with files in
   `include/` and no library sources is header-only.
 
 The library is static by default, and its code is always position-independent.
@@ -127,15 +128,67 @@ type = "shared"       # "static" by default
 whole-archive = true  # false by default
 ```
 
-The binary only takes from a static library the object files that something
+A binary only takes from a static library the object files that something
 refers to. A source that only registers itself, through the constructor of a
 global object, is dropped, unless `whole-archive` is `true`. A shared library
 keeps everything, so the option changes nothing there.
 
 The library is written to the directory of the profile, `build/dev/` or
-`build/release/`, next to the binary, as `lib<package>.a` or `lib<package>.so`.
-A build removes from there the binary and the library that the package no
-longer produces.
+`build/release/`, next to the binaries, as `lib<package>.a` or
+`lib<package>.so`. A build removes from the directory of its profile the
+binaries and the library that the package no longer produces.
+
+### Binaries
+
+```
+hello/
+├── sacrist.toml
+├── src/
+│   ├── main.cpp      # the binary hello
+│   └── bin/
+│       ├── client.cpp    # the binary client
+│       └── server/       # the binary server, made of every source here
+│           ├── main.cpp
+│           └── port.cpp
+└── tools/
+    └── report.cpp    # a binary, once declared in [[bin]]
+```
+
+A package can have several binaries. All of them are built by `sacrist build`,
+each to `<name>` in the directory of the profile, `build/dev/` or
+`build/release/`, and all are linked to the library of the package.
+
+- `src/main.cpp` is the binary with the name of the package.
+- Each source in `src/bin/` is a binary with the name of the file, without
+  its extension.
+- Each directory in `src/bin/` with a `main.cpp` is a binary with the name of
+  the directory. Every source in the directory and below is part of it, and
+  the directory is one of its include directories. A directory with no
+  `main.cpp` is ignored.
+- A `[[bin]]` table of `sacrist.toml` declares a binary anywhere else, with
+  its `name` and the `path` of its source from the package root:
+
+  ```toml
+  [[bin]]
+  name = "report"
+  path = "tools/report.cpp"
+  ```
+
+  The `path` is a source file inside the package. With the `path` of a binary
+  of the cases above, the table gives that binary another name, which is also
+  how a file whose name cannot name a binary gets one. Two tables with the
+  same `path` are an error.
+
+The name of a binary follows the rules of the name of a package: letters,
+digits, `-` and `_`, starting with a letter. Two binaries with the same name
+are an error. Hidden files and directories and the tests, named `*_test.cpp`,
+are not binaries, and the paths of the sources have the limits of those of the
+library.
+
+`sacrist run` runs the binary of a package that has only one. With several,
+`--bin <name>` chooses one; without it, or with a name that no binary has,
+`run` fails and lists the binaries of the package. `--bin` and `--release` go
+together: `sacrist run --release --bin client`.
 
 ### Environment
 
