@@ -80,7 +80,8 @@ _CC = _Tool(
     program="clang",
     version=_CLANG_VERSION,
     minimum=(19,),
-    where="as `clang` in PATH or as the compiler that CC names",
+    where="as `clang` beside the C++ compiler or in PATH, or as the "
+    "compiler that CC names",
     variable="CC",
 )
 _LLD = _Tool(
@@ -124,17 +125,22 @@ class Toolchain:
 
     Attributes:
         cxx: The absolute path of the C++ compiler.
+        cc: The absolute path of the C compiler, or None if the build has
+            no C to compile and `CC` does not choose one.
         environment: The environment to run CMake in.
         ccache: The absolute path of ccache, or None if it is not installed
             or cannot be used.
     """
 
     cxx: pathlib.Path
+    cc: pathlib.Path | None
     environment: dict[str, str]
     ccache: pathlib.Path | None
 
 
-def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
+def check(
+    record: pathlib.Path, build_dir: pathlib.Path, needs_c: bool
+) -> Toolchain:
     """Checks that the tools sacrist builds with are there and recent enough.
 
     A check that passed is remembered, and the tools are only asked for
@@ -152,8 +158,10 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
         record: The file that remembers the check that passed. It is not
             written when the check fails.
         build_dir: The CMake build directory that the record is about. CMake
-            detects the compiler once per build directory, so the directory
-            is removed when the C++ compiler is not the recorded one.
+            detects a compiler once per build directory, so the directory
+            is removed when a compiler is not the recorded one.
+        needs_c: Whether the build has C to compile. Without it, the C
+            compiler is only checked when `CC` chooses one.
 
     Returns:
         The tools to build with.
@@ -162,10 +170,11 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
         errors.SacristError: A tool is missing, too old, does not answer or,
             for a compiler, is not Clang. The message lists every such tool.
     """
-    # Nothing is compiled as C yet, but a wrong CC is still a mistake.
-    looked_up = [_CXX, _CMAKE, _NINJA] + ([_CC] if _CC.chosen else [])
-    paths = {tool: _locate(tool) for tool in looked_up}
+    paths = {tool: _locate(tool) for tool in (_CXX, _CMAKE, _NINJA)}
     cxx = paths[_CXX]
+    # A wrong CC is a mistake even when nothing is compiled as C.
+    if needs_c or _CC.chosen:
+        paths[_CC] = _locate_cc(cxx)
     ccache = _locate(_CCACHE)
 
     recorded = _read(record)
@@ -189,7 +198,10 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
             raise errors.SacristError(f"the toolchain cannot build:{lines}")
         ccache_version = _usable_ccache_version(ccache)
         passed = _identities(paths | {_CCACHE: ccache})
-        if recorded is None or recorded.get(_CXX.key) != passed[_CXX.key]:
+        compilers = [key for key in (_CXX.key, _CC.key) if key in passed]
+        if recorded is None or any(
+            recorded.get(key) != passed[key] for key in compilers
+        ):
             shutil.rmtree(build_dir, ignore_errors=True)
         record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text(
@@ -207,6 +219,7 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
             )
     return Toolchain(
         cxx=cxx,
+        cc=paths.get(_CC),
         environment=environment,
         ccache=ccache if ccache_version else None,
     )
@@ -219,6 +232,24 @@ def _locate(tool: _Tool) -> pathlib.Path | None:
     """
     path = shutil.which(tool.chosen or tool.program)
     return None if path is None else pathlib.Path(os.path.abspath(path))
+
+
+def _locate_cc(cxx: pathlib.Path | None) -> pathlib.Path | None:
+    """Returns the absolute path of the C compiler, or None without one.
+
+    It is the compiler that `CC` names. Otherwise it is the `clang` beside
+    the C++ compiler, so that both are of the same version, and then the one
+    in `PATH`.
+
+    Args:
+        cxx: The path of the C++ compiler, or None if it was not found.
+    """
+    if not _CC.chosen and cxx is not None:
+        for directory in (cxx.parent, cxx.resolve().parent):
+            beside = directory / _CC.program
+            if beside.is_file() and os.access(beside, os.X_OK):
+                return beside
+    return _locate(_CC)
 
 
 def _linker_of(cxx: pathlib.Path) -> pathlib.Path | None:
