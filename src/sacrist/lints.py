@@ -13,6 +13,10 @@ DEFAULT_WARNINGS = ("all", "extra")
 # `c++98-compat` or `error=shadow`. A name cannot hold another flag.
 _WARNING_NAME = re.compile(r"[A-Za-z0-9#][A-Za-z0-9#+=._-]*")
 
+# The names that would make a warning an error, or stop it from being one.
+# Only `deny` decides that.
+_ERROR_SWITCH = re.compile(r"(no-)?error(=.*)?")
+
 _KEYS = ("warnings", "deny")
 
 
@@ -71,6 +75,11 @@ def from_manifest(table: Any) -> Lints:
             raise errors.SacristError(
                 f"{name!r} in [lints] is not the name of a warning: "
                 "use the name without -W, such as 'no-unused-parameter'"
+            )
+        if _ERROR_SWITCH.fullmatch(name):
+            raise errors.SacristError(
+                f"{name!r} cannot be in the warnings of [lints]: "
+                "deny decides whether the warnings are errors"
             )
     deny = table.get("deny", False)
     if not isinstance(deny, bool):

@@ -53,7 +53,9 @@ deny = true
   the default, `["all", "extra"]`, so keep those two in it to add to them. An
   empty list leaves only the warnings that the compiler has on by itself.
 - `deny = true` turns the warnings into errors, so that a build with a warning
-  fails. The default is `false`.
+  fails. The default is `false`. It is the only way to do so, and it covers
+  every warning: `warnings` refuses `error`, `no-error` and their
+  `error=<name>` and `no-error=<name>` forms.
 
 A change takes effect on the next build.
 

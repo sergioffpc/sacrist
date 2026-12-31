@@ -204,3 +204,29 @@ def test_lints_that_is_not_a_table_is_refused(tmp_path: pathlib.Path) -> None:
     assert built.returncode == 1
     assert "sacrist.toml: [lints] must be a table" in built.stderr
     assert "Traceback" not in built.stderr
+
+
+def test_only_deny_decides_whether_warnings_are_errors(
+    tmp_path: pathlib.Path,
+) -> None:
+    switches = {
+        '[lints]\nwarnings = ["all", "error"]\n': "'error'",
+        '[lints]\nwarnings = ["error=unused-variable"]\n': (
+            "'error=unused-variable'"
+        ),
+        '[lints]\nwarnings = ["all", "no-error"]\ndeny = true\n': "'no-error'",
+        '[lints]\nwarnings = ["all", "no-error=unused-variable"]\n'
+        "deny = true\n": "'no-error=unused-variable'",
+    }
+    package = _new_package(tmp_path)
+    for lints, mention in switches.items():
+        _write_manifest(package, lints)
+
+        built = helpers.sacrist("build", cwd=package)
+
+        assert built.returncode == 1, lints
+        assert "sacrist.toml" in built.stderr, lints
+        assert mention in built.stderr, lints
+        assert "deny" in built.stderr, lints
+        assert "Traceback" not in built.stderr, lints
+        assert not (package / "build").exists(), lints
