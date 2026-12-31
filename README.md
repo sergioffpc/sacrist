@@ -36,6 +36,29 @@ sacrist run -- a b    # whatever follows -- goes to the program
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
 
+### Warnings
+
+The `[lints]` table of `sacrist.toml` sets the compiler warnings of the
+package's code:
+
+```toml
+[lints]
+warnings = ["all", "extra", "no-unused-parameter"]
+deny = true
+```
+
+- `warnings` lists the warnings by the name the compiler gives them, without
+  the `-W` of the flag: `"shadow"` switches `-Wshadow` on and
+  `"no-unused-parameter"` switches `-Wunused-parameter` off. The list replaces
+  the default, `["all", "extra"]`, so keep those two in it to add to them. An
+  empty list leaves only the warnings that the compiler has on by itself.
+- `deny = true` turns the warnings into errors, so that a build with a warning
+  fails. The default is `false`. It is the only way to do so, and it covers
+  every warning: `warnings` refuses `error`, `no-error` and their
+  `error=<name>` and `no-error=<name>` forms.
+
+A change takes effect on the next build.
+
 ### Debugging
 
 The `dev` profile builds with debug information. Its paths are relative to the
