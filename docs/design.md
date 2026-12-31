@@ -279,17 +279,28 @@ configuration is not changed:
 
 The compiler gets these flags in this order, with or without ccache. With
 `base_dir`, ccache turns CMake's absolute paths into paths relative to the build
-directory, and the flags map both forms to the same text. This is for a build
-directory in `<root>/build`; in a deeper one, `build` and `..` change to match:
+directory, and the flags map both forms to the same text. `<build>` is CMake's
+build directory relative to the root, and `<up>` is the way back from it, with
+one `..` for each directory of `<build>`:
 
 ```
--fdebug-compilation-dir=build
--fdebug-prefix-map=<root>=..
--fdebug-prefix-map=<root>/build/=
--fmacro-prefix-map=../=
+-fdebug-compilation-dir=<build>
+-fdebug-prefix-map=<root>=<up>
+-fdebug-prefix-map=<root>/<build>/=
+-fmacro-prefix-map=<up>/=
 -fmacro-prefix-map=<root>/=
--fmacro-prefix-map=<root>/build/=
+-fmacro-prefix-map=<root>/<build>/=
 ```
+
+The prototype had its build directory in `<root>/build`, so `<build>` was
+`build` and `<up>` was `..`. sacrist has it in `<root>/build/<profile>/.cmake/build`:
+in the `dev` profile, `<build>` is `build/dev/.cmake/build` and `<up>` is
+`../../../..`. With these values, an object is byte for byte the same in two
+checkouts, with and without ccache as the launcher.
+
+The flags go to the compiler as separate arguments, so a root with spaces works.
+A root with `=` in its path builds, but the compiler splits each map at the
+first `=`: the paths come out wrong and lldb finds no source.
 
 The build directory itself cannot be an include directory, or the objects differ
 without ccache. Generated headers go in a subdirectory.

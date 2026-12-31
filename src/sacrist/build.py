@@ -25,6 +25,7 @@ set(CMAKE_CXX_STANDARD {cxx})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
+add_compile_options({path_flags})
 
 add_executable({target} {main})
 set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
@@ -63,6 +64,9 @@ def build(package: package_lib.Package) -> pathlib.Path:
         name=package.name,
         main=_quoted(package.main.as_posix()),
         output_dir=_quoted(output_dir.as_posix()),
+        path_flags=" ".join(
+            _quoted(flag) for flag in _path_flags(package.root, build_dir)
+        ),
     )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
@@ -91,6 +95,37 @@ def build(package: package_lib.Package) -> pathlib.Path:
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
     return output_dir / package.name
+
+
+def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
+    """Returns the compiler flags that keep the root out of what is built.
+
+    The paths in the debug information and in `__FILE__` become relative to
+    the root, so that an object does not depend on where the package is.
+
+    The compiler runs in the build directory. CMake gives it absolute paths,
+    and ccache gives it paths relative to the build directory. The flags map
+    both forms to the same text, so they are the same with and without
+    ccache. They are in the order that was tested: more than one map can
+    match a path.
+
+    Args:
+        root: The root of the package.
+        build_dir: The build directory of CMake, below the root.
+
+    Returns:
+        The flags, in the order the compiler needs.
+    """
+    down = build_dir.relative_to(root).as_posix()
+    up = "/".join(".." for _ in build_dir.relative_to(root).parts)
+    return [
+        f"-fdebug-compilation-dir={down}",
+        f"-fdebug-prefix-map={root.as_posix()}={up}",
+        f"-fdebug-prefix-map={build_dir.as_posix()}/=",
+        f"-fmacro-prefix-map={up}/=",
+        f"-fmacro-prefix-map={root.as_posix()}/=",
+        f"-fmacro-prefix-map={build_dir.as_posix()}/=",
+    ]
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
