@@ -10,7 +10,7 @@ STRICT = "strict"
 # The presets that `preset` in `[lints]` accepts.
 PRESETS = (STRICT,)
 
-# The strict list of the edition 2027: every warning group of Clang 21,
+# The strict list of the edition 2027: every warning group of Clang 22,
 # which is what `-Weverything` turns on there, except those that
 # `docs/design.md` lists under "Strict preset", each with its reason. The
 # names are those of the compiler, without the `-W` of the flag.
@@ -19,10 +19,11 @@ PRESETS = (STRICT,)
 # the list says by itself what is in it.
 _STRICT_2027_ON = """
     #pragma-messages #warnings CFString-literal CL4
-    IndependentClass-attribute NSObject-attribute aarch64-sme-attributes
+    IndependentClass-attribute NSObject-attribute TU-local-entity-exposure
+    aarch64-sme-attributes
     absolute-value abstract-final-class abstract-vbase-init address
     address-of-packed-member address-of-temporary aix-compat
-    alias-template-in-declaration-name align-mismatch all alloca
+    alias-template-in-declaration-name align-mismatch all alloc-size alloca
     alloca-with-align-alignof always-inline-coroutine ambiguous-delete
     ambiguous-ellipsis ambiguous-macro ambiguous-member-template
     ambiguous-reversed-operator analyzer-incompatible-plugin
@@ -37,7 +38,8 @@ _STRICT_2027_ON = """
     assign-enum assume atimport-in-framework-header atomic-access
     atomic-alignment atomic-implicit-seq-cst atomic-memory-ordering
     atomic-properties atomic-property-with-user-defined-accessor
-    attribute-packed-for-bitfield attribute-statement attribute-warning
+    attribute-packed-for-bitfield attribute-preprocessor-tokens
+    attribute-statement attribute-warning
     attributes auto-decl-extensions auto-disable-vptr-sanitizer
     auto-storage-class auto-var-id availability avr-rtlib-linking-quirks
     backend-plugin backslash-newline-escape bad-function-cast binary-literal
@@ -109,7 +111,8 @@ _STRICT_2027_ON = """
     deprecated-this-capture deprecated-type deprecated-volatile
     deprecated-writable-strings direct-ivar-access disabled-macro-expansion
     distributed-object-modifiers div-by-zero division-by-zero
-    dll-attribute-on-redeclaration dllexport-explicit-instantiation-decl
+    dll-attribute-on-redeclaration dllexport-explicit-instantiation
+    dllexport-explicit-instantiation-decl
     dllimport-static-field-def documentation documentation-deprecated-sync
     documentation-html documentation-pedantic documentation-unknown-command
     dollar-in-identifier-extension double-promotion dtor-name dtor-typedef
@@ -119,7 +122,7 @@ _STRICT_2027_ON = """
     eager-load-cxx-named-modules effc++ elaborated-enum-base
     elaborated-enum-class embedded-directive empty-body empty-decomposition
     empty-init-stmt empty-translation-unit encode-type endif-labels
-    enum-compare enum-compare-conditional enum-compare-switch
+    enum-compare enum-compare-conditional enum-compare-switch enum-compare-typo
     enum-conversion enum-enum-conversion enum-float-conversion
     enum-too-large exceptions excess-initializers excessive-regsave
     exit-time-destructors expansion-to-defined experimental-header-units
@@ -137,8 +140,10 @@ _STRICT_2027_ON = """
     format-type-confusion format-zero-length format=2 fortify-source
     four-char-constants frame-address framework-include-private-from-public
     free-nonheap-object friend-enum function-def-in-objc-container
+    function-effect-redeclarations
     function-effects function-multiversion fuse-ld-path
-    future-attribute-extensions gcc-compat global-constructors global-isel
+    future-attribute-extensions gcc-compat gcc-install-dir-libstdcxx
+    global-constructors global-isel
     gnu gnu-alignof-expression gnu-anonymous-struct
     gnu-array-member-paren-init gnu-auto-type gnu-case-range
     gnu-complex-integer gnu-compound-literal-initializer
@@ -200,11 +205,13 @@ _STRICT_2027_ON = """
     long-long loop-analysis macro-redefined main
     main-attached-to-named-module main-return-type malformed-warning-check
     many-braces-around-scalar-init math-errno-enabled-with-veclib
-    mathematical-notation-identifier-extension max-tokens max-unsigned-zero
+    mathematical-notation-identifier-extension matrix-conversion
+    matrix-conversions max-tokens max-unsigned-zero
     memset-transposed-args memsize-comparison method-signatures microsoft
     microsoft-abstract microsoft-anon-tag microsoft-cast microsoft-charize
     microsoft-comment-paste microsoft-const-init microsoft-cpp-macro
     microsoft-default-arg-redefinition microsoft-drectve-section
+    microsoft-empty-enum
     microsoft-end-of-file microsoft-enum-forward-reference
     microsoft-enum-value microsoft-exception-spec microsoft-exists
     microsoft-explicit-constructor-call microsoft-extra-qualification
@@ -220,7 +227,7 @@ _STRICT_2027_ON = """
     mismatched-new-delete mismatched-parameter-types mismatched-return-types
     mismatched-tags missing-braces missing-constinit missing-declarations
     missing-designated-field-initializers missing-exception-spec
-    missing-field-initializers missing-include-dirs
+    missing-field-initializers missing-format-attribute missing-include-dirs
     missing-method-return-type missing-multilib missing-noescape
     missing-noreturn missing-prototype-for-cc missing-prototypes
     missing-selector-name missing-sysroot
@@ -265,18 +272,22 @@ _STRICT_2027_ON = """
     objc-string-concatenation objc-unsafe-perform-selector
     octal-prefix-extension odr old-style-cast openacc
     openacc-cache-var-inside-loop openacc-confusing-routine-name
-    openacc-deprecated-clause-alias openacc-self-if-potential-conflict
+    openacc-deprecated-clause-alias openacc-extension
+    openacc-self-if-potential-conflict openacc-var-lacks-operation
+    openacc-var-non-const-array
     opencl-unsupported-rgba openmp openmp-51-extensions openmp-clauses
     openmp-extensions openmp-future openmp-loop-form openmp-mapping
     openmp-target openmp-target-exception option-ignored
     ordered-compare-function-pointers out-of-line-declaration
     out-of-scope-function over-aligned overlength-strings
     overloaded-shift-op-parentheses overloaded-virtual override-init
-    override-module overriding-deployment-version overriding-method-mismatch
+    override-module overriding-complex-range overriding-deployment-version
+    overriding-method-mismatch
     overriding-option packed packed-non-pod parentheses parentheses-equality
     partial-availability pass-failed pch-date-time pch-vfs-diff pedantic
     pedantic-core-features pedantic-macros perf-constraint-implies-noexcept
-    pessimizing-move pointer-arith pointer-bool-conversion pointer-compare
+    pessimizing-move pgo-coverage pointer-arith pointer-bool-conversion
+    pointer-compare
     pointer-integer-compare pointer-sign pointer-to-enum-cast
     pointer-to-int-cast pointer-type-mismatch poison-system-directories
     potentially-direct-selector potentially-evaluated-expression
@@ -294,7 +305,8 @@ _STRICT_2027_ON = """
     read-only-types readonly-iboutlet-property receiver-expr
     receiver-forward-class redeclared-class-member
     reduced-bmi-output-overrided redundant-attribute redundant-consteval-if
-    redundant-move redundant-parens register reinterpret-base-class reorder
+    redundant-move redundant-parens reference-tu-local-entity-in-other-tu
+    register reinterpret-base-class reorder
     reorder-ctor reorder-init-list requires-super-attribute
     reserved-attribute-identifier reserved-id-macro reserved-identifier
     reserved-macro-identifier reserved-module-identifier
@@ -306,10 +318,11 @@ _STRICT_2027_ON = """
     semicolon-before-method-body sentinel sequence-point
     serialized-diagnostics shadow shadow-all shadow-field
     shadow-field-in-constructor shadow-field-in-constructor-modified
+    shadow-header
     shadow-ivar shadow-uncaptured-local shift-bool shift-count-negative
     shift-count-overflow shift-negative-value shift-op-parentheses
     shift-overflow shift-sign-overflow shorten-64-to-32 sign-compare
-    sign-conversion signed-enum-bitfield signed-unsigned-wchar
+    sign-conversion signed-enum-bitfield signed-unsigned-wchar simdlen
     single-bit-bitfield-constant-conversion sizeof-array-argument
     sizeof-array-decay sizeof-array-div sizeof-pointer-div
     sizeof-pointer-memaccess slash-u-filename slh-asm-goto
@@ -338,7 +351,8 @@ _STRICT_2027_ON = """
     thread-safety-analysis thread-safety-attributes thread-safety-beta
     thread-safety-pointer thread-safety-precise
     thread-safety-reference thread-safety-reference-return
-    thread-safety-verbose trigraphs type-limits type-safety
+    thread-safety-verbose trigraphs trivial-auto-var-init type-limits
+    type-safety
     typedef-redefinition typename-missing unable-to-open-stats-file
     unaligned-access unaligned-qualifier-implicit-cast
     unavailable-declarations undeclared-selector undef undef-prefix
@@ -361,7 +375,9 @@ _STRICT_2027_ON = """
     unreachable-code-fallthrough unreachable-code-generic-assoc
     unreachable-code-loop-increment unreachable-code-return
     unsafe-buffer-usage unsafe-buffer-usage-in-container
-    unsafe-buffer-usage-in-libc-call unsequenced unsupported-abi
+    unsafe-buffer-usage-in-format-attr-call
+    unsafe-buffer-usage-in-libc-call
+    unsafe-buffer-usage-in-unique-ptr-array-access unsequenced unsupported-abi
     unsupported-abs unsupported-availability-guard unsupported-cb
     unsupported-dll-base-class-template unsupported-floating-point-opt
     unsupported-friend unsupported-gpopt unsupported-nan

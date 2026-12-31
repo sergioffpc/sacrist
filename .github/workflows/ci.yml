@@ -26,7 +26,7 @@ jobs:
       options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
     steps:
       # The toolchain that sacrist drives, as in .devcontainer/Dockerfile.
-      # clang-tools-21 holds diagtool, which a test of the strict preset
+      # clang-tools-22 holds diagtool, which a test of the strict preset
       # lists the warnings of Clang with. In the devcontainer, clang-tidy
       # brings it.
       - name: Install the toolchain
@@ -34,9 +34,10 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
             --no-install-recommends \
-            ca-certificates ccache clang clang-tools-21 clangd cmake curl git \
-            libc++-dev libc++abi-dev libclang-rt-dev lld lldb llvm \
-            ninja-build python3 python3-venv
+            ca-certificates ccache clang-22 clang-tools-22 clangd-22 cmake \
+            curl git libc++-22-dev libc++abi-22-dev libclang-rt-22-dev \
+            lld-22 lldb-22 llvm-22 ninja-build python3 python3-venv
+          ln -s /usr/lib/llvm-22/bin/* /usr/local/bin/
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

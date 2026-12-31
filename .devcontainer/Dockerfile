@@ -1,11 +1,11 @@
 # Development environment of sacrist: Python for the tool itself, and the
-# Clang, lld, CMake, Ninja and ccache that sacrist drives.
+# Clang 22, lld, CMake, Ninja and ccache that sacrist drives.
 
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 FROM docker.io/library/ubuntu:26.04
 
-# clang brings libstdc++, the default standard library. libc++ is there for
+# clang-22 brings libstdc++, the default standard library. libc++ is there for
 # projects that set stdlib = "libc++", and libclang-rt-dev holds the sanitizer
 # runtimes.
 RUN apt-get update \
@@ -13,21 +13,21 @@ RUN apt-get update \
     bash-completion \
     ca-certificates \
     ccache \
-    clang \
-    clang-format \
-    clang-tidy \
-    clangd \
+    clang-22 \
+    clang-format-22 \
+    clang-tidy-22 \
+    clangd-22 \
     cmake \
     curl \
     gh \
     git \
     less \
-    libc++-dev \
-    libc++abi-dev \
-    libclang-rt-dev \
-    lld \
-    lldb \
-    llvm \
+    libc++-22-dev \
+    libc++abi-22-dev \
+    libclang-rt-22-dev \
+    lld-22 \
+    lldb-22 \
+    llvm-22 \
     locales \
     ninja-build \
     openssh-client \
@@ -35,6 +35,10 @@ RUN apt-get update \
     python3 \
     python3-venv \
   && rm -rf /var/lib/apt/lists/*
+
+# The packages only put names such as clang++-22 in PATH, and sacrist looks for
+# clang++.
+RUN ln -s /usr/lib/llvm-22/bin/* /usr/local/bin/
 
 # VS Code passes the LANG of the host to its terminals: without the locale,
 # bash warns on every start.

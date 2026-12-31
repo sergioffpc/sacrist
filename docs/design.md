@@ -19,26 +19,25 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 ## Platform
 
 - Linux on x86-64 and arm64. macOS is untested.
-- Clang only, 21 or later. A `CC` or a `CXX` that points to another compiler is
-  an error.
+- Clang 22 only. A `CC` or a `CXX` that points to another compiler is an error.
 - libstdc++ by default. `stdlib = "libc++"` in the root applies to the whole
   graph.
 - lld as the linker, Ninja as the generator, CMake 3.25 or later.
 - Python 3.11 or later. The only dependency is `tomlkit`, to edit manifests
   without losing comments.
 - sacrist checks the tools before it builds and reports, in one message, every
-  tool that is missing or too old. See [Toolchain check](#toolchain-check).
+  tool that is missing or of another version. See [Toolchain check](#toolchain-check).
 
 ### Toolchain check
 
-| Tool | Minimum | Where sacrist looks for it |
+| Tool | Version | Where sacrist looks for it |
 | --- | --- | --- |
-| Clang | 21 | `clang++` in `PATH`, or the compiler that `CXX` names |
-| Clang, for `.c` sources | 21 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
-| lld | 21 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
-| CMake | 3.25 | `cmake` in `PATH` |
-| Ninja | 1.11 | `ninja` in `PATH` |
-| ccache, optional | 4.11 | `ccache` in `PATH` |
+| Clang | 22 | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 22 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
+| lld | 22 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
+| CMake | 3.25 or later | `cmake` in `PATH` |
+| Ninja | 1.11 or later | `ninja` in `PATH` |
+| ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
 - The check runs before `build` and `run` generate anything. Commands that do
   not build, such as `new`, do not need the tools.
@@ -75,42 +74,12 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   removes the CMake build directory and the package is built from scratch. A
   C compiler that the record does not have yet counts as another one.
 
-#### Where the minimum versions come from
+#### Where the versions come from
 
-**Clang 21** is the Clang that the strict list of the edition 2027 was taken
-from. See [Strict preset](#strict-preset).
-
-- The list names the warnings of Clang 21, and it is the same for every
-  compiler: sacrist does not ask the compiler which names it knows. A Clang
-  that lacks one of them reports `-Wunknown-warning-option`, which the preset
-  turns into an error.
-- Run, with Clang 21.1.8 on x86-64: the compiler accepts every name of the
-  list, in C++ and in C, and the list turns on exactly what `-Weverything`
-  does, less what is left out on purpose.
-- Not run: Clang 20 and older, and Clang 22 and newer. Clang 21 is the only
-  one in the devcontainer. Which names of the list Clang 20 lacks was not
-  looked up either: 21 is the minimum because it is the only Clang that the
-  list was checked against.
-
-Without the preset, the limit would be Clang 19, the first Clang that can use
-the `<expected>` header of libstdc++. This comes from the sources and the
-release notes, and only its last point was run:
-
-- libstdc++ only declares `std::expected` in C++23 and when the compiler says
-  `__cpp_concepts >= 202002L`. This is the condition in the sources of GCC
-  12.1, 13.1, 14.1 and 15.1 (`include/std/expected` up to 13, then the
-  `expected` entry of `include/bits/version.def`).
-- Clang 16.0.6, 17.0.6 and 18.1.8 define `__cpp_concepts` as `201907L`, and
-  Clang 19.1.0 and 20.1.0 as `202002` (`clang/lib/Frontend/InitPreprocessor.cpp`
-  at each release tag). The release notes of Clang 19 say that the change
-  "enables `<expected>` from libstdc++ to work correctly with Clang".
-- Tested, with Clang 21.1.8 and libstdc++ 15 on x86-64: a program that uses
-  `std::expected` builds and runs in C++23. The same program does not compile
-  when `__cpp_concepts` is forced to `201907L`, the value of Clang 18, with the
-  same error as in C++20: `no template named 'expected' in namespace 'std'`.
-
-**lld 21** is the lld of the same LLVM release as the minimum Clang. Nothing
-other than lld 21.1.8 was tested.
+**Clang 22 and lld 22** are the only versions that sacrist supports, and the
+ones that it is tested with. Any other major version is an error. The list of
+the [strict preset](#strict-preset) names the warnings of Clang 22, and with
+another Clang the same list would not mean the same.
 
 **CMake 3.25** is the oldest version that the prototypes ran on.
 
@@ -405,7 +374,7 @@ helps when objects are gone or out of date: after a change of branch, after
   workspace root. For a file generated in the build directory, it is relative to
   that directory.
 
-A prototype with two worktrees confirmed this with ccache 4.12.3 and Clang 21.
+A prototype with two worktrees confirmed this with ccache 4.12.3.
 ccache gets its settings on the command line of the launcher, so the user's
 configuration is not changed:
 
@@ -535,14 +504,14 @@ first build.
 | Exhaustive `match` | `switch-enum`, `covered-switch-default`, `implicit-fallthrough` |
 | No use of uninitialized or dangling values | `uninitialized`, `sometimes-uninitialized`, `conditional-uninitialized`, `uninitialized-const-reference`, `dangling`, `dangling-gsl`, `dangling-capture`, `return-stack-address`, `null-dereference` |
 | `Option` instead of a null pointer | `nullability`, `nullability-completeness`, `nullable-to-nonnull-conversion` |
-| Bounds-checked access | `unsafe-buffer-usage`, `unsafe-buffer-usage-in-libc-call`, `array-bounds-pointer-arithmetic`, `vla`, `alloca` |
+| Bounds-checked access | `unsafe-buffer-usage`, `unsafe-buffer-usage-in-libc-call`, `unsafe-buffer-usage-in-format-attr-call`, `unsafe-buffer-usage-in-unique-ptr-array-access`, `array-bounds-pointer-arithmetic`, `vla`, `alloca` |
 | Data-race freedom | `thread-safety`, `thread-safety-beta` |
 | `#[must_use]`, no shadowing surprises, no dead code | `unused-result`, `unused`, `shadow-all`, `unreachable-code-aggressive` |
 | No mutable global state at start-up or exit | `global-constructors`, `exit-time-destructors` |
-| Checked format strings | `format=2` |
-| Functions that declare their effects | `function-effects` |
+| Checked format strings | `format=2`, `missing-format-attribute` |
+| Functions that declare their effects | `function-effects`, `function-effect-redeclarations` |
 
-The list holds much more than this table: everything else that Clang 21 can
+The list holds much more than this table: everything else that Clang can
 warn about, such as `missing-prototypes`, `comma` and `extra-semi`.
 
 ### What Clang cannot check
@@ -591,17 +560,17 @@ purpose:
 
 ### How the list was made
 
-The list of the edition 2027 is every warning group of Clang 21.1.8, less the
+The list of the edition 2027 is every warning group of Clang 22.1.2, less the
 table below. It is written out in `src/sacrist/editions.py`, one name per group,
 and `-Weverything` is never given to the compiler: what that flag means changes
 with each Clang, and the list of an edition does not.
 
-- `diagtool tree --internal`, which comes with Clang, lists the 1122 groups
+- `diagtool tree --internal`, which comes with Clang, lists the 1148 groups
   that have a name, the diagnostics of each one, and which of those are on by
   default. The one group without a name is `-W` alone, an old spelling of
   `extra`.
 - A group is in the list when at least one of its warnings is not left out.
-  That is 1011 groups. `format=2` is one of them: to Clang it is a group that
+  That is 1033 groups. `format=2` is one of them: to Clang it is a group that
   holds `format`, `format-nonliteral` and `format-security`.
 - A group that is left out, but is inside a group of the list, is switched off
   after it, with its `no-` name. There are 16 of these.
@@ -629,7 +598,7 @@ in every standard that `cxx` accepts.
 
 What contradicts another warning or a supported standard is left out, and so
 is what is not a warning at all. The last two rows are a decision of the
-maintainer, about warnings that a package cannot always satisfy. These are 111
+maintainer, about warnings that a package cannot always satisfy. These are 115
 groups:
 
 | Left out | Why |
@@ -641,10 +610,10 @@ groups:
 | `switch-default` | It asks for a `default` in every `switch`, and `covered-switch-default` refuses one in a `switch` that names every enumerator. The list keeps the second, with `switch-enum`: a new enumerator then breaks the build at each `switch` that has to handle it |
 | `nullability-extension` | It reports every `_Nonnull` and `_Nullable` as an extension, under `pedantic`, and `nullability-completeness` asks for them |
 | `padded`, `padded-bitfield` | They report the padding that the ABI puts in a struct, which is no mistake of the program. A struct of a `long` and a `char` has it in any order of its members |
-| `experimental-lifetime-safety` | An edition has no experimental warnings. In Clang 21 its only diagnostic is a placeholder |
+| `experimental-lifetime-safety`, `experimental-lifetime-safety-permissive`, `experimental-lifetime-safety-strict`, `experimental-lifetime-safety-suggestions`, `experimental-lifetime-safety-intra-tu-suggestions`, `experimental-lifetime-safety-cross-tu-suggestions` | An edition has no experimental warnings. These also report nothing without `-Xclang -fexperimental-lifetime-safety` |
 | `frame-larger-than`, `frame-larger-than=`, `large-by-value-copy` | They are settings, not warnings: each one takes a size, and `-Weverything` gives them none. The first two are an error without it, and the third stands for a limit of 64 bytes |
 | `module-build`, `module-import`, `module-include-translation`, `module-lock`, `module-map`, `module-validation`, `pass`, `pass-analysis`, `pass-missed`, `remark-backend-plugin`, `round-trip-cc1-args`, `sanitize-address`, `search-path-usage`, `sloc-usage` | They hold remarks, not warnings. Clang does not know them as `-W` flags, and `-Weverything` does not turn them on |
-| `abi`, `aggregate-return`, `at-protocol`, `auto-import`, `char-align`, `ctor-dtor-privacy`, `disabled-optimization`, `discard-qual`, `export-unnamed`, `format-y2k`, `future-compat`, `gnu-binary-literal`, `gnu-empty-initializer`, `gnu-offsetof-extensions`, `ignored-pragma-optimize`, `import`, `init-self`, `inline`, `invalid-pch`, `liblto`, `missing-format-attribute`, `nested-externs`, `nonportable-cfstrings`, `old-style-definition`, `overflow`, `preferred-type-bitfield-width`, `redundant-decls`, `return-std-move`, `sign-promo`, `strict-aliasing`, `strict-aliasing=0`, `strict-aliasing=1`, `strict-aliasing=2`, `strict-overflow`, `strict-overflow=0`, `strict-overflow=1`, `strict-overflow=2`, `strict-overflow=3`, `strict-overflow=4`, `strict-overflow=5`, `synth`, `unused-argument`, `volatile-register-var` | They hold nothing: Clang accepts the names, most of them for GCC's sake, and does nothing |
+| `abi`, `aggregate-return`, `at-protocol`, `auto-import`, `char-align`, `ctor-dtor-privacy`, `disabled-optimization`, `discard-qual`, `export-unnamed`, `format-y2k`, `future-compat`, `gnu-binary-literal`, `gnu-empty-initializer`, `gnu-offsetof-extensions`, `ignored-pragma-optimize`, `import`, `init-self`, `inline`, `invalid-pch`, `liblto`, `nested-externs`, `nonportable-cfstrings`, `old-style-definition`, `overflow`, `preferred-type-bitfield-width`, `redundant-decls`, `return-std-move`, `sign-promo`, `strict-aliasing`, `strict-aliasing=0`, `strict-aliasing=1`, `strict-aliasing=2`, `strict-overflow`, `strict-overflow=0`, `strict-overflow=1`, `strict-overflow=2`, `strict-overflow=3`, `strict-overflow=4`, `strict-overflow=5`, `synth`, `unused-argument`, `volatile-register-var` | They hold nothing: Clang accepts the names, most of them for GCC's sake, and does nothing |
 | `weak-vtables` | It cannot be satisfied in header-only code, where a class with virtual functions has no source file to hold its key function |
 | `thread-safety-negative` | It asks for a negative capability on every function that takes a lock, which reaches every caller of that function |
 
@@ -758,10 +727,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 
 ## Open questions
 
-1. Only Clang 21 was run. Clang 21 is the minimum because the strict list was
-   taken from it and checked against it: whether Clang 20 knows every name of
-   the list was not looked up, and neither was what a Clang newer than 21 does
-   with the list. The minimum versions of lld and Ninja are untested too. See
+1. The minimum version of Ninja is untested. See
    [Toolchain check](#toolchain-check).
 2. The exact specification of `sacrist.toml` and `sacrist.lock`.
 3. Which project to migrate in 0.8.

@@ -63,24 +63,25 @@ it. To build projects, it needs these tools:
 
 | Tool | Version | Where sacrist looks for it |
 | --- | --- | --- |
-| Clang | 21 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
-| Clang, for `.c` sources | 21 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
-| lld | 21 or later | `ld.lld` beside Clang, or in `PATH` |
+| Clang | 22 | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 22 | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
+| lld | 22 | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
 
 `sacrist build` and `sacrist run` check them first, and report in one message
-every tool that is missing, too old or does not answer. A check that passed is
+every tool that is missing, of another version or does not answer. A check that passed is
 remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
 and `PATH` changes.
 
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
-On Debian and Ubuntu, the packages are `clang`, `lld`, `cmake` and
-`ninja-build`, with `libc++-dev` and `libc++abi-dev` for
-`stdlib = "libc++"`, and `ccache`. The `.devcontainer/` of this repository
-is a working environment with all of them.
+On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake` and
+`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for
+`stdlib = "libc++"`, and `ccache`. The compiler is then called `clang++-22`,
+so set `CXX=clang++-22`. The `.devcontainer/` of this repository is a working
+environment with all of them.
 
 ### Installing
 
