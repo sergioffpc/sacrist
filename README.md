@@ -36,7 +36,7 @@ every tool that is missing, too old or does not answer. A check that passed is
 remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
 and `PATH` changes.
 
-[ccache](https://ccache.dev) is optional: see
+[ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
 ## Usage
@@ -117,11 +117,15 @@ after the `build` directory was deleted, or in another clone or worktree of the
 same package. Without ccache, the build is the same, only slower, and the
 objects are byte for byte the same.
 
-A package whose path has a `:` in it is built without ccache, which cannot
-handle such a path.
+sacrist needs ccache 4.11 or later, and was tested with 4.12.3. It checks the
+`ccache` it finds together with the other tools. One that is older, fails or
+does not answer is left out: the build goes on without it, and a line that
+starts with `warning: building without ccache` says why. The warning is
+printed when the check runs, not at every build. A package whose path has a
+`:` in it is built without ccache too, which cannot handle such a path.
 
-Installing or removing ccache takes effect on the next build, which compiles
-every source of the package again.
+Installing, removing or replacing ccache takes effect on the next build, which
+compiles every source of the package again.
 
 To turn the cache off, set `CCACHE_DISABLE`:
 
@@ -129,10 +133,25 @@ To turn the cache off, set `CCACHE_DISABLE`:
 CCACHE_DISABLE=1 sacrist build
 ```
 
-The cache is the user's own: sacrist uses the ccache directory, the
-configuration and the size limit that `ccache --show-config` shows, and never
-writes to that configuration. `ccache --show-stats` shows the hits and
-`ccache --clear` empties the cache. sacrist was tested with ccache 4.12.3.
+The variable belongs to ccache, and so do its rules. Any value turns the cache
+off, `true`, `yes` and the empty value included, except the ones that read as
+"false": ccache refuses `0`, `false`, `no` and `disable`, in any case, with an
+"invalid boolean" error, and the build fails. To turn the cache back on, unset
+the variable.
+
+The cache is the user's own: its directory, its size limit and the rest of the
+configuration are those that `ccache --show-config` shows, and sacrist never
+writes to that configuration. For its own builds only, sacrist sets three
+settings on the command line of ccache, which override the configuration file
+and the environment:
+
+| Setting | Value | Overrides |
+| --- | --- | --- |
+| `base_dir` | the package root | `CCACHE_BASEDIR` |
+| `depend_mode` | `true` | `CCACHE_DEPEND`, `CCACHE_NODEPEND` |
+| `absolute_paths_in_stderr` | `true` | `CCACHE_ABSSTDERR`, `CCACHE_NOABSSTDERR` |
+
+`ccache --show-stats` shows the hits and `ccache --clear` empties the cache.
 
 ## Development
 
