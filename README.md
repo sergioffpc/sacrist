@@ -1,5 +1,10 @@
 # sacrist
 
+[![CI](https://github.com/sergioffpc/sacrist/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/sergioffpc/sacrist/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/sergioffpc/sacrist/actions/workflows/codeql.yml/badge.svg?branch=develop)](https://github.com/sergioffpc/sacrist/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sergioffpc/sacrist/badge)](https://scorecard.dev/viewer/?uri=github.com/sergioffpc/sacrist)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 sacrist is a command-line build tool and package manager for C++ projects: a
 manifest, commands to build, test and benchmark, and git dependencies, without
 writing CMake by hand.
