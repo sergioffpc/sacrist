@@ -1,0 +1,47 @@
+[project]
+name = "sacrist"
+version = "0.1.0"
+description = "A build tool and package manager for C++ projects"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+sacrist = "sacrist.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["mypy>=1.14", "pytest>=8", "ruff>=0.9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+# The Google Python Style Guide, as far as ruff can check it.
+[tool.ruff]
+line-length = 80
+extend-include = [
+  ".githooks/commit-msg",
+  ".githooks/pre-commit",
+  ".githooks/pre-merge-commit",
+  ".githooks/pre-push",
+]
+
+[tool.ruff.lint]
+extend-select = ["D", "I", "N"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.ruff.lint.per-file-ignores]
+# Test functions are named after the behaviour they check.
+"tests/*" = ["D103"]
