@@ -63,9 +63,9 @@ it. To build projects, it needs these tools:
 
 | Tool | Version | Where sacrist looks for it |
 | --- | --- | --- |
-| Clang | 19 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
-| Clang, for `.c` sources | 19 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
-| lld | 19 or later | `ld.lld` beside Clang, or in `PATH` |
+| Clang | 21 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 21 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
+| lld | 21 or later | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
 
@@ -202,6 +202,9 @@ The sections below describe one thing each: [profiles](#profiles),
 [the manifest](#manifest), [debugging](#debugging) and
 [the compiler cache](#compiler-cache).
 
+A package that `sacrist new` creates has the [strict preset](#strict-preset):
+its build fails on any compiler warning of a long list.
+
 ### Profiles
 
 `build` and `run` use the `dev` profile: no optimization, with debug
@@ -217,6 +220,7 @@ The `[package]` table of `sacrist.toml` sets both:
 [package]
 name = "hello"
 version = "0.1.0"
+edition = "2027"    # see "Strict preset"
 cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 20 if left out
 stdlib = "libc++"   # or "libstdc++", the default
 ```
@@ -353,7 +357,7 @@ together: `sacrist run --release --bin client`.
 ### Warnings
 
 The `[lints]` table of `sacrist.toml` sets the compiler warnings of the
-package's code:
+package's code. Without a `preset`, it takes a list of warnings:
 
 ```toml
 [lints]
@@ -371,7 +375,77 @@ deny = true
   every warning: `warnings` refuses `error`, `no-error` and their
   `error=<name>` and `no-error=<name>` forms.
 
-A change takes effect on the next build.
+A package with no `[lints]` table gets `all` and `extra`, not as errors. A
+change takes effect on the next build.
+
+### Strict preset
+
+`sacrist new` writes a manifest with the strict preset:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2027"
+cxx = 20
+
+[lints]
+preset = "strict"
+```
+
+- `preset = "strict"` turns on nearly every warning that Clang has, as errors:
+  implicit conversions that lose a value, a `switch` that misses an
+  enumerator, values that may be uninitialized or dangling, indexing and
+  arithmetic on raw pointers, data used without its lock where the code is
+  annotated for it, unused results, shadowed names, unreachable code, global
+  objects with a constructor or a destructor, and much more. `"strict"` is the
+  only preset.
+- `edition` chooses the version of the list, as in Rust. `"2027"` is the first
+  and so far the only edition, and the one of a package that sets none. The
+  list of an edition never changes: a warning that a newer Clang brings comes
+  with a new edition, which a package moves to when it is ready.
+- `warnings` now adds to the list of the preset, and a name that starts with
+  `no-` takes a warning out of it. This switches one warning off and keeps the
+  rest:
+
+  ```toml
+  [lints]
+  preset = "strict"
+  warnings = ["no-global-constructors"]
+  ```
+
+  Beside a preset, `warnings` refuses `everything` and `no-everything`: the
+  list of the preset is fixed, and what `-Weverything` means is not.
+- `deny = false` leaves the warnings of the preset as warnings. With a preset,
+  the default is `true`.
+- Two warnings are left out of the list because a package cannot always
+  satisfy them, and can be switched on by name: `weak-vtables`, which
+  header-only code cannot pass, and `thread-safety-negative`, which reaches
+  every caller of a function that takes a lock.
+
+The preset is strict on purpose, and some ordinary code does not pass it. To
+read the arguments of the program, mark the one place that touches the raw
+pointers as unsafe, and use the span from there on:
+
+```cpp
+#include <cstddef>
+#include <span>
+
+int main(int argc, char** argv) {
+#pragma clang unsafe_buffer_usage begin
+  const std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
+#pragma clang unsafe_buffer_usage end
+  // ...
+}
+```
+
+`printf`, `memcpy` and the other functions of C that take a pointer are
+refused too: use `std::cout`, `std::format` and the standard algorithms.
+
+The preset is not a borrow checker, and it only checks thread safety where
+the code is annotated. What it covers, what it cannot check, and every warning
+of Clang that is left out of the list, with the reason, are in the
+["Strict preset" section of the design](docs/design.md#strict-preset).
 
 ### Manifest
 
@@ -382,6 +456,7 @@ all the tables and keys that it takes:
 | --- | --- | --- | --- | --- |
 | `[package]` | `name` | string | required | The name of the package, of its library and of the binary of `src/main.cpp` |
 | `[package]` | `version` | string | none | The version of the package |
+| `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes what a preset of `[lints]` turns on |
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `20` | The C++ standard |
 | `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"` | The C++ standard library |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
@@ -389,8 +464,9 @@ all the tables and keys that it takes:
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps every object of the static library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
-| `[lints]` | `warnings` | array of strings | `["all", "extra"]` | The compiler warnings, by their names without `-W` |
-| `[lints]` | `deny` | boolean | `false` | Whether a warning is an error |
+| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors |
+| `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
+| `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
 
 `[package]` is required. The other tables may be left out, and `[[bin]]` may
 be repeated, once for each binary that it declares.

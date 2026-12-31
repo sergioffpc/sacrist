@@ -5,7 +5,7 @@ import os
 import pathlib
 import re
 
-from sacrist import errors
+from sacrist import editions, errors
 from sacrist import lints as lints_lib
 from sacrist import manifest as manifest_lib
 
@@ -36,6 +36,7 @@ _PATH_OF_SOURCE = "the path of a source, from the root of the package"
 _PACKAGE_KEYS = {
     "name": manifest_lib.string_key(required=True),
     "version": manifest_lib.string_key(),
+    "edition": manifest_lib.choice_key(*editions.EDITIONS),
     "cxx": manifest_lib.choice_key(*CXX_STANDARDS),
     "stdlib": manifest_lib.choice_key(*STDLIBS),
     # It belongs to plugins: whatever it holds is ignored.
@@ -78,6 +79,7 @@ class Package:
         root: The directory that holds the manifest.
         name: The name of the package, of its library and of the binary
             that `src/main.cpp` is built as.
+        edition: The edition, which decides what the presets mean.
         cxx: The C++ standard, such as 20.
         stdlib: The C++ standard library, "libstdc++" or "libc++".
         lints: The compiler warnings of the package's own code.
@@ -89,6 +91,7 @@ class Package:
 
     root: pathlib.Path
     name: str
+    edition: str
     cxx: int
     stdlib: str
     lints: lints_lib.Lints
@@ -153,6 +156,7 @@ def read_package(
     manifest = manifest_lib.Manifest(root / MANIFEST_NAME)
     package = manifest.table("package", _PACKAGE_KEYS, required=True)
     package_name = _name(package) or ""
+    edition = package.get("edition", editions.DEFAULT)
     lib = manifest.table("lib", _LIB_KEYS)
     bins = []
     for table in manifest.tables("bin", _BIN_KEYS):
@@ -173,10 +177,11 @@ def read_package(
         Package(
             root=root,
             name=package_name,
+            edition=edition,
             cxx=package.get("cxx", DEFAULT_CXX),
             stdlib=package.get("stdlib", DEFAULT_STDLIB),
             lints=lints_lib.from_manifest(
-                manifest.table("lints", lints_lib.KEYS)
+                manifest.table("lints", lints_lib.KEYS), edition
             ),
             lib_type=lib.get("type", "static"),
             whole_archive=lib.get("whole-archive", False),

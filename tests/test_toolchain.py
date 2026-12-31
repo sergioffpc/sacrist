@@ -92,7 +92,7 @@ def test_the_tools_alone_in_the_path_are_enough(tmp_path: pathlib.Path) -> None:
 @pytest.mark.parametrize(
     ("tool", "name", "minimum"),
     [
-        ("clang++", "Clang", "Clang 19 or later"),
+        ("clang++", "Clang", "Clang 21 or later"),
         ("cmake", "CMake", "CMake 3.25 or later"),
         ("ninja", "Ninja", "Ninja 1.11 or later"),
     ],
@@ -124,7 +124,7 @@ def test_a_missing_lld_is_named_with_its_minimum_version(
 
     assert built.returncode == 1
     assert "lld was not found" in built.stderr
-    assert "lld 19 or later" in built.stderr
+    assert "lld 21 or later" in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 
@@ -155,9 +155,9 @@ def test_every_missing_tool_is_reported_in_one_message(
         ),
         (
             "clang++",
-            "Ubuntu clang version 18.1.8 (11)",
-            "Clang 18.1.8 is too old",
-            "Clang 19 or later",
+            "Ubuntu clang version 20.1.8 (0ubuntu4)",
+            "Clang 20.1.8 is too old",
+            "Clang 21 or later",
         ),
         ("ninja", "1.10.2", "Ninja 1.10.2 is too old", "Ninja 1.11 or later"),
     ],
@@ -205,7 +205,7 @@ def test_an_lld_that_is_too_old_is_reported_with_both_versions(
     package = _new_package(tmp_path)
     old_lld = _script(
         tmp_path / "ld.lld",
-        "echo 'Ubuntu LLD 18.1.8 (compatible with GNU linkers)'",
+        "echo 'Ubuntu LLD 20.1.8 (compatible with GNU linkers)'",
     )
     clang = _script(
         tmp_path / "clang++-with-an-old-lld",
@@ -218,8 +218,8 @@ def test_an_lld_that_is_too_old_is_reported_with_both_versions(
     )
 
     assert built.returncode == 1
-    assert "lld 18.1.8 is too old" in built.stderr
-    assert "lld 19 or later" in built.stderr
+    assert "lld 20.1.8 is too old" in built.stderr
+    assert "lld 21 or later" in built.stderr
     assert not (package / "build").exists()
 
 
@@ -323,7 +323,7 @@ def test_a_compiler_that_is_not_clang_is_an_error(
     assert built.returncode == 1
     assert f"{variable} is set to `{foreign}`" in built.stderr
     assert "is not Clang" in built.stderr
-    assert "Clang 19 or later" in built.stderr
+    assert "Clang 21 or later" in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 

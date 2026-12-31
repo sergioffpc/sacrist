@@ -247,11 +247,19 @@ def test_run_with_bin_gives_the_program_its_arguments_and_exit_code(
     _write(
         package,
         "src/bin/echo.cpp",
+        "#include <cstddef>\n"
         "#include <iostream>\n"
+        "#include <span>\n"
         "\n"
         "int main(int argc, char** argv) {\n"
-        "  for (int i = 1; i < argc; ++i) {\n"
-        '    std::cout << argv[i] << "\\n";\n'
+        # The strict preset refuses to index a pointer, and to make a span
+        # of one outside a region marked as unsafe.
+        "#pragma clang unsafe_buffer_usage begin\n"
+        "  const std::span<char*> arguments(\n"
+        "      argv, static_cast<std::size_t>(argc));\n"
+        "#pragma clang unsafe_buffer_usage end\n"
+        "  for (const char* argument : arguments.subspan(1)) {\n"
+        '    std::cout << argument << "\\n";\n'
         "  }\n"
         "  return 3;\n"
         "}\n",
@@ -812,14 +820,13 @@ def test_the_lints_apply_to_the_sources_of_every_binary(
     tmp_path: pathlib.Path,
 ) -> None:
     unused = "int main() {\n  int unused = 0;\n  return 0;\n}\n"
+    # The strict preset that `sacrist new` writes makes a warning an error.
     package = _new_package(tmp_path)
     _write(package, "src/bin/client.cpp", unused)
     _write(package, "src/bin/server/main.cpp", unused)
     _write(package, "tools/report.cpp", unused)
     _add_to_manifest(
-        package,
-        '\n[[bin]]\nname = "report"\npath = "tools/report.cpp"\n'
-        "\n[lints]\ndeny = true\n",
+        package, '\n[[bin]]\nname = "report"\npath = "tools/report.cpp"\n'
     )
 
     built = helpers.sacrist("build", cwd=package)

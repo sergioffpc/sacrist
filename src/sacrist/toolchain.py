@@ -71,7 +71,7 @@ _CXX = _Tool(
     name="Clang",
     program="clang++",
     version=_CLANG_VERSION,
-    minimum=(19,),
+    minimum=(21,),
     where="as `clang++` in PATH or as the compiler that CXX names",
     variable="CXX",
 )
@@ -79,7 +79,7 @@ _CC = _Tool(
     name="Clang",
     program="clang",
     version=_CLANG_VERSION,
-    minimum=(19,),
+    minimum=(21,),
     where="as `clang` beside the C++ compiler or in PATH, or as the "
     "compiler that CC names",
     variable="CC",
@@ -88,7 +88,7 @@ _LLD = _Tool(
     name="lld",
     program="ld.lld",
     version=re.compile(r"LLD (\d+(?:\.\d+)*)"),
-    minimum=(19,),
+    minimum=(21,),
     where="as `ld.lld` beside Clang or in PATH",
 )
 _CMAKE = _Tool(

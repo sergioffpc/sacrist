@@ -1,6 +1,7 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
 import enum
+import hashlib
 import os
 import pathlib
 import shutil
@@ -58,6 +59,10 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
 {launcher}
 {lints}"""
+
+# The file that the compiler reads the warnings of a preset from, in the
+# generated project. The digest is that of what the file holds.
+_RESPONSE_FILES = "warnings-{digest}.rsp"
 
 # The file that lists what the last build wrote to the output directory of
 # a profile, from that directory.
@@ -125,7 +130,12 @@ def build(
         launcher=_launcher_command(
             _compiler_launcher(package.root, toolchain.ccache)
         ),
-        lints=_compile_options(package.lints.flags),
+        lints=_compile_options(
+            (
+                *_response_file(project_dir, package.lints.preset_flags),
+                *package.lints.flags,
+            )
+        ),
     )
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
@@ -353,6 +363,52 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
+
+
+def _response_file(
+    project_dir: pathlib.Path, flags: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Has the compiler read flags from a file of the generated project.
+
+    The list of a preset is too long for a command line that Ninja prints
+    whenever a source does not compile. The file is the only one of its
+    kind in the project: that of another list is removed.
+
+    Args:
+        project_dir: The directory of the generated project, which exists.
+        flags: The flags.
+
+    Returns:
+        The flag that makes the compiler read the file, or nothing if there
+        are no flags.
+    """
+    file = _response_file_of(project_dir, flags) if flags else None
+    for other in project_dir.glob(_RESPONSE_FILES.format(digest="*")):
+        if other != file:
+            other.unlink()
+    if file is None:
+        return ()
+    _write_if_changed(file, _response(flags))
+    return (f"@{file.as_posix()}",)
+
+
+def _response_file_of(
+    project_dir: pathlib.Path, flags: tuple[str, ...]
+) -> pathlib.Path:
+    """Returns the path of the response file that holds flags.
+
+    The name follows from the flags, so that another list is another
+    command line: Ninja then compiles again. ccache does not go by the
+    name: it reads the file and takes the flags as if they were on the
+    command line.
+    """
+    digest = hashlib.sha256(_response(flags).encode()).hexdigest()[:16]
+    return project_dir / _RESPONSE_FILES.format(digest=digest)
+
+
+def _response(flags: tuple[str, ...]) -> str:
+    """Returns what a response file with flags holds: one flag in a line."""
+    return "".join(f"{flag}\n" for flag in flags)
 
 
 def _compile_options(flags: tuple[str, ...]) -> str:

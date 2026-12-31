@@ -92,10 +92,19 @@ def test_arguments_after_two_dashes_reach_the_program(
     package = tmp_path / "hello"
     helpers.write_main(
         package,
+        "#include <cstddef>\n"
         "#include <iostream>\n"
+        "#include <span>\n"
+        "\n"
         "int main(int argc, char** argv) {\n"
-        "  for (int i = 1; i < argc; ++i) {\n"
-        '    std::cout << argv[i] << "\\n";\n'
+        # The strict preset refuses to index a pointer, and to make a span
+        # of one outside a region marked as unsafe.
+        "#pragma clang unsafe_buffer_usage begin\n"
+        "  const std::span<char*> arguments(\n"
+        "      argv, static_cast<std::size_t>(argc));\n"
+        "#pragma clang unsafe_buffer_usage end\n"
+        "  for (const char* argument : arguments.subspan(1)) {\n"
+        '    std::cout << argument << "\\n";\n'
         "  }\n"
         "  return 0;\n"
         "}\n",
