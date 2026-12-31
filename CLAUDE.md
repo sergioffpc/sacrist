@@ -24,8 +24,11 @@ the release plan are in `docs/design.md`.
   user. Give any other change another type.
 - Follow git flow: branch `feature/*` from `develop` and merge it back into
   `develop` with a merge commit. `main` only receives releases.
-- Versions follow [Semantic Versioning](https://semver.org). The version is in
-  `pyproject.toml`.
+- Versions follow [Semantic Versioning](https://semver.org). While the version
+  is `0.X.Y`, any release may break compatibility. From `1.0.0` on, minor and
+  patch versions keep it: `1.3.0` is compatible with `1.2.0`, and only a new
+  major version may break it. Mark a breaking change with `!` after the type
+  of the commit.
 - Do not edit `CHANGELOG.md` or the version by hand: commitizen writes both at
   a release.
 - Releases follow the steps in the README, under "Releases".
