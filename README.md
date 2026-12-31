@@ -86,6 +86,29 @@ The library is written to `build/dev/`, next to the binary, as `lib<package>.a`
 or `lib<package>.so`. A build removes from there the binary and the library
 that the package no longer produces.
 
+### Warnings
+
+The `[lints]` table of `sacrist.toml` sets the compiler warnings of the
+package's code:
+
+```toml
+[lints]
+warnings = ["all", "extra", "no-unused-parameter"]
+deny = true
+```
+
+- `warnings` lists the warnings by the name the compiler gives them, without
+  the `-W` of the flag: `"shadow"` switches `-Wshadow` on and
+  `"no-unused-parameter"` switches `-Wunused-parameter` off. The list replaces
+  the default, `["all", "extra"]`, so keep those two in it to add to them. An
+  empty list leaves only the warnings that the compiler has on by itself.
+- `deny = true` turns the warnings into errors, so that a build with a warning
+  fails. The default is `false`. It is the only way to do so, and it covers
+  every warning: `warnings` refuses `error`, `no-error` and their
+  `error=<name>` and `no-error=<name>` forms.
+
+A change takes effect on the next build.
+
 ## Development
 
 The devcontainer has every tool. Run the tests, the type checker and the linter
@@ -109,8 +132,23 @@ git config core.hooksPath .githooks
 
 They require [Conventional Commits](https://www.conventionalcommits.org)
 messages and git flow: work happens in `feature/*`, `release/*` and `hotfix/*`,
-and `main` and `develop` only receive merge commits (`git merge --no-ff`). The
-devcontainer enables them by itself.
+and `main` and `develop` only receive merge commits. The devcontainer enables
+them by itself.
+
+### Pull requests
+
+`main` and `develop` only change through pull requests. A ruleset on GitHub
+refuses a direct push to them, their deletion and a rewrite of their history,
+and only allows merge commits.
+
+1. Push the branch and open a pull request against `develop`.
+2. Have it reviewed, and resolve every review thread: GitHub does not merge a
+   pull request with an open one.
+3. Merge it with a merge commit whose message follows the convention:
+
+   ```sh
+   gh pr merge <number> --merge --subject "<type>: merge <branch> into develop"
+   ```
 
 ### Conventions
 
@@ -145,9 +183,9 @@ Releases follow git flow:
 3. Run `uv run cz bump --yes`. It sets the version in `pyproject.toml` and
    `uv.lock`, writes `CHANGELOG.md`, commits as `chore(release): X.Y.Z` and
    tags that commit `vX.Y.Z`.
-4. Merge the branch into `main` and into `develop`, each with
-   `git merge --no-ff`, and delete it.
-5. Push `main`, `develop` and the tag.
+4. Push the branch and the tag, and open two pull requests from the branch:
+   one against `main` and one against `develop`.
+5. Merge both, as in "Pull requests", and delete the branch.
 
 The tag is on the release commit, not on the merge into `main`, so that it is
 in the history of `develop` too: commitizen finds the last release through it.
