@@ -38,6 +38,7 @@ class _Tool:
         where: Where sacrist looks for the tool.
         variable: The variable of the environment that chooses the tool, for
             a compiler.
+        optional: Whether sacrist builds without the tool.
     """
 
     name: str
@@ -46,6 +47,7 @@ class _Tool:
     minimum: _Version
     where: str
     variable: str | None = None
+    optional: bool = False
 
     @property
     def key(self) -> str:
@@ -60,7 +62,8 @@ class _Tool:
     @property
     def needed(self) -> str:
         """The requirement on the tool, as a sentence for the user."""
-        return f"sacrist needs {self.name} {_dotted(self.minimum)} or later"
+        verb = "uses" if self.optional else "needs"
+        return f"sacrist {verb} {self.name} {_dotted(self.minimum)} or later"
 
 
 _CLANG_VERSION = re.compile(r"clang version (\d+(?:\.\d+)*)")
@@ -101,6 +104,18 @@ _NINJA = _Tool(
     minimum=(1, 11),
     where="as `ninja` in PATH",
 )
+_CCACHE = _Tool(
+    name="ccache",
+    program="ccache",
+    version=re.compile(r"ccache version (\d+(?:\.\d+)*)"),
+    minimum=(4, 11),
+    where="as `ccache` in PATH",
+    optional=True,
+)
+
+# Where a record keeps the outcome of the check of ccache: its version, or
+# None for a ccache that is not there or cannot be used.
+_CCACHE_VERSION = "ccache version"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -110,10 +125,13 @@ class Toolchain:
     Attributes:
         cxx: The absolute path of the C++ compiler.
         environment: The environment to run CMake in.
+        ccache: The absolute path of ccache, or None if it is not installed
+            or cannot be used.
     """
 
     cxx: pathlib.Path
     environment: dict[str, str]
+    ccache: pathlib.Path | None
 
 
 def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
@@ -122,6 +140,10 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
     A check that passed is remembered, and the tools are only asked for
     their versions again when one of them, or a variable that chooses them,
     has changed.
+
+    ccache is optional. One that is found is checked and remembered with the
+    other tools, and one that cannot be used is left out, with a warning on
+    stderr when the check finds it so.
 
     Warns on stderr about each variable of the environment that sacrist
     ignores.
@@ -144,11 +166,16 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
     looked_up = [_CXX, _CMAKE, _NINJA] + ([_CC] if _CC.chosen else [])
     paths = {tool: _locate(tool) for tool in looked_up}
     cxx = paths[_CXX]
+    ccache = _locate(_CCACHE)
 
     recorded = _read(record)
+    ccache_version = (recorded or {}).pop(_CCACHE_VERSION, None)
     # The compiler is what looks up the linker, and that takes running it.
     # As long as nothing else has changed, the linker is where it was.
-    remembered = paths | {_LLD: _recorded_path(recorded, _LLD)}
+    remembered = paths | {
+        _LLD: _recorded_path(recorded, _LLD),
+        _CCACHE: ccache,
+    }
     if cxx is None or recorded != _identities(remembered):
         problems = {tool: _problem(tool, path) for tool, path in paths.items()}
         if cxx is not None and problems[_CXX] is None:
@@ -160,11 +187,15 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
         if cxx is None or found:
             lines = "".join(f"\n  {problem}" for problem in found)
             raise errors.SacristError(f"the toolchain cannot build:{lines}")
-        passed = _identities(paths)
+        ccache_version = _usable_ccache_version(ccache)
+        passed = _identities(paths | {_CCACHE: ccache})
         if recorded is None or recorded.get(_CXX.key) != passed[_CXX.key]:
             shutil.rmtree(build_dir, ignore_errors=True)
         record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(json.dumps(passed, indent=2), encoding="utf-8")
+        record.write_text(
+            json.dumps(passed | {_CCACHE_VERSION: ccache_version}, indent=2),
+            encoding="utf-8",
+        )
 
     environment = dict(os.environ)
     for variable in _IGNORED_VARIABLES:
@@ -174,7 +205,11 @@ def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
                 "ignored: sacrist sets the flags of the build itself",
                 file=sys.stderr,
             )
-    return Toolchain(cxx=cxx, environment=environment)
+    return Toolchain(
+        cxx=cxx,
+        environment=environment,
+        ccache=ccache if ccache_version else None,
+    )
 
 
 def _locate(tool: _Tool) -> pathlib.Path | None:
@@ -199,6 +234,24 @@ def _linker_of(cxx: pathlib.Path) -> pathlib.Path | None:
     return pathlib.Path(answer) if os.path.isabs(answer) else None
 
 
+def _usable_ccache_version(path: pathlib.Path | None) -> str | None:
+    """Checks ccache, and warns on stderr about one that cannot be used.
+
+    Args:
+        path: The path of ccache, or None if it was not found.
+
+    Returns:
+        The version of ccache, or None if there is no ccache to build with.
+    """
+    if path is None:
+        return None
+    problem, version = _examine(_CCACHE, path)
+    if problem:
+        print(f"warning: building without ccache: {problem}", file=sys.stderr)
+        return None
+    return version
+
+
 def _problem(tool: _Tool, path: pathlib.Path | None) -> str | None:
     """Checks a tool.
 
@@ -210,6 +263,22 @@ def _problem(tool: _Tool, path: pathlib.Path | None) -> str | None:
         What is wrong with the tool, for the user, or None if it can be
         used.
     """
+    return _examine(tool, path)[0]
+
+
+def _examine(
+    tool: _Tool, path: pathlib.Path | None
+) -> tuple[str | None, str | None]:
+    """Checks a tool and reads its version.
+
+    Args:
+        tool: The tool.
+        path: The path of its executable, or None if it was not found.
+
+    Returns:
+        What is wrong with the tool, for the user, or None if it can be
+        used, and the version of the tool, or None if it did not state one.
+    """
     chosen = tool.chosen
     if chosen:
         source = f"{tool.variable} is set to `{chosen}`, which"
@@ -217,38 +286,57 @@ def _problem(tool: _Tool, path: pathlib.Path | None) -> str | None:
         source = f"`{path}`"
     if path is None:
         if not chosen:
-            return f"{tool.name} was not found: {tool.needed}, {tool.where}"
+            return (
+                f"{tool.name} was not found: {tool.needed}, {tool.where}",
+                None,
+            )
         if len(chosen.split()) > 1:
             return (
-                f"{tool.variable} is set to `{chosen}`: it must be a single "
-                f"program, without arguments. {tool.needed}"
+                (
+                    f"{tool.variable} is set to `{chosen}`: it must be a single "
+                    f"program, without arguments. {tool.needed}"
+                ),
+                None,
             )
-        return f"{source} was not found: {tool.needed}"
+        return f"{source} was not found: {tool.needed}", None
     output = _output([str(path), "--version"])
     if output is None:
         return (
-            f"`{path} --version` did not answer in {_TIMEOUT} seconds: "
-            f"{tool.needed}"
+            (
+                f"`{path} --version` did not answer in {_TIMEOUT} seconds: "
+                f"{tool.needed}"
+            ),
+            None,
         )
     match = tool.version.search(output)
     if match is None:
         if tool.variable:
-            return f"{source} is not Clang: {tool.needed}"
+            return f"{source} is not Clang: {tool.needed}", None
         return (
-            f"`{path} --version` does not give the version of {tool.name}: "
-            f"{tool.needed}"
+            (
+                f"`{path} --version` does not give the version of {tool.name}: "
+                f"{tool.needed}"
+            ),
+            None,
         )
     version = tuple(int(part) for part in match.group(1).split("."))
     if version < tool.minimum:
         return (
-            f"{tool.name} {_dotted(version)} is too old: {tool.needed} "
-            f"(found `{path}`)"
+            (
+                f"{tool.name} {_dotted(version)} is too old: {tool.needed} "
+                f"(found `{path}`)"
+            ),
+            _dotted(version),
         )
-    return None
+    return None, _dotted(version)
 
 
 def _output(command: list[str]) -> str | None:
     """Runs a command that asks a tool about itself.
+
+    The command runs without the settings of ccache: ccache reads them
+    whatever it is asked, and refuses to answer when one is wrong. A check
+    is about the program, and ccache reports a wrong setting at each build.
 
     Args:
         command: The command.
@@ -261,6 +349,7 @@ def _output(command: list[str]) -> str | None:
         finished = subprocess.run(
             command,
             check=False,
+            env=_without_ccache_settings(os.environ),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -273,6 +362,23 @@ def _output(command: list[str]) -> str | None:
     except OSError:
         return ""
     return finished.stdout
+
+
+def _without_ccache_settings(environment: os._Environ[str]) -> dict[str, str]:
+    """Returns an environment without the settings of ccache.
+
+    Args:
+        environment: The environment.
+
+    Returns:
+        A copy with no `CCACHE_*` variable and an empty configuration file.
+    """
+    kept = {
+        variable: value
+        for variable, value in environment.items()
+        if not variable.startswith("CCACHE_")
+    }
+    return kept | {"CCACHE_CONFIGPATH": os.devnull}
 
 
 def _identities(paths: dict[_Tool, pathlib.Path | None]) -> dict[str, Any]:
