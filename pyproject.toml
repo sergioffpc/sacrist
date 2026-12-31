@@ -3,6 +3,8 @@ name = "sacrist"
 version = "0.0.0"
 description = "A build tool and package manager for C++ projects"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 

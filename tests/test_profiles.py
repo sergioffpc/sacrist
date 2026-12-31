@@ -380,14 +380,11 @@ def test_clangd_uses_the_flags_of_the_build_and_finds_the_headers(
 ) -> None:
     package = _new_package(tmp_path, 'cxx = 23\nstdlib = "libc++"\n')
     (package / "src" / "greeting.h").write_text(
-        "#ifndef HELLO_SRC_GREETING_H_\n"
-        "#define HELLO_SRC_GREETING_H_\n"
+        "#pragma once\n"
         "\n"
         "#include <string_view>\n"
         "\n"
         'inline constexpr std::string_view kGreeting = "Hello";\n'
-        "\n"
-        "#endif  // HELLO_SRC_GREETING_H_\n"
     )
     # Only compiles with the standard and the standard library of the
     # manifest, which clangd can only know from compile_commands.json.
@@ -538,14 +535,7 @@ def test_a_shared_library_is_linked_with_the_standard_library_of_the_manifest(
         _write(
             package,
             "include/hello/greeting.h",
-            "#ifndef HELLO_GREETING_H_\n"
-            "#define HELLO_GREETING_H_\n"
-            "\n"
-            "#include <string>\n"
-            "\n"
-            "std::string Greeting();\n"
-            "\n"
-            "#endif  // HELLO_GREETING_H_\n",
+            "#pragma once\n\n#include <string>\n\nstd::string Greeting();\n",
         )
         _write(
             package,
@@ -634,12 +624,7 @@ def test_clangd_finds_the_public_headers_of_the_library(
     _write(
         package,
         "include/hello/greeting.h",
-        "#ifndef HELLO_GREETING_H_\n"
-        "#define HELLO_GREETING_H_\n"
-        "\n"
-        "const char* Greeting();\n"
-        "\n"
-        "#endif  // HELLO_GREETING_H_\n",
+        "#pragma once\n\nconst char* Greeting();\n",
     )
     _write(
         package,

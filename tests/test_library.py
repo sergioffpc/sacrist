@@ -359,7 +359,7 @@ def test_tests_and_the_binaries_in_src_bin_stay_out_of_the_library(
     _write(package, "src/bin/big/part.cpp", _registering_source("part"))
     helpers.write_main(package, _REGISTRY_MAIN)
 
-    ran = helpers.sacrist("run", cwd=package)
+    ran = helpers.sacrist("run", "--bin", "hello", cwd=package)
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout == "plugin\n"

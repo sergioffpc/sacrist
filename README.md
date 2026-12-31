@@ -8,8 +8,8 @@ sacrist compiles nothing itself. It fetches the dependencies, generates a CMake
 project and has CMake build it, with Ninja and Clang.
 
 **Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
-work for a package with a library, a single binary or both, in the `dev` and
-`release` profiles.
+work for a package with a library, one or more binaries or both, in the `dev`
+and `release` profiles.
 
 The design and the release plan are in [docs/design.md](docs/design.md).
 
@@ -38,6 +38,9 @@ every tool that is missing, too old or does not answer. A check that passed is
 remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
 and `PATH` changes.
 
+[ccache](https://ccache.dev) 4.11 or later is optional: see
+[Compiler cache](#compiler-cache).
+
 ## Usage
 
 ```sh
@@ -48,6 +51,7 @@ sacrist run           # builds, then runs the binary
 sacrist run -- a b    # whatever follows -- goes to the program
 sacrist build --release   # builds the binary in build/release/
 sacrist run --release     # builds in release, then runs the binary
+sacrist run --bin tool    # runs one binary of a package that has several
 ```
 
 `build` and `run` work from the package root and from any directory below it.
@@ -106,17 +110,17 @@ build.
 
 - Sources are `.cpp`, `.cc`, `.cxx` and `.c` files. A `.cppm` is an error: C++
   modules are not supported.
-- `src/main.cpp`, whatever is in `src/bin/` and the tests, named `*_test.cpp`
-  (or `.cc`, `.cxx`, `.c`), are not part of the library. Neither are hidden
-  files and directories.
+- `src/main.cpp`, whatever is in `src/bin/`, the binaries declared in
+  `[[bin]]` and the tests, named `*_test.cpp` (or `.cc`, `.cxx`, `.c`), are
+  not part of the library. Neither are hidden files and directories.
 - The path of a source, from the package root, cannot have a `;`, a `\`, a
   `$`, a `|` or a line break: CMake and Ninja cannot carry them.
 - The public headers go in `include/<package>/`, with the hyphens of the
   package name turned into `_`: `include/my_project/` for `my-project`. A
   header elsewhere in `include/` gives a warning.
-- `src/` is an include directory for the library and the binary of the package
-  only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
-- A package with no `src/main.cpp` is a library alone. A package with files in
+- `src/` is an include directory for the library and the binaries of the
+  package only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
+- A package with no binary is a library alone. A package with files in
   `include/` and no library sources is header-only.
 
 The library is static by default, and its code is always position-independent.
@@ -128,15 +132,67 @@ type = "shared"       # "static" by default
 whole-archive = true  # false by default
 ```
 
-The binary only takes from a static library the object files that something
+A binary only takes from a static library the object files that something
 refers to. A source that only registers itself, through the constructor of a
 global object, is dropped, unless `whole-archive` is `true`. A shared library
 keeps everything, so the option changes nothing there.
 
 The library is written to the directory of the profile, `build/dev/` or
-`build/release/`, next to the binary, as `lib<package>.a` or `lib<package>.so`.
-A build removes from there the binary and the library that the package no
-longer produces.
+`build/release/`, next to the binaries, as `lib<package>.a` or
+`lib<package>.so`. A build removes from the directory of its profile the
+binaries and the library that the package no longer produces.
+
+### Binaries
+
+```
+hello/
+├── sacrist.toml
+├── src/
+│   ├── main.cpp      # the binary hello
+│   └── bin/
+│       ├── client.cpp    # the binary client
+│       └── server/       # the binary server, made of every source here
+│           ├── main.cpp
+│           └── port.cpp
+└── tools/
+    └── report.cpp    # a binary, once declared in [[bin]]
+```
+
+A package can have several binaries. All of them are built by `sacrist build`,
+each to `<name>` in the directory of the profile, `build/dev/` or
+`build/release/`, and all are linked to the library of the package.
+
+- `src/main.cpp` is the binary with the name of the package.
+- Each source in `src/bin/` is a binary with the name of the file, without
+  its extension.
+- Each directory in `src/bin/` with a `main.cpp` is a binary with the name of
+  the directory. Every source in the directory and below is part of it, and
+  the directory is one of its include directories. A directory with no
+  `main.cpp` is ignored.
+- A `[[bin]]` table of `sacrist.toml` declares a binary anywhere else, with
+  its `name` and the `path` of its source from the package root:
+
+  ```toml
+  [[bin]]
+  name = "report"
+  path = "tools/report.cpp"
+  ```
+
+  The `path` is a source file inside the package. With the `path` of a binary
+  of the cases above, the table gives that binary another name, which is also
+  how a file whose name cannot name a binary gets one. Two tables with the
+  same `path` are an error.
+
+The name of a binary follows the rules of the name of a package: letters,
+digits, `-` and `_`, starting with a letter. Two binaries with the same name
+are an error. Hidden files and directories and the tests, named `*_test.cpp`,
+are not binaries, and the paths of the sources have the limits of those of the
+library.
+
+`sacrist run` runs the binary of a package that has only one. With several,
+`--bin <name>` chooses one; without it, or with a name that no binary has,
+`run` fails and lists the binaries of the package. `--bin` and `--release` go
+together: `sacrist run --release --bin client`.
 
 ### Environment
 
@@ -262,6 +318,52 @@ before the program runs:
 
 `__FILE__` is relative to the package root too, as in `src/main.cpp`.
 
+### Compiler cache
+
+When [ccache](https://ccache.dev) is in `PATH`, `sacrist build` and
+`sacrist run` compile through it, with nothing to configure: C++ and C
+sources, in the `dev` and the `release` profile. A build then takes
+from the cache the objects that were already compiled from the same sources:
+after the `build` directory was deleted, or in another clone or worktree of the
+same package. Without ccache, the build is the same, only slower, and the
+objects are byte for byte the same.
+
+sacrist needs ccache 4.11 or later, and was tested with 4.12.3. It checks the
+`ccache` it finds together with the other tools. One that is older, fails or
+does not answer is left out: the build goes on without it, and a line that
+starts with `warning: building without ccache` says why. The warning is
+printed when the check runs, not at every build. A package whose path has a
+`:` in it is built without ccache too, which cannot handle such a path.
+
+Installing, removing or replacing ccache takes effect on the next build, which
+compiles every source of the package again.
+
+To turn the cache off, set `CCACHE_DISABLE`:
+
+```sh
+CCACHE_DISABLE=1 sacrist build
+```
+
+The variable belongs to ccache, and so do its rules. Any value turns the cache
+off, `true`, `yes` and the empty value included, except the ones that read as
+"false": ccache refuses `0`, `false`, `no` and `disable`, in any case, with an
+"invalid boolean" error, and the build fails. To turn the cache back on, unset
+the variable.
+
+The cache is the user's own: its directory, its size limit and the rest of the
+configuration are those that `ccache --show-config` shows, and sacrist never
+writes to that configuration. For its own builds only, sacrist sets three
+settings on the command line of ccache, which override the configuration file
+and the environment:
+
+| Setting | Value | Overrides |
+| --- | --- | --- |
+| `base_dir` | the package root | `CCACHE_BASEDIR` |
+| `depend_mode` | `true` | `CCACHE_DEPEND`, `CCACHE_NODEPEND` |
+| `absolute_paths_in_stderr` | `true` | `CCACHE_ABSSTDERR`, `CCACHE_NOABSSTDERR` |
+
+`ccache --show-stats` shows the hits and `ccache --clear` empties the cache.
+
 ## Development
 
 The devcontainer has every tool. Run the tests, the type checker and the linter
@@ -348,3 +450,11 @@ in the history of `develop` too: commitizen finds the last release through it.
 
 A fix to a released version goes the same way, in a `hotfix/X.Y.Z` branch
 created from `main`, with `uv run cz bump --yes --increment PATCH`.
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+sacrist is under the [MIT License](LICENSE).

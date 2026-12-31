@@ -1,0 +1,33 @@
+name: Bug
+description: sacrist does something wrong
+labels: [bug, needs-triage]
+body:
+  - type: textarea
+    id: command
+    attributes:
+      label: What you ran
+      description: The command, and the `sacrist.toml` if it matters.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The full output, with the error.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Of sacrist, Clang, CMake and Ninja, and the operating system.
+    validations:
+      required: true

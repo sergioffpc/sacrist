@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 
+from sacrist import binaries as binaries_lib
 from sacrist import cmake, errors, library
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
@@ -56,20 +57,20 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
+{launcher}
 {lints}"""
 
-_BINARY = """
-add_executable({target} {main})
-set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
-target_include_directories({target} PRIVATE {src})
-target_link_libraries({target} PRIVATE {library})
-"""
+# The file that lists what the last build wrote to the output directory of
+# a profile, from that directory.
+_OUTPUTS = ".cmake/outputs"
 
 
 def build(
-    package: package_lib.Package, profile: Profile
-) -> pathlib.Path | None:
-    """Builds the library and the binary of a package in a profile.
+    package: package_lib.Package,
+    profile: Profile,
+    binaries: list[binaries_lib.Binary] | None = None,
+) -> dict[str, pathlib.Path]:
+    """Builds the library and the binaries of a package in a profile.
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
@@ -78,21 +79,26 @@ def build(
     Args:
         package: The package to build.
         profile: The profile to build in.
+        binaries: The binaries of the package, for a caller that has
+            already found them.
 
     Returns:
-        The path of the binary, or None if the package is a library alone.
+        The path of each binary, by its name. Empty if the package is a
+        library alone.
 
     Raises:
-        errors.SacristError: The package has nothing to build or a source
-            that sacrist does not support, the toolchain cannot build, or
-            CMake or the compiler failed.
+        errors.SacristError: The package has nothing to build, a source
+            that sacrist does not support or two binaries with the same name,
+            the toolchain cannot build, or CMake or the compiler failed.
     """
-    has_binary = package.main.is_file()
+    if binaries is None:
+        binaries = binaries_lib.find(package)
     sources = library.find_sources(package)
-    if not (has_binary or sources or library.has_headers(package)):
+    if not (binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
-            "do library sources in src/ or headers in include/"
+            "do other binaries, library sources in src/ or headers in "
+            "include/"
         )
     for message in library.misplaced_headers(package):
         print(f"warning: {message}", file=sys.stderr)
@@ -105,7 +111,7 @@ def build(
     toolchain = toolchain_lib.check(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
-        needs_c=library.has_c(sources),
+        needs_c=library.has_c(sources) or binaries_lib.has_c(binaries),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
@@ -119,6 +125,9 @@ def build(
         path_flags=" ".join(
             cmake.quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
+        launcher=_launcher_command(
+            _compiler_launcher(package.root, toolchain.ccache)
+        ),
         lints=_compile_options(
             (
                 *_response_file(project_dir, package.lints.preset_flags),
@@ -127,23 +136,14 @@ def build(
         ),
     )
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
-    if has_binary:
-        cmakelists += _BINARY.format(
-            target=f"{package.name}.bin.{package.name}",
-            name=package.name,
-            main=cmake.quoted(package.main.as_posix()),
-            src=cmake.quoted((package.root / "src").as_posix()),
-            library=library.link_item(package),
-        )
+    cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
-    # The output directory only holds what the package produces now, and not
-    # what an earlier build left there.
-    binary = output_dir / package.name if has_binary else None
-    produced = {binary and binary.name, library.output_name(package, sources)}
-    for name in (package.name, f"lib{package.name}.a", f"lib{package.name}.so"):
-        if name not in produced:
-            (output_dir / name).unlink(missing_ok=True)
+    outputs = {binary.name: output_dir / binary.name for binary in binaries}
+    library_name = library.output_name(package, sources)
+    _remove_stale_outputs(
+        output_dir, {*outputs, *([library_name] if library_name else [])}
+    )
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -177,7 +177,42 @@ def build(
     )
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
-    return binary
+    return outputs
+
+
+def _remove_stale_outputs(output_dir: pathlib.Path, produced: set[str]) -> None:
+    """Removes from the output directory what the package no longer produces.
+
+    The names of the files that a build produces are recorded in the output
+    directory, one in each line, and the next build removes those that it
+    does not produce. The record is not trusted: only a file right in the
+    output directory is ever removed, and never a directory or a link.
+
+    Args:
+        output_dir: The output directory.
+        produced: The names of the files that this build produces.
+    """
+    record = output_dir / _OUTPUTS
+    try:
+        recorded = record.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        recorded = []
+    for name in recorded:
+        path = output_dir / name
+        if (
+            name not in produced
+            and name not in ("", ".", "..")
+            and "/" not in name
+            and "\\" not in name
+            and path.parent == output_dir
+            and path.is_file()
+            and not path.is_symlink()
+        ):
+            path.unlink()
+    if recorded != sorted(produced):
+        record.write_text(
+            "".join(f"{name}\n" for name in sorted(produced)), encoding="utf-8"
+        )
 
 
 def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
@@ -209,6 +244,64 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
         f"-fmacro-prefix-map={root.as_posix()}/=",
         f"-fmacro-prefix-map={build_dir.as_posix()}/=",
     ]
+
+
+def _compiler_launcher(
+    root: pathlib.Path, ccache: pathlib.Path | None
+) -> list[str] | None:
+    """Decides whether ccache runs the compiler, and with which settings.
+
+    ccache gets its settings as arguments, which count for that run only: the
+    directory, the configuration and the size limit of the cache stay those
+    of the user, and nothing is written to that configuration.
+
+    Args:
+        root: The root of the package.
+        ccache: The path of a ccache that can be used, or None without one.
+
+    Returns:
+        The command that goes before that of the compiler, or None if there
+        is no ccache or it cannot work in this root.
+    """
+    # ccache takes `:` in a path for the end of that path, in its settings
+    # and in the dependencies that the compiler lists.
+    if ccache is None or os.pathsep in root.as_posix():
+        return None
+    return [
+        ccache.as_posix(),
+        # Another checkout of the package gets the same results. ccache
+        # reads `$name` in a setting as an environment variable.
+        f"base_dir={root.as_posix().replace('$', '$$')}",
+        # Otherwise a change in a comment gets the object of the old source,
+        # whose debug information has the checksum of that source.
+        "depend_mode=true",
+        # A warning repeated from the cache names the file in this checkout.
+        "absolute_paths_in_stderr=true",
+    ]
+
+
+def _launcher_command(launcher: list[str] | None) -> str:
+    """Returns the CMake commands that set the launcher of the compilers.
+
+    The commands are part of the generated project, so a change of launcher
+    changes the project, and Ninja runs CMake again by itself. They cover
+    C++ and C, whether the package has C sources or not, and must come
+    before the targets.
+
+    Args:
+        launcher: The command that goes before that of a compiler, or None
+            for compilers that are run directly.
+
+    Returns:
+        The commands, or nothing without a launcher.
+    """
+    if launcher is None:
+        return ""
+    arguments = " ".join(cmake.quoted(argument) for argument in launcher)
+    return (
+        f"set(CMAKE_CXX_COMPILER_LAUNCHER {arguments})\n"
+        f"set(CMAKE_C_COMPILER_LAUNCHER {arguments})"
+    )
 
 
 def _link_compile_commands(root: pathlib.Path, target: pathlib.Path) -> None:
