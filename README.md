@@ -221,7 +221,7 @@ The `[package]` table of `sacrist.toml` sets both:
 name = "hello"
 version = "0.1.0"
 edition = "2027"    # see "Strict preset"
-cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 20 if left out
+cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 23 if left out
 stdlib = "libc++"   # or "libstdc++", the default
 ```
 
@@ -387,7 +387,7 @@ change takes effect on the next build.
 name = "hello"
 version = "0.1.0"
 edition = "2027"
-cxx = 20
+cxx = 23
 
 [lints]
 preset = "strict"
@@ -457,7 +457,7 @@ all the tables and keys that it takes:
 | `[package]` | `name` | string | required | The name of the package, of its library and of the binary of `src/main.cpp` |
 | `[package]` | `version` | string | none | The version of the package |
 | `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes what a preset of `[lints]` turns on |
-| `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `20` | The C++ standard |
+| `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `23` | The C++ standard |
 | `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"` | The C++ standard library |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |

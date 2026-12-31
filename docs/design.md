@@ -197,7 +197,7 @@ the specification is open.
 name = "net"
 version = "0.1.0"
 edition = "2027"
-cxx = 20
+cxx = 23
 
 [lib]
 type = "static"          # or "shared"

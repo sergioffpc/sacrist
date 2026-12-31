@@ -145,6 +145,16 @@ def test_cxx_sets_the_standard_with_gnu_extensions_off(
         assert ran.stdout.splitlines()[2:4] == [cplusplus, "strict"]
 
 
+def test_the_standard_is_cxx23_by_default(tmp_path: pathlib.Path) -> None:
+    package = _new_package(tmp_path)
+    assert "cxx" not in (package / "sacrist.toml").read_text(encoding="utf-8")
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.splitlines()[2:4] == ["202302", "strict"]
+
+
 def test_the_standard_library_is_libstdcxx_by_default(
     tmp_path: pathlib.Path,
 ) -> None:
