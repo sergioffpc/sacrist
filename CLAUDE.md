@@ -26,9 +26,9 @@ the release plan are in `docs/design.md`.
   `develop` with a merge commit. `main` only receives releases.
 - `main` and `develop` only change through pull requests: GitHub refuses a
   direct push. Push the branch, open a pull request, have it reviewed, resolve
-  every review thread, and merge it with
-  `gh pr merge <number> --merge --subject "<type>: merge <branch> into <base>"`.
-  Never merge into `main` or `develop` locally.
+  every review thread, and leave the merge to the maintainer. Give the pull
+  request a Conventional Commits title, which becomes the message of the merge
+  commit. Never merge into `main` or `develop` locally.
 - Versions follow [Semantic Versioning](https://semver.org). While the version
   is `0.X.Y`, any release may break compatibility. From `1.0.0` on, minor and
   patch versions keep it: `1.3.0` is compatible with `1.2.0`, and only a new
