@@ -209,9 +209,22 @@ def check_path(path: str) -> None:
     Raises:
         errors.SacristError: The path has a character that is not supported.
     """
+    problem = path_problem(path)
+    if problem:
+        raise errors.SacristError(f"{path}: {problem}")
+
+
+def path_problem(path: str) -> str | None:
+    """Says why CMake and Ninja cannot carry the path of a source.
+
+    Args:
+        path: The path.
+
+    Returns:
+        What the path has that is not supported, as a sentence with no
+        subject, or None for a path with nothing of the kind.
+    """
     found = {name for text, name in _UNSUPPORTED.items() if text in path}
-    if found:
-        raise errors.SacristError(
-            f"{path}: the path of a source cannot have "
-            + " or ".join(sorted(found))
-        )
+    if not found:
+        return None
+    return "the path of a source cannot have " + " or ".join(sorted(found))

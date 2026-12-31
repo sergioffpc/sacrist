@@ -7,6 +7,7 @@ import pathlib
 
 from sacrist import cmake as cmake_lib
 from sacrist import errors, library
+from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 
 
@@ -28,6 +29,32 @@ class Binary:
     directory: pathlib.Path | None = None
 
 
+def load(start: pathlib.Path) -> tuple[package_lib.Package, list[Binary]]:
+    """Loads the package that a directory belongs to, with its binaries.
+
+    Args:
+        start: The directory to search from. The root of the package is the
+            nearest directory, from this one upwards, with a manifest.
+
+    Returns:
+        The package and its binaries, in the order of their names.
+
+    Raises:
+        manifest.ManifestError: The manifest has mistakes: all of them,
+            with those of its `[[bin]]` tables that only the files of the
+            package show.
+        errors.SacristError: No manifest was found, or a binary that the
+            manifest does not declare cannot be built, as `find` says.
+    """
+    package, manifest = package_lib.read_package(start)
+    try:
+        binaries = find(package)
+    finally:
+        # The mistakes of the manifest come first, and all together.
+        manifest.check()
+    return package, binaries
+
+
 def find(package: package_lib.Package) -> list[Binary]:
     """Finds the binaries of a package.
 
@@ -38,6 +65,10 @@ def find(package: package_lib.Package) -> list[Binary]:
     convention gives that binary its name. Hidden files and directories,
     and the tests, which end in `_test`, are left out.
 
+    A declaration that cannot be built is reported to its table of the
+    manifest, and left out: a path that is not a source or that is the
+    path of another, and a name that another binary has.
+
     Args:
         package: The package.
 
@@ -45,11 +76,10 @@ def find(package: package_lib.Package) -> list[Binary]:
         The binaries, in the order of their names.
 
     Raises:
-        errors.SacristError: Two binaries have the same name or two
-            declarations the same path, a file in `src/bin/` has a name
-            that cannot name a binary, the path of a declared binary is
-            not a source, or a source has a path that CMake and Ninja
-            cannot carry.
+        errors.SacristError: Two binaries that the manifest does not
+            declare have the same name, a file in `src/bin/` has a name
+            that cannot name a binary, or a source has a path that CMake
+            and Ninja cannot carry.
     """
     found: dict[pathlib.Path, Binary] = {}
     if package.main.is_file():
@@ -73,24 +103,17 @@ def find(package: package_lib.Package) -> list[Binary]:
 
     # A declaration with the path of a binary found above gives it its
     # name, so the names found are only checked for those that keep them.
-    declared: dict[pathlib.Path, Binary] = {}
+    by_path: dict[pathlib.Path, package_lib.DeclaredBinary] = {}
     for declaration in package.bins:
-        path = declaration.path
-        if path in declared:
-            raise errors.SacristError(
-                f"the binaries {declared[path].name} and {declaration.name}, "
-                f"declared in [[bin]], have the same path: "
-                f"{_shown(package, path)}"
+        first = by_path.get(declaration.path)
+        if first:
+            _report_path(
+                declaration, f"which is the path of {first.table.where} too"
             )
-        _check_declared_source(package, declaration)
-        convention = found.pop(path, None)
-        declared[path] = Binary(
-            declaration.name,
-            path,
-            convention.sources if convention else (path,),
-            convention.directory if convention else None,
-        )
-    for binary in found.values():
+        elif _is_declared_source(package, declaration):
+            by_path[declaration.path] = declaration
+    conventions = {path: found[path] for path in found if path not in by_path}
+    for binary in conventions.values():
         try:
             package_lib.check_name(binary.name, "binary")
         except errors.SacristError as error:
@@ -99,18 +122,40 @@ def find(package: package_lib.Package) -> list[Binary]:
                 f"{_shown(package, path)}: {error}"
             ) from error
 
-    binaries = [*found.values(), *declared.values()]
     by_name = collections.defaultdict(list)
-    for binary in binaries:
+    for binary in conventions.values():
         by_name[binary.name].append(_shown(package, binary.main))
-        for source in binary.sources:
-            library.check_path(_shown(package, source))
     for name, mains in sorted(by_name.items()):
         if len(mains) > 1:
             raise errors.SacristError(
                 f"{len(mains)} binaries are named {name}: "
                 + " and ".join(sorted(mains))
             )
+    declared: dict[str, Binary] = {}
+    tables: dict[str, str] = {}
+    for path, declaration in by_path.items():
+        name = declaration.name
+        if name in tables or name in by_name:
+            other = tables.get(name) or f"the binary in {by_name[name][0]}"
+            declaration.table.report(
+                "name",
+                f"is {manifest_lib.show(name)}, which is the name of "
+                f"{other} too",
+            )
+            continue
+        tables[name] = declaration.table.where
+        convention = found.get(path)
+        declared[name] = Binary(
+            name,
+            path,
+            convention.sources if convention else (path,),
+            convention.directory if convention else None,
+        )
+
+    binaries = [*conventions.values(), *declared.values()]
+    for binary in binaries:
+        for source in binary.sources:
+            library.check_path(_shown(package, source))
     return sorted(binaries, key=lambda binary: binary.name)
 
 
@@ -225,34 +270,52 @@ def _is_source(path: pathlib.Path, bin_dir: pathlib.Path) -> bool:
     )
 
 
-def _check_declared_source(
+def _is_declared_source(
     package: package_lib.Package, declaration: package_lib.DeclaredBinary
-) -> None:
+) -> bool:
     """Checks that the path of a declared binary is a source to build.
 
     Args:
         package: The package.
-        declaration: The `[[bin]]` table.
+        declaration: The `[[bin]]` table, which a path that is not a source
+            to build is reported to: one that does not exist, is a
+            directory, does not have the extension of a source or cannot
+            be carried by CMake and Ninja.
 
-    Raises:
-        errors.SacristError: The path is a directory, does not exist or
-            does not have the extension of a source.
+    Returns:
+        Whether the path is a source to build.
     """
     path = declaration.path
-    where = (
-        f"{_shown(package, path)}: the path of the binary "
-        f"{declaration.name}, declared in [[bin]],"
+    suffixes = (
+        "must be a "
+        + ", ".join(library.SOURCE_SUFFIXES[:-1])
+        + f" or {library.SOURCE_SUFFIXES[-1]} file"
     )
+    unsupported = library.path_problem(_shown(package, path))
     if path.is_dir():
-        raise errors.SacristError(f"{where} is a directory, not a source")
-    if not path.is_file():
-        raise errors.SacristError(f"{where} does not exist")
-    if path.suffix not in library.SOURCE_SUFFIXES:
-        raise errors.SacristError(
-            f"{where} is not a source: use a "
-            + ", ".join(library.SOURCE_SUFFIXES[:-1])
-            + f" or {library.SOURCE_SUFFIXES[-1]} file"
-        )
+        problem = f"which is a directory, but {suffixes}"
+    elif not path.is_file():
+        problem = "which does not exist"
+    elif path.suffix not in library.SOURCE_SUFFIXES:
+        problem = f"but {suffixes}"
+    elif unsupported:
+        problem = f"but {unsupported}"
+    else:
+        return True
+    _report_path(declaration, problem)
+    return False
+
+
+def _report_path(declaration: package_lib.DeclaredBinary, problem: str) -> None:
+    """Reports a mistake in the path of a declared binary to its table.
+
+    Args:
+        declaration: The `[[bin]]` table.
+        problem: What is wrong with the path, as it follows the path in a
+            sentence.
+    """
+    path = manifest_lib.show(declaration.table.get("path"))
+    declaration.table.report("path", f"is {path}, {problem}")
 
 
 def _shown(package: package_lib.Package, path: pathlib.Path) -> str:

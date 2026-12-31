@@ -219,7 +219,7 @@ def test_a_manifest_with_an_invalid_package_name_is_refused(
 
     assert built.returncode == 1
     assert "sacrist.toml" in built.stderr
-    assert "not a valid package name" in built.stderr
+    assert '[package]: name is "he llo;x", but must' in built.stderr
     assert not (package / "build").exists()
 
 
