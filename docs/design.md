@@ -3,6 +3,11 @@
 This document records the design agreed before any code is written. Whatever is
 still undecided or unverified is under [Open questions](#open-questions).
 
+Prototypes with Abseil, RE2, GoogleTest and FuzzTest confirmed the isolated
+builds, the provider and the recipes, on x86-64 with CMake 3.25.0 and 4.2.3. With
+the whole graph built for fuzzing, a target found a planted bug. The code and the
+findings are in `prototype/` on the branch `feature/prototype-dependency-provider`.
+
 ## Overview
 
 - **Who it is for:** the author's own projects.
@@ -161,14 +166,27 @@ dependencies in `deps`. `provides` maps the names used in `find_package` and
 
 Every configure step runs with a sacrist dependency provider:
 
-- A declared request uses the copy already built.
+- A declared request uses the copy already built, even if the project gives
+  `find_package` other places to search.
 - An undeclared `FetchContent` or `find_package(... REQUIRED)` is an error, with
   the line to add.
-- An undeclared optional `find_package` counts as not found.
+- An undeclared optional `find_package` counts as not found. CMake ignores a
+  false `<name>_FOUND` from a provider and searches the machine, so the provider
+  writes a config file that says "not found" in
+  `CMAKE_FIND_PACKAGE_REDIRECTS_DIR`, and removes it before the next request.
+- `Threads` is always allowed and does not have to be declared. It is part of the
+  toolchain, and without it GoogleTest builds without thread support, with only a
+  CMake warning, while its headers still claim to have it. Every other CMake
+  module, such as `OpenSSL`, has to be declared.
 - Git submodules are cloned with the package.
 
-The provider does not see `ExternalProject`, `file(DOWNLOAD)`, `find_library` or
-`pkg-config`. Those cases need a recipe.
+A `FetchContent` answered with an installed copy only gets the names that the
+installation exports: `GTest::gtest_main`, but not `gtest_main`.
+
+The provider does not see `ExternalProject`, `file(DOWNLOAD)`, `find_library`,
+`pkg-config`, `FetchContent_Populate` called directly,
+`FETCHCONTENT_SOURCE_DIR_<NAME>` or a `find_package` before the first `project()`.
+Those cases need a recipe.
 
 ### System dependencies
 
@@ -193,6 +211,17 @@ add_library(stb::stb ALIAS stb)
 2. Without a recipe, if the library installs a CMake package, that installation
    is used.
 3. With neither, it is an error that asks for a recipe.
+
+sacrist generates a CMake project around the recipe:
+
+- Its name is not the package's, because `project(<name>)` would replace
+  `<name>_SOURCE_DIR`, which the recipe uses.
+- It calls `find_package` for each of the library's `deps` before it includes the
+  recipe, and the `<name>-config.cmake` it writes calls `find_dependency` for the
+  same ones. Both use the CMake name of the package, as given in `provides`.
+- It gives the recipe a function that lists the targets defined so far. A recipe
+  whose targets already have a prefix, such as `fuzztest_domain`, uses it to set
+  their `EXPORT_NAME`. sacrist does not guess prefixes.
 
 A recipe may write `<name>-config.cmake` itself, for example for libraries
 without CMake. Auxiliary files go in `cmake/<name>/`.
@@ -254,6 +283,9 @@ are only fetched and built when a selected package needs them.
   with `--profile`. `--config` defines or changes a profile on the command line.
 - A profile applies to the whole graph. Only `opt-level` can differ per
   dependency.
+- CMake puts the flags of its build type after `CMAKE_CXX_FLAGS`, so the `-O3` and
+  `-DNDEBUG` of `Release` would undo an `opt-level` or a `-UNDEBUG` given there.
+  sacrist sets the flags of the build type itself, instead of using the defaults.
 - The compiler comes from the profile, then `CC` and `CXX`, then the system.
   `CXXFLAGS` and `LDFLAGS` from the environment are ignored, with a warning.
 - `[lints]` applies only to the project's sacrist packages.
@@ -299,7 +331,14 @@ built-in commands win, arguments are passed through untouched, `help` and
   `default-members`, with its targets in `fuzz/fuzz_targets/*.cpp`.
 - It ships recipes for FuzzTest, which has no `install()`, and for RE2, which
   does not install two headers that FuzzTest needs.
+- FuzzTest's recipe adds its library directories one by one instead of using its
+  root `CMakeLists.txt`, which always fetches ANTLR. Only the generator that
+  turns `.g4` grammars into headers needs it, and that generator is left out. The
+  recipe depends on FuzzTest's internal layout, so it is tied to a FuzzTest
+  version.
 - It defines the `fuzz` profile with `--config` and always calls `sacrist build`.
+  The profile holds the flags of FuzzTest's fuzzing mode, for the whole graph,
+  and keeps assertions on.
 - `sacrist fuzz run <target> [Suite.Test]` runs the target with `--fuzz`.
 - Commands: `init`, `add`, `list`, `build`, `run`.
 
@@ -363,19 +402,14 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 
 ## Open questions
 
-1. The provider has not been tested with FuzzTest yet. If it fails, isolated
-   builds, transitive dependencies and recipes have to be revisited.
-2. FuzzTest gets ANTLR from a `.zip`, which the planned sources do not cover. The
-   prototype should show whether the recipe can do without it.
-3. Clang 19 is the proposed minimum, still to be confirmed.
-4. Whether CMake modules such as `Threads` are an exception in the provider or
-   have to be declared with `system`.
-5. The exact specification of `sacrist.toml` and `sacrist.lock`.
-6. Which project to migrate in 0.8.
-7. Which version `sacrist install` belongs to.
-8. ccache between worktrees has not been tested. Before that part of 0.2, a
+1. Clang 19 is the proposed minimum, still to be confirmed.
+2. The exact specification of `sacrist.toml` and `sacrist.lock`.
+3. Which project to migrate in 0.8.
+4. Which version `sacrist install` belongs to.
+5. ccache between worktrees has not been tested. Before that part of 0.2, a
    prototype with two worktrees should confirm the hits in `dev`, that Ninja
    still notices changed headers when ccache rewrites paths, and that lldb finds
    the sources through relative paths.
-9. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
+6. arm64 has not been tested.
+7. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
    ctcache stores any result, crashes included.
