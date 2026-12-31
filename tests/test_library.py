@@ -87,11 +87,30 @@ int main() {
 """
 
 
-def _new_package(tmp_path: pathlib.Path, name: str = "hello") -> pathlib.Path:
-    """Creates a package with `sacrist new` and returns its root."""
+def _new_package(
+    tmp_path: pathlib.Path, name: str = "hello", warnings: str = ""
+) -> pathlib.Path:
+    """Creates a package with `sacrist new`.
+
+    Args:
+        tmp_path: The directory to create the package in.
+        name: The name of the package.
+        warnings: The value of `warnings` in `[lints]`, on top of the strict
+            preset that `sacrist new` writes. Nothing by default.
+
+    Returns:
+        The root of the package.
+    """
     created = helpers.sacrist("new", name, cwd=tmp_path)
     assert created.returncode == 0, created.stderr
-    return tmp_path / name
+    package = tmp_path / name
+    if warnings:
+        manifest = (package / "sacrist.toml").read_text(encoding="utf-8")
+        # The `[lints]` table is the last one that `sacrist new` writes.
+        assert manifest.endswith('[lints]\npreset = "strict"\n'), manifest
+        with (package / "sacrist.toml").open("a", encoding="utf-8") as file:
+            file.write(f"warnings = {warnings}\n")
+    return package
 
 
 def _write(package: pathlib.Path, path: str, content: str) -> None:
@@ -99,6 +118,11 @@ def _write(package: pathlib.Path, path: str, content: str) -> None:
     file = package / path
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(content, encoding="utf-8")
+
+
+# A source that registers itself does so in the constructor of a global,
+# which the strict preset refuses: a package with one switches that off.
+_REGISTERING = '["no-global-constructors"]'
 
 
 def _registering_source(name: str) -> str:
@@ -212,7 +236,12 @@ def test_the_code_of_a_static_library_is_position_independent(
     _write(
         package,
         "src/counter.cpp",
-        "int counter = 0;\n\nint NextCount() { return ++counter; }\n",
+        "extern int counter;\n"
+        "int NextCount();\n"
+        "\n"
+        "int counter = 0;\n"
+        "\n"
+        "int NextCount() { return ++counter; }\n",
     )
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
@@ -292,7 +321,7 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
 def test_whole_archive_keeps_a_source_that_only_registers_itself(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, warnings=_REGISTERING)
     _write(package, "include/hello/registry.h", _REGISTRY_H)
     _write(package, "src/registry.cpp", _REGISTRY_CC)
     _write(package, "src/plugin.cpp", _registering_source("plugin"))
@@ -315,7 +344,7 @@ def test_whole_archive_keeps_a_source_that_only_registers_itself(
 def test_tests_and_the_binaries_in_src_bin_stay_out_of_the_library(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, warnings=_REGISTERING)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write("\n[lib]\nwhole-archive = true\n")
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -338,14 +367,23 @@ def test_tests_and_the_binaries_in_src_bin_stay_out_of_the_library(
 
 def test_cpp_cc_cxx_and_c_sources_are_found(tmp_path: pathlib.Path) -> None:
     package = _new_package(tmp_path)
-    _write(package, "src/one.cpp", "int One() { return 1; }\n")
-    _write(package, "src/two.cc", "int Two() { return 2; }\n")
-    _write(package, "src/deep/four.cxx", "int Four() { return 4; }\n")
+    _write(package, "src/one.cpp", "int One();\n\nint One() { return 1; }\n")
+    _write(package, "src/two.cc", "int Two();\n\nint Two() { return 2; }\n")
+    _write(
+        package,
+        "src/deep/four.cxx",
+        "int Four();\n\nint Four() { return 4; }\n",
+    )
     # `new` is an identifier in C only, so this proves a C compiler ran.
     _write(
         package,
         "src/eight.c",
-        "int Eight(void) {\n  int new = 8;\n  return new;\n}\n",
+        "int Eight(void);\n"
+        "\n"
+        "int Eight(void) {\n"
+        "  int new = 8;\n"
+        "  return new;\n"
+        "}\n",
     )
     helpers.write_main(
         package,
@@ -413,7 +451,7 @@ def test_public_headers_in_the_package_directory_give_no_warning(
 def test_a_source_added_after_a_build_is_picked_up(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, warnings=_REGISTERING)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write("\n[lib]\nwhole-archive = true\n")
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -433,7 +471,7 @@ def test_a_source_added_after_a_build_is_picked_up(
 def test_a_source_removed_after_a_build_is_picked_up(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, warnings=_REGISTERING)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write("\n[lib]\nwhole-archive = true\n")
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -536,7 +574,7 @@ def test_a_shared_library_is_linked_with_lld(tmp_path: pathlib.Path) -> None:
 def test_whole_archive_changes_nothing_in_a_shared_library(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, warnings=_REGISTERING)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write('\n[lib]\ntype = "shared"\nwhole-archive = true\n')
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -585,7 +623,7 @@ def test_the_library_does_not_stay_after_its_last_source_is_removed(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
-    _write(package, "src/one.cpp", "int One() { return 1; }\n")
+    _write(package, "src/one.cpp", "int One();\n\nint One() { return 1; }\n")
     helpers.sacrist("build", cwd=package)
     assert _outputs(package) == {"hello", "libhello.a"}
 
@@ -600,7 +638,7 @@ def test_the_binary_does_not_stay_after_main_is_removed(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
-    _write(package, "src/one.cpp", "int One() { return 1; }\n")
+    _write(package, "src/one.cpp", "int One();\n\nint One() { return 1; }\n")
     helpers.sacrist("build", cwd=package)
     assert _outputs(package) == {"hello", "libhello.a"}
 
@@ -622,7 +660,9 @@ def test_a_source_with_a_name_that_cmake_cannot_carry_is_refused(
     )
     for index, (name, unsupported) in enumerate(cases):
         package = _new_package(tmp_path, f"hello{index}")
-        _write(package, f"src/{name}", "int One() { return 1; }\n")
+        _write(
+            package, f"src/{name}", "int One();\n\nint One() { return 1; }\n"
+        )
 
         built = helpers.sacrist("build", cwd=package)
 
@@ -640,7 +680,9 @@ def test_sources_with_other_unusual_names_are_built(
     names = ('a "b".cpp', "a#b.cpp", "a<b>.cpp", "é.cpp")
     for index, name in enumerate(names):
         _write(
-            package, f"src/{name}", f"int F{index}() {{ return {index}; }}\n"
+            package,
+            f"src/{name}",
+            f"int F{index}();\n\nint F{index}() {{ return {index}; }}\n",
         )
     helpers.write_main(
         package,
@@ -689,6 +731,9 @@ def test_the_lints_apply_to_the_sources_of_the_library(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
+    # Without the preset that `sacrist new` writes: the warnings of a
+    # package that sets none.
+    _write(package, "sacrist.toml", '[package]\nname = "hello"\n')
     # The unused variable is reported by the `all` warnings, and the unused
     # parameter by the `extra` ones. Clang reports neither by default.
     _write(
@@ -742,7 +787,11 @@ def _recording_c_compiler(tmp_path: pathlib.Path, log: pathlib.Path) -> str:
 def _c_package(tmp_path: pathlib.Path) -> pathlib.Path:
     """Creates a package whose binary returns a number from a C source."""
     package = _new_package(tmp_path)
-    _write(package, "src/eight.c", "int Eight(void) { return 8; }\n")
+    _write(
+        package,
+        "src/eight.c",
+        "int Eight(void);\n\nint Eight(void) { return 8; }\n",
+    )
     helpers.write_main(
         package,
         'extern "C" int Eight(void);\n\nint main() { return Eight(); }\n',

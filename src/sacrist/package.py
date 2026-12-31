@@ -5,7 +5,7 @@ import pathlib
 import re
 import tomllib
 
-from sacrist import errors
+from sacrist import editions, errors
 from sacrist import lints as lints_lib
 
 MANIFEST_NAME = "sacrist.toml"
@@ -34,6 +34,7 @@ class Package:
     Attributes:
         root: The directory that holds the manifest.
         name: The name of the package and of its binary.
+        edition: The edition, which decides what the presets mean.
         cxx: The C++ standard, such as 20.
         stdlib: The C++ standard library, "libstdc++" or "libc++".
         lints: The compiler warnings of the package's own code.
@@ -44,6 +45,7 @@ class Package:
 
     root: pathlib.Path
     name: str
+    edition: str
     cxx: int
     stdlib: str
     lints: lints_lib.Lints
@@ -124,7 +126,8 @@ def load_package(start: pathlib.Path) -> Package:
             f"{' or '.join(map(repr, STDLIBS))}"
         )
     try:
-        lints = lints_lib.from_manifest(manifest.get("lints"))
+        edition = editions.check(package.get("edition", editions.DEFAULT))
+        lints = lints_lib.from_manifest(manifest.get("lints"), edition)
     except errors.SacristError as error:
         raise errors.SacristError(f"{path}: {error}") from error
     lib = manifest.get("lib", {})
@@ -143,6 +146,7 @@ def load_package(start: pathlib.Path) -> Package:
     return Package(
         root=root,
         name=name,
+        edition=edition,
         cxx=cxx,
         stdlib=stdlib,
         lints=lints,

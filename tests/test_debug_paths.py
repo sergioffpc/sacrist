@@ -9,17 +9,21 @@ import helpers
 _MAIN_CPP = """\
 #include <iostream>
 
+namespace {
+
 int Add(int a, int b) {
   int sum = a + b;  // Built in {marker}.
   return sum;
 }
+
+}  // namespace
 
 int main() {
   std::cout << Add(1, 2) << "\\n";
   return 0;
 }
 """
-_BREAKPOINT_LINE = 4
+_BREAKPOINT_LINE = 6
 
 
 def _new_package(

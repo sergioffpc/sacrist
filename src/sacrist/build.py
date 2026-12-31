@@ -1,6 +1,7 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
 import enum
+import hashlib
 import os
 import pathlib
 import shutil
@@ -118,7 +119,12 @@ def build(
         path_flags=" ".join(
             cmake.quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
-        lints=_compile_options(package.lints.flags),
+        lints=_compile_options(
+            (
+                *_response_file(project_dir, package.lints.preset_flags),
+                *package.lints.flags,
+            )
+        ),
     )
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     if has_binary:
@@ -262,6 +268,36 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
+
+
+def _response_file(
+    project_dir: pathlib.Path, flags: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Writes flags to a file that the compiler reads them from.
+
+    The list of a preset is too long for a command line that Ninja prints
+    whenever a source does not compile. The name of the file follows from
+    what it holds, so that another list is another command, and Ninja
+    compiles again.
+
+    Args:
+        project_dir: The directory of the generated project, which exists.
+        flags: The flags.
+
+    Returns:
+        The flag that makes the compiler read the file, or nothing if there
+        are no flags.
+    """
+    content = "".join(f"{flag}\n" for flag in flags)
+    digest = hashlib.sha256(content.encode()).hexdigest()[:16]
+    current = project_dir / f"warnings-{digest}.rsp"
+    for file in project_dir.glob("warnings-*.rsp"):
+        if file != current or not flags:
+            file.unlink()
+    if not flags:
+        return ()
+    _write_if_changed(current, content)
+    return (f"@{current.as_posix()}",)
 
 
 def _compile_options(flags: tuple[str, ...]) -> str:
