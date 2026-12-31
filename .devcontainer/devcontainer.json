@@ -17,12 +17,16 @@
   "remoteUser": "dev",
   "updateRemoteUserUID": false,
 
-  // The gh login survives a rebuild.
-  "mounts": ["source=sacrist-gh,target=/home/dev/.config/gh,type=volume"],
+  // The gh and claude logins survive a rebuild.
+  "mounts": [
+    "source=sacrist-gh,target=/home/dev/.config/gh,type=volume",
+    "source=sacrist-claude,target=/home/dev/.claude,type=volume"
+  ],
 
   "customizations": {
     "vscode": {
       "extensions": [
+        "anthropic.claude-code",
         "llvm-vs-code-extensions.vscode-clangd",
         "llvm-vs-code-extensions.lldb-dap",
         "ms-python.python",

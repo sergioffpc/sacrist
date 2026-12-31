@@ -34,11 +34,20 @@ RUN apt-get update \
 
 COPY --from=uv /uv /uvx /usr/local/bin/
 
-# The base image's user has UID 1000: rename it to dev. The gh directory is
-# created here so that the volume mounted on it is owned by dev.
+# The base image's user has UID 1000: rename it to dev. The gh and
+# claude directories are created here so that the volumes mounted on them are
+# owned by dev.
 RUN usermod --login dev --home /home/dev --move-home ubuntu \
   && groupmod --new-name dev ubuntu \
-  && install -d -o dev -g dev -m 0700 /home/dev/.config /home/dev/.config/gh
+  && install -d -o dev -g dev -m 0700 /home/dev/.config /home/dev/.config/gh \
+    /home/dev/.claude
 
 USER dev
 ENV PATH="/home/dev/.local/bin:${PATH}"
+
+# CLAUDE_CONFIG_DIR brings .claude.json into the directory that the volume
+# keeps; by default it is in the home directory.
+ENV CLAUDE_CONFIG_DIR=/home/dev/.claude
+RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
+  && bash /tmp/claude-install.sh \
+  && rm /tmp/claude-install.sh
