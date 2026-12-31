@@ -101,14 +101,19 @@ def link_item(package: package_lib.Package) -> str:
         package: The package.
 
     Returns:
-        An argument of `target_link_libraries`.
+        The arguments of `target_link_libraries`.
     """
+    target = _target(package)
+    if not package.whole_archive:
+        return target
+    # The hardening of the strict preset has the linker leave out a shared
+    # library that the binary refers to nothing of.
+    if package.strict and package.lib_type == "shared":
+        return f"-Wl,--push-state,--no-as-needed {target} -Wl,--pop-state"
     # A static library only gives the binary the objects that something
     # refers to, unless the linker is told to take the whole archive. For a
     # library of another type, CMake links it as if nothing was asked.
-    if package.whole_archive:
-        return f'"$<LINK_LIBRARY:WHOLE_ARCHIVE,{_target(package)}>"'
-    return _target(package)
+    return f'"$<LINK_LIBRARY:WHOLE_ARCHIVE,{target}>"'
 
 
 def misplaced_headers(package: package_lib.Package) -> list[str]:

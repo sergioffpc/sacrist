@@ -22,7 +22,6 @@ _PLANNED_TABLES = (
     "dependencies",
     "dev-dependencies",
     "override",
-    "profile",
     "workspace",
 )
 
@@ -355,6 +354,55 @@ class Manifest:
             Table(self._problems, f"{where} #{number}", keys, value)
             for number, value in enumerate(values, start=1)
         ]
+
+    def named_tables(
+        self, name: str, keys: Mapping[str, Mapping[str, Key]]
+    ) -> dict[str, Table]:
+        """Returns the tables of a table that holds nothing but tables.
+
+        Args:
+            name: The name of the table that holds them, such as `profile`.
+            keys: The keys that each table takes, by the name of the table.
+
+        Returns:
+            Every table, by its name. One is empty when the manifest does
+            not have it, or has something else under its name, which is
+            reported. So is any name that is not in `keys`.
+        """
+        self._tables[name] = f"[{name}]"
+        shown = {child: f"[{name}.{child}]" for child in keys}
+        values = self._values.get(name, {})
+        if not isinstance(values, dict):
+            self._problems.append(
+                f"{name} is {show(values)}, but must hold tables, as in "
+                f"{next(iter(shown.values()))}"
+            )
+            values = {}
+        for child, value in values.items():
+            if child not in keys:
+                where = f"{name}.{show_name(child)}"
+                hint = _hint(
+                    child, list(keys), "the tables are {}", shown.__getitem__
+                )
+                self._problems.append(
+                    f"unknown table [{where}]: {hint}"
+                    if isinstance(value, dict)
+                    else f"[{name}]: unknown key {show_name(child)}: {hint}"
+                )
+            elif not isinstance(value, dict):
+                self._problems.append(
+                    f"[{name}]: {child} is {show(value)}, but must be a "
+                    f"table, as in {shown[child]}"
+                )
+        return {
+            child: Table(
+                self._problems,
+                shown[child],
+                child_keys,
+                value if isinstance(value := values.get(child), dict) else None,
+            )
+            for child, child_keys in keys.items()
+        }
 
     def check(self) -> None:
         """Reports every mistake found, once all the tables were read.

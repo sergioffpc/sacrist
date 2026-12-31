@@ -82,8 +82,8 @@ def test_an_unknown_table_like_no_other_lists_the_tables(
 
     assert errors == [
         (
-            "unknown table [zzz]: the tables are [package], [lib], [[bin]] "
-            "and [lints]"
+            "unknown table [zzz]: the tables are [package], [lib], [[bin]], "
+            "[lints] and [profile]"
         )
     ]
 
@@ -133,7 +133,7 @@ def test_a_key_outside_any_table_is_an_error(tmp_path: pathlib.Path) -> None:
     assert errors == [
         (
             "unknown key cxx outside a table: the tables are [package], [lib], "
-            "[[bin]] and [lints]"
+            "[[bin]], [lints] and [profile]"
         )
     ]
 
@@ -353,7 +353,6 @@ def test_a_table_planned_for_a_later_version_is_not_supported_yet(
     for table in (
         "dependencies",
         "dev-dependencies",
-        "profile.asan",
         "override",
         "workspace",
     ):
@@ -435,7 +434,7 @@ def test_what_the_manifest_holds_is_never_printed_raw(
     cases = {
         f'{forged} = 1\n[package]\nname = "hello"\n': (
             f"unknown key {shown} outside a table: the tables are "
-            "[package], [lib], [[bin]] and [lints]"
+            "[package], [lib], [[bin]], [lints] and [profile]"
         ),
         f'[package]\nname = "hello"\n{forged} = 1\n': (
             f"[package]: unknown key {shown}: the keys are name, version, "
@@ -443,7 +442,7 @@ def test_what_the_manifest_holds_is_never_printed_raw(
         ),
         f'[package]\nname = "hello"\n[{forged}]\n': (
             f"unknown table [{shown}]: the tables are [package], [lib], "
-            "[[bin]] and [lints]"
+            "[[bin]], [lints] and [profile]"
         ),
         f'[package]\nname = "hello"\n[lib]\ntype = {forged}\n': (
             f'[lib]: type is {shown}, but must be "static" or "shared"'

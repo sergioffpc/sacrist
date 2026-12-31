@@ -1,30 +1,22 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
-import enum
 import hashlib
 import os
 import pathlib
+import platform
 import shutil
 import subprocess
 import sys
 
 from sacrist import binaries as binaries_lib
-from sacrist import cmake, errors, library
+from sacrist import cmake, errors, hardening, library, profiles
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
 
-
-class Profile(enum.Enum):
-    """A built-in profile. The value names its directory below `build/`."""
-
-    DEV = "dev"
-    RELEASE = "release"
-
-
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
-    Profile.DEV: "-O0 -g",
-    Profile.RELEASE: "-O3 -DNDEBUG",
+    profiles.Profile.DEV: "-O0 -g",
+    profiles.Profile.RELEASE: "-O3 -DNDEBUG",
 }
 
 # The directory in the package root that holds everything sacrist builds.
@@ -58,11 +50,15 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
 {launcher}
-{lints}"""
+{hardening}{lints}"""
 
 # The file that the compiler reads the warnings of a preset from, in the
 # generated project. The digest is that of what the file holds.
 _RESPONSE_FILES = "warnings-{digest}.rsp"
+
+# The file that the compiler reads what the sanitizers ignore from, in the
+# same way.
+_IGNORE_LISTS = "sanitizers-ignore-{digest}.txt"
 
 # The file that lists what the last build wrote to the output directory of
 # a profile, from that directory.
@@ -71,7 +67,7 @@ _OUTPUTS = ".cmake/outputs"
 
 def build(
     package: package_lib.Package,
-    profile: Profile,
+    profile: profiles.Profile,
     binaries: list[binaries_lib.Binary],
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
@@ -116,19 +112,33 @@ def build(
         needs_c=library.has_c(sources) or binaries_lib.has_c(binaries),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
+    launcher = _compiler_launcher(package.root, toolchain.ccache)
+    macros = hardening.library_macros(
+        profile,
+        package.stdlib,
+        package.hardening.get(profile),
+        package.strict,
+    )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
         c_flags=cmake.quoted(_PROFILE_FLAGS[profile]),
         cxx_flags=cmake.quoted(
-            f"{_PROFILE_FLAGS[profile]} -stdlib={package.stdlib}"
+            " ".join(
+                (
+                    _PROFILE_FLAGS[profile],
+                    f"-stdlib={package.stdlib}",
+                    *macros,
+                )
+            )
         ),
         cxx=package.cxx,
         output_dir=cmake.quoted(output_dir.as_posix()),
         path_flags=" ".join(
             cmake.quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
-        launcher=_launcher_command(
-            _compiler_launcher(package.root, toolchain.ccache)
+        launcher=_launcher_command(launcher),
+        hardening=_hardening(
+            package, profile, project_dir, build_dir, launcher is not None
         ),
         lints=_compile_options(
             (
@@ -365,14 +375,57 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
     return None
 
 
+def _hardening(
+    package: package_lib.Package,
+    profile: profiles.Profile,
+    project_dir: pathlib.Path,
+    build_dir: pathlib.Path,
+    through_ccache: bool,
+) -> str:
+    """Returns the CMake commands that harden the targets of a package.
+
+    Args:
+        package: The package.
+        profile: The profile to build in.
+        project_dir: The directory of the generated project, which exists.
+            The file with what the sanitizers ignore is written there, or
+            removed if the build has no use for it.
+        build_dir: The build directory of CMake, below the root.
+        through_ccache: Whether ccache runs the compiler. It gives it paths
+            relative to the build directory, and CMake absolute ones.
+
+    Returns:
+        The commands, or nothing for a package without the strict preset.
+    """
+    ignore_list = _file_named_by_content(
+        project_dir,
+        _IGNORE_LISTS,
+        hardening.IGNORE_LIST
+        if package.strict and hardening.uses_sanitizers(profile)
+        else None,
+    )
+    if not package.strict:
+        return ""
+    # From the build directory, one `..` leads out of each directory of its
+    # path from the root.
+    up = build_dir.relative_to(package.root) if through_ccache else package.root
+    return hardening.cmake(
+        profile,
+        platform.machine(),
+        None
+        if ignore_list is None
+        else os.path.relpath(ignore_list, build_dir),
+        len(up.parts),
+    )
+
+
 def _response_file(
     project_dir: pathlib.Path, flags: tuple[str, ...]
 ) -> tuple[str, ...]:
     """Has the compiler read flags from a file of the generated project.
 
     The list of a preset is too long for a command line that Ninja prints
-    whenever a source does not compile. The file is the only one of its
-    kind in the project: that of another list is removed.
+    whenever a source does not compile.
 
     Args:
         project_dir: The directory of the generated project, which exists.
@@ -382,33 +435,41 @@ def _response_file(
         The flag that makes the compiler read the file, or nothing if there
         are no flags.
     """
-    file = _response_file_of(project_dir, flags) if flags else None
-    for other in project_dir.glob(_RESPONSE_FILES.format(digest="*")):
+    # A response file has one flag in a line.
+    content = "".join(f"{flag}\n" for flag in flags) if flags else None
+    file = _file_named_by_content(project_dir, _RESPONSE_FILES, content)
+    return () if file is None else (f"@{file.as_posix()}",)
+
+
+def _file_named_by_content(
+    project_dir: pathlib.Path, name_template: str, content: str | None
+) -> pathlib.Path | None:
+    """Writes a file of the generated project that the compiler reads.
+
+    The name follows from the content, so that another content is another
+    command line: Ninja then compiles again. ccache does not go by the name:
+    it reads the file. The file is the only one of its kind in the project:
+    that of another content is removed.
+
+    Args:
+        project_dir: The directory of the generated project, which exists.
+        name_template: The name of the file, with `{digest}` for the digest
+            of the content.
+        content: What the file holds, or None for a build without the file.
+
+    Returns:
+        The path of the file, or None without a content.
+    """
+    file = None
+    if content is not None:
+        digest = hashlib.sha256(content.encode()).hexdigest()[:16]
+        file = project_dir / name_template.format(digest=digest)
+    for other in project_dir.glob(name_template.format(digest="*")):
         if other != file:
             other.unlink()
-    if file is None:
-        return ()
-    _write_if_changed(file, _response(flags))
-    return (f"@{file.as_posix()}",)
-
-
-def _response_file_of(
-    project_dir: pathlib.Path, flags: tuple[str, ...]
-) -> pathlib.Path:
-    """Returns the path of the response file that holds flags.
-
-    The name follows from the flags, so that another list is another
-    command line: Ninja then compiles again. ccache does not go by the
-    name: it reads the file and takes the flags as if they were on the
-    command line.
-    """
-    digest = hashlib.sha256(_response(flags).encode()).hexdigest()[:16]
-    return project_dir / _RESPONSE_FILES.format(digest=digest)
-
-
-def _response(flags: tuple[str, ...]) -> str:
-    """Returns what a response file with flags holds: one flag in a line."""
-    return "".join(f"{flag}\n" for flag in flags)
+    if file is not None and content is not None:
+        _write_if_changed(file, content)
+    return file
 
 
 def _compile_options(flags: tuple[str, ...]) -> str:

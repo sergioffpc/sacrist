@@ -7,7 +7,7 @@ import sys
 
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
-from sacrist import errors, new
+from sacrist import errors, new, profiles
 from sacrist import manifest as manifest_lib
 
 
@@ -56,8 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             "--release",
             dest="profile",
             action="store_const",
-            const=build_lib.Profile.RELEASE,
-            default=build_lib.Profile.DEV,
+            const=profiles.Profile.RELEASE,
+            default=profiles.Profile.DEV,
             help="build in the release profile, optimized and with NDEBUG",
         )
     args = parser.parse_args(argv)

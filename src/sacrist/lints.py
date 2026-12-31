@@ -39,11 +39,13 @@ class Lints:
         warnings: The names of the warnings of the manifest, without the
             `-W` of the flag. They come after those of the preset.
         deny: Whether a warning is an error.
+        preset: The name of the preset, or None without one.
     """
 
     preset_warnings: tuple[str, ...] = ()
     warnings: tuple[str, ...] = _DEFAULT_WARNINGS
     deny: bool = False
+    preset: str | None = None
 
     @property
     def preset_flags(self) -> tuple[str, ...]:
@@ -105,4 +107,5 @@ def from_manifest(table: manifest.Table, edition: str) -> Lints:
         preset_warnings=preset_warnings,
         warnings=tuple(warnings),
         deny=table.get("deny", preset is not None),
+        preset=preset,
     )
