@@ -15,6 +15,9 @@ the release plan are in `docs/design.md`.
 - C++ code, including what `sacrist new` writes and the sources in the tests,
   follows the
   [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+- Tests are end-to-end: they run the `sacrist` command line on packages in
+  temporary directories, with the real toolchain. Each feature has its own file
+  in `tests/`, and `tests/helpers.py` holds what they share.
 - Use Conventional Commits for commit messages. The changelog is written from
   them: `feat`, `fix`, `perf` and `revert` are the types that a user can
   notice, and their description is the changelog entry, so write it for the
