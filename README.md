@@ -71,8 +71,12 @@ devcontainer enables them by itself.
   [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
 - Commit messages follow
   [Conventional Commits](https://www.conventionalcommits.org).
-- Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a
-  breaking change raises the minor version.
+- Versions follow [Semantic Versioning](https://semver.org). While the version
+  is `0.X.Y`, any release may break compatibility, and a breaking change raises
+  the minor version. From `1.0.0` on, minor and patch versions keep
+  compatibility: `1.3.0` is compatible with `1.2.0`, and only a new major
+  version may break it. A breaking change is marked with `!` after the type of
+  its commit, as in `feat!:`.
 - [commitizen](https://commitizen-tools.github.io/commitizen/) writes
   `CHANGELOG.md` and sets the version at each release, from the commit messages
   since the last one. `feat` raises the minor version and is listed under
