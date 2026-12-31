@@ -1,33 +1,106 @@
 """Checks the tools that a build needs, before CMake can fail on them."""
 
 import dataclasses
+import json
 import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 from sacrist import errors
 
 _Version = tuple[int, ...]
 
-# The oldest version of each tool that sacrist accepts. `docs/design.md`
-# says where each one comes from.
-_MIN_CLANG: _Version = (19,)
-_MIN_LLD: _Version = (19,)
-_MIN_CMAKE: _Version = (3, 25)
-_MIN_NINJA: _Version = (1, 11)
-
-# Where each tool states its version in the output of `--version`.
-_CLANG_VERSION = re.compile(r"clang version (\d+(?:\.\d+)*)")
-_LLD_VERSION = re.compile(r"LLD (\d+(?:\.\d+)*)")
-_CMAKE_VERSION = re.compile(r"cmake version (\d+(?:\.\d+)*)")
-_NINJA_VERSION = re.compile(r"^(\d+(?:\.\d+)*)")
+# How long a tool may take to state its version, in seconds.
+_TIMEOUT = 10
 
 # sacrist sets every flag itself, so that a build does not depend on the
 # shell it was started from.
 _IGNORED_VARIABLES = ("CXXFLAGS", "LDFLAGS")
+
+# The variables that decide which tools are found.
+_READ_VARIABLES = ("CC", "CXX", "PATH")
+
+
+@dataclasses.dataclass(frozen=True)
+class _Tool:
+    """A tool that sacrist builds with.
+
+    Attributes:
+        name: The name of the tool, as the user knows it.
+        program: The name of its executable.
+        version: Where its version is in the output of `--version`.
+        minimum: The oldest version that sacrist accepts. `docs/design.md`
+            says where each one comes from.
+        where: Where sacrist looks for the tool.
+        variable: The variable of the environment that chooses the tool, for
+            a compiler.
+    """
+
+    name: str
+    program: str
+    version: re.Pattern[str]
+    minimum: _Version
+    where: str
+    variable: str | None = None
+
+    @property
+    def key(self) -> str:
+        """The name of the tool in the record of a check."""
+        return self.variable or self.name
+
+    @property
+    def chosen(self) -> str | None:
+        """What the environment chooses as this tool, if anything."""
+        return os.environ.get(self.variable) if self.variable else None
+
+    @property
+    def needed(self) -> str:
+        """The requirement on the tool, as a sentence for the user."""
+        return f"sacrist needs {self.name} {_dotted(self.minimum)} or later"
+
+
+_CLANG_VERSION = re.compile(r"clang version (\d+(?:\.\d+)*)")
+_CXX = _Tool(
+    name="Clang",
+    program="clang++",
+    version=_CLANG_VERSION,
+    minimum=(19,),
+    where="as `clang++` in PATH or as the compiler that CXX names",
+    variable="CXX",
+)
+_CC = _Tool(
+    name="Clang",
+    program="clang",
+    version=_CLANG_VERSION,
+    minimum=(19,),
+    where="as `clang` in PATH or as the compiler that CC names",
+    variable="CC",
+)
+_LLD = _Tool(
+    name="lld",
+    program="ld.lld",
+    version=re.compile(r"LLD (\d+(?:\.\d+)*)"),
+    minimum=(19,),
+    where="as `ld.lld` beside Clang or in PATH",
+)
+_CMAKE = _Tool(
+    name="CMake",
+    program="cmake",
+    version=re.compile(r"cmake version (\d+(?:\.\d+)*)"),
+    minimum=(3, 25),
+    where="as `cmake` in PATH",
+)
+_NINJA = _Tool(
+    name="Ninja",
+    program="ninja",
+    version=re.compile(r"^(\d+(?:\.\d+)*)"),
+    minimum=(1, 11),
+    where="as `ninja` in PATH",
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -35,7 +108,7 @@ class Toolchain:
     """The tools that passed the check.
 
     Attributes:
-        cxx: The path of the C++ compiler.
+        cxx: The absolute path of the C++ compiler.
         environment: The environment to run CMake in.
     """
 
@@ -43,30 +116,55 @@ class Toolchain:
     environment: dict[str, str]
 
 
-def check() -> Toolchain:
+def check(record: pathlib.Path, build_dir: pathlib.Path) -> Toolchain:
     """Checks that the tools sacrist builds with are there and recent enough.
+
+    A check that passed is remembered, and the tools are only asked for
+    their versions again when one of them, or a variable that chooses them,
+    has changed.
 
     Warns on stderr about each variable of the environment that sacrist
     ignores.
+
+    Args:
+        record: The file that remembers the check that passed. It is not
+            written when the check fails.
+        build_dir: The CMake build directory that the record is about. CMake
+            detects the compiler once per build directory, so the directory
+            is removed when the C++ compiler is not the recorded one.
 
     Returns:
         The tools to build with.
 
     Raises:
-        errors.SacristError: A tool is missing, too old or, for a compiler,
-            not Clang. The message lists every such tool.
+        errors.SacristError: A tool is missing, too old, does not answer or,
+            for a compiler, is not Clang. The message lists every such tool.
     """
-    problems: list[str] = []
-    cxx = _check_compiler("CXX", "clang++", problems)
-    if "CC" in os.environ:
-        # Nothing is compiled as C yet, but a wrong CC is still a mistake.
-        _check_compiler("CC", "clang", problems)
-    _check_lld(cxx, problems)
-    _check_tool("CMake", "cmake", _CMAKE_VERSION, _MIN_CMAKE, problems)
-    _check_tool("Ninja", "ninja", _NINJA_VERSION, _MIN_NINJA, problems)
-    if problems or cxx is None:
-        lines = "".join(f"\n  {problem}" for problem in problems)
-        raise errors.SacristError(f"the toolchain cannot build:{lines}")
+    # Nothing is compiled as C yet, but a wrong CC is still a mistake.
+    looked_up = [_CXX, _CMAKE, _NINJA] + ([_CC] if _CC.chosen else [])
+    paths = {tool: _locate(tool) for tool in looked_up}
+    cxx = paths[_CXX]
+
+    recorded = _read(record)
+    # The compiler is what looks up the linker, and that takes running it.
+    # As long as nothing else has changed, the linker is where it was.
+    remembered = paths | {_LLD: _recorded_path(recorded, _LLD)}
+    if cxx is None or recorded != _identities(remembered):
+        problems = {tool: _problem(tool, path) for tool, path in paths.items()}
+        if cxx is not None and problems[_CXX] is None:
+            paths[_LLD] = _linker_of(cxx)
+        else:
+            paths[_LLD] = _locate(_LLD)
+        problems[_LLD] = _problem(_LLD, paths[_LLD])
+        found = [problem for problem in problems.values() if problem]
+        if cxx is None or found:
+            lines = "".join(f"\n  {problem}" for problem in found)
+            raise errors.SacristError(f"the toolchain cannot build:{lines}")
+        passed = _identities(paths)
+        if recorded is None or recorded.get(_CXX.key) != passed[_CXX.key]:
+            shutil.rmtree(build_dir, ignore_errors=True)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(passed, indent=2), encoding="utf-8")
 
     environment = dict(os.environ)
     for variable in _IGNORED_VARIABLES:
@@ -79,139 +177,86 @@ def check() -> Toolchain:
     return Toolchain(cxx=cxx, environment=environment)
 
 
-def _check_compiler(
-    variable: str, default: str, problems: list[str]
-) -> pathlib.Path | None:
-    """Checks the compiler that a variable chooses, or the default one.
+def _locate(tool: _Tool) -> pathlib.Path | None:
+    """Returns the absolute path of a tool, or None if it is not found.
+
+    A path that the environment gives is relative to the current directory.
+    """
+    path = shutil.which(tool.chosen or tool.program)
+    return None if path is None else pathlib.Path(os.path.abspath(path))
+
+
+def _linker_of(cxx: pathlib.Path) -> pathlib.Path | None:
+    """Returns the lld that a Clang links with, or None if it finds none.
+
+    Clang looks beside itself and then in `PATH`, and this asks it, because
+    that is how `-fuse-ld=lld` finds the linker.
+    """
+    answer = (
+        _output([str(cxx), f"-print-prog-name={_LLD.program}"]) or ""
+    ).strip()
+    # Clang answers with the bare name when it finds no such program.
+    return pathlib.Path(answer) if os.path.isabs(answer) else None
+
+
+def _problem(tool: _Tool, path: pathlib.Path | None) -> str | None:
+    """Checks a tool.
 
     Args:
-        variable: The variable of the environment that chooses the compiler:
-            `CC` or `CXX`.
-        default: The name to look up in `PATH` when the variable is not set.
-        problems: Where to add what is wrong with the compiler.
+        tool: The tool.
+        path: The path of its executable, or None if it was not found.
 
     Returns:
-        The path of the compiler, or None if it cannot be used.
+        What is wrong with the tool, for the user, or None if it can be
+        used.
     """
-    needed = f"sacrist needs {_at_least('Clang', _MIN_CLANG)}"
-    chosen = os.environ.get(variable)
-    path = shutil.which(chosen or default)
-    if path is None:
-        if chosen:
-            problems.append(
-                f"{variable} is set to `{chosen}`, which was not found: "
-                f"{needed}"
-            )
-        else:
-            problems.append(
-                f"Clang was not found: {needed}, as `{default}` in PATH or "
-                f"as the compiler that {variable} names"
-            )
-        return None
-    version = _version(path, _CLANG_VERSION)
-    if version is None:
-        source = f"{variable} is set to `{chosen}`" if chosen else f"`{path}`"
-        verb = ", which" if chosen else ""
-        problems.append(f"{source}{verb} is not Clang: {needed}")
-        return None
-    if version < _MIN_CLANG:
-        problems.append(
-            f"Clang {_dotted(version)} is too old: {needed} (found `{path}`)"
-        )
-        return None
-    return pathlib.Path(path)
-
-
-def _check_lld(cxx: pathlib.Path | None, problems: list[str]) -> None:
-    """Checks the linker.
-
-    Args:
-        cxx: The C++ compiler, which is what looks up the linker: beside
-            itself first, then in `PATH`. None if there is no usable one.
-        problems: Where to add what is wrong with the linker.
-    """
-    path: str | None
-    if cxx is None:
-        path = shutil.which("ld.lld")
+    chosen = tool.chosen
+    if chosen:
+        source = f"{tool.variable} is set to `{chosen}`, which"
     else:
-        # Clang answers with the bare name when it finds no such program.
-        path = _output([str(cxx), "-print-prog-name=ld.lld"]).strip()
-        if not pathlib.Path(path).is_absolute():
-            path = None
-    where = ", as `ld.lld` beside Clang or in PATH"
-    _check_version("lld", path, _LLD_VERSION, _MIN_LLD, problems, where)
-
-
-def _check_tool(
-    name: str,
-    program: str,
-    pattern: re.Pattern[str],
-    minimum: _Version,
-    problems: list[str],
-) -> None:
-    """Checks a tool that is looked up in `PATH`.
-
-    Args:
-        name: The name of the tool, as the user knows it.
-        program: The name of its executable.
-        pattern: Where its version is in the output of `--version`.
-        minimum: The oldest version that sacrist accepts.
-        problems: Where to add what is wrong with the tool.
-    """
-    _check_version(
-        name,
-        shutil.which(program),
-        pattern,
-        minimum,
-        problems,
-        f", as `{program}` in PATH",
-    )
-
-
-def _check_version(
-    name: str,
-    path: str | None,
-    pattern: re.Pattern[str],
-    minimum: _Version,
-    problems: list[str],
-    where: str,
-) -> None:
-    """Checks that a tool was found and is recent enough.
-
-    Args:
-        name: The name of the tool, as the user knows it.
-        path: The path of its executable, or None if it was not found.
-        pattern: Where its version is in the output of `--version`.
-        minimum: The oldest version that sacrist accepts.
-        problems: Where to add what is wrong with the tool.
-        where: Where sacrist looked for the tool, to end the message that
-            says it was not found.
-    """
-    needed = f"sacrist needs {_at_least(name, minimum)}"
+        source = f"`{path}`"
     if path is None:
-        problems.append(f"{name} was not found: {needed}{where}")
-        return
-    version = _version(path, pattern)
-    if version is None:
-        problems.append(
-            f"`{path} --version` does not give the version of {name}: {needed}"
+        if not chosen:
+            return f"{tool.name} was not found: {tool.needed}, {tool.where}"
+        if len(chosen.split()) > 1:
+            return (
+                f"{tool.variable} is set to `{chosen}`: it must be a single "
+                f"program, without arguments. {tool.needed}"
+            )
+        return f"{source} was not found: {tool.needed}"
+    output = _output([str(path), "--version"])
+    if output is None:
+        return (
+            f"`{path} --version` did not answer in {_TIMEOUT} seconds: "
+            f"{tool.needed}"
         )
-    elif version < minimum:
-        problems.append(
-            f"{name} {_dotted(version)} is too old: {needed} (found `{path}`)"
-        )
-
-
-def _version(path: str, pattern: re.Pattern[str]) -> _Version | None:
-    """Returns the version that a tool states, or None if it states none."""
-    match = pattern.search(_output([path, "--version"]))
+    match = tool.version.search(output)
     if match is None:
-        return None
-    return tuple(int(part) for part in match.group(1).split("."))
+        if tool.variable:
+            return f"{source} is not Clang: {tool.needed}"
+        return (
+            f"`{path} --version` does not give the version of {tool.name}: "
+            f"{tool.needed}"
+        )
+    version = tuple(int(part) for part in match.group(1).split("."))
+    if version < tool.minimum:
+        return (
+            f"{tool.name} {_dotted(version)} is too old: {tool.needed} "
+            f"(found `{path}`)"
+        )
+    return None
 
 
-def _output(command: list[str]) -> str:
-    """Returns what a command prints, or nothing if it cannot be run."""
+def _output(command: list[str]) -> str | None:
+    """Runs a command that asks a tool about itself.
+
+    Args:
+        command: The command.
+
+    Returns:
+        What the command prints, which is nothing if it cannot be run, or
+        None if it does not finish in time.
+    """
     try:
         finished = subprocess.run(
             command,
@@ -221,15 +266,61 @@ def _output(command: list[str]) -> str:
             stderr=subprocess.DEVNULL,
             text=True,
             errors="replace",
+            timeout=_TIMEOUT,
         )
+    except subprocess.TimeoutExpired:
+        return None
     except OSError:
         return ""
     return finished.stdout
 
 
-def _at_least(name: str, minimum: _Version) -> str:
-    """Returns the requirement on a tool, such as "CMake 3.25 or later"."""
-    return f"{name} {_dotted(minimum)} or later"
+def _identities(paths: dict[_Tool, pathlib.Path | None]) -> dict[str, Any]:
+    """Returns what a check of these tools depends on, as a record keeps it.
+
+    Args:
+        paths: The path of each tool, or None for one that was not found.
+
+    Returns:
+        The variables that choose the tools and, for each tool, its path,
+        the file that the path leads to, with its size and its modification
+        time, and the minimum version that it was checked against.
+    """
+    identities: dict[str, Any] = {
+        "environment": {v: os.environ.get(v) for v in _READ_VARIABLES}
+    }
+    for tool, path in paths.items():
+        try:
+            if path is None:
+                raise FileNotFoundError
+            status = path.stat()
+            file = [str(path.resolve()), status.st_size, status.st_mtime_ns]
+        except OSError:
+            file = None
+        identities[tool.key] = {
+            "path": None if path is None else str(path),
+            "file": file,
+            "minimum": _dotted(tool.minimum),
+        }
+    return identities
+
+
+def _read(record: pathlib.Path) -> dict[str, Any] | None:
+    """Returns the record of the last check that passed, or None without one."""
+    try:
+        recorded = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return recorded if isinstance(recorded, dict) else None
+
+
+def _recorded_path(
+    recorded: dict[str, Any] | None, tool: _Tool
+) -> pathlib.Path | None:
+    """Returns the path of a tool in a record, or None if it has none."""
+    entry = (recorded or {}).get(tool.key)
+    path = entry.get("path") if isinstance(entry, dict) else None
+    return pathlib.Path(path) if isinstance(path, str) else None
 
 
 def _dotted(version: _Version) -> str:

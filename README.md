@@ -32,7 +32,9 @@ To build projects, it needs these tools:
 | Ninja | 1.11 or later | `ninja` in `PATH` |
 
 `sacrist build` and `sacrist run` check them first, and report in one message
-every tool that is missing or too old.
+every tool that is missing, too old or does not answer. A check that passed is
+remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
+and `PATH` changes.
 
 ## Usage
 
@@ -49,12 +51,14 @@ sacrist run -- a b    # whatever follows -- goes to the program
 
 ### Environment
 
-- `CXX` chooses the C++ compiler, by path or by a name in `PATH`. It has to be
-  Clang: any other compiler is an error. `CC` is held to the same rule, although
-  sacrist compiles no C yet.
+- `CXX` chooses the C++ compiler, by a name in `PATH` or by a path, which may be
+  relative to the directory sacrist is started in. It has to be a single
+  program, without arguments, and it has to be Clang: any other compiler is an
+  error. `CC` is held to the same rules, although sacrist compiles no C yet.
 - `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
   itself and warns when one of them is set.
-- Building with another compiler rebuilds the package from scratch.
+- Building with another compiler, or with a compiler that was replaced at the
+  same path, rebuilds the package from scratch.
 
 ## Development
 

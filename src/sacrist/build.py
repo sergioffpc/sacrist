@@ -53,13 +53,15 @@ def build(package: package_lib.Package) -> pathlib.Path:
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist"
         )
-    toolchain = toolchain_lib.check()
 
     # The binaries go to the output directory. What sacrist and CMake
     # generate stays in a directory that no package name can collide with.
     output_dir = package.root / "build" / _PROFILE
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
+    toolchain = toolchain_lib.check(
+        output_dir / ".cmake" / "toolchain.json", build_dir
+    )
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
         compiler=_quoted(toolchain.cxx.as_posix()),
@@ -74,7 +76,6 @@ def build(package: package_lib.Package) -> pathlib.Path:
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
         shutil.rmtree(build_dir)
-    _forget_another_compiler(build_dir, project_dir / "compiler", toolchain.cxx)
 
     # Ninja runs CMake again by itself when the generated project changes.
     if not (build_dir / "build.ninja").is_file():
@@ -122,26 +123,6 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
-
-
-def _forget_another_compiler(
-    build_dir: pathlib.Path, record: pathlib.Path, compiler: pathlib.Path
-) -> None:
-    """Removes a CMake build directory that was made for another compiler.
-
-    CMake detects the compiler once per build directory, and keeps the one
-    it found even if the project names another one later.
-
-    Args:
-        build_dir: The build directory.
-        record: The file where sacrist keeps the compiler of the build
-            directory.
-        compiler: The compiler to build with.
-    """
-    recorded = record.read_text(encoding="utf-8") if record.is_file() else None
-    if recorded != str(compiler):
-        shutil.rmtree(build_dir, ignore_errors=True)
-        record.write_text(str(compiler), encoding="utf-8")
 
 
 def _quoted(text: str) -> str:

@@ -46,8 +46,18 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   how `-fuse-ld=lld` finds it.
 - CMake's own test of the compiler links with lld too. Otherwise the system's
   `ld` would be a fifth tool, needed only at configure time.
-- CMake detects the compiler once per build directory, so sacrist records the
-  compiler of each one and starts it again when another compiler is chosen.
+- `CC` and `CXX` each name a single program, without arguments. A relative path
+  is relative to the directory sacrist is started in.
+- A tool that does not state its version in 10 seconds is reported as not
+  answering.
+- A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
+  the values of `CC`, `CXX` and `PATH` and, for each tool, its path, the file
+  that the path leads to, with its size and modification time, and the minimum
+  it was checked against. While the record matches, no tool is run to be
+  checked. A failed check is not recorded.
+- CMake detects the compiler once per build directory. When the C++ compiler is
+  not the recorded one, by any part of that record, sacrist removes the CMake
+  build directory and the package is built from scratch.
 
 #### Where the minimum versions come from
 
