@@ -772,3 +772,81 @@ def test_no_tool_is_asked_again_with_a_c_compiler_and_ccache_together(
     assert _calls(calls).count(["--version"]) == 1
     assert len(_compilations(calls)) == 3
     assert asked.read_text(encoding="utf-8").count("--version") == questions
+
+
+def _new_package_with_binaries(parent: pathlib.Path) -> pathlib.Path:
+    """Creates a package with a library and three binaries, one of them in C.
+
+    Args:
+        parent: The directory to create the package in.
+
+    Returns:
+        The root of the package. Its sources make five objects.
+    """
+    package = _new_c_package(parent)
+    bin_dir = package / "src" / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "second.cpp").write_text(_WORD_MAIN_CPP, encoding="utf-8")
+    (bin_dir / "plain.c").write_text(
+        "#include <stdio.h>\n"
+        "\n"
+        "const char* Word(void);\n"
+        "\n"
+        "int main(void) {\n"
+        "  puts(Word());\n"
+        "  return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "third").mkdir()
+    (bin_dir / "third" / "main.cpp").write_text(
+        _WORD_MAIN_CPP, encoding="utf-8"
+    )
+    return package
+
+
+def test_every_binary_of_a_second_checkout_comes_from_the_cache(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    first = _new_package_with_binaries(tmp_path / "first")
+    second = _new_package_with_binaries(tmp_path / "some" / "where" / "second")
+    _build(first, env)
+    # The library, the binary of the package and the three of `src/bin/`.
+    assert len(_objects(first)) == 5
+    assert _stats() == {"hits": 0, "misses": 5}
+
+    _zero_stats()
+    _build(second, env)
+
+    assert _stats() == {"hits": 5, "misses": 0}
+    assert _objects(second) == _objects(first)
+    for binary in ("plain", "second", "third"):
+        assert _run(second, env, "--bin", binary) == "one\n"
+    assert _stats() == {"hits": 5, "misses": 0}
+
+
+def test_the_sources_of_every_target_are_compiled_through_ccache(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    calls = tmp_path / "calls"
+    path = _path_with_a_ccache_that(
+        tmp_path, _recording(calls), path_without_ccache
+    )
+    package = _new_package_with_binaries(tmp_path / "work")
+
+    _build(package, _environment(path))
+
+    compiled = {
+        pathlib.Path(argument).relative_to(package).as_posix()
+        for call in _compilations(calls)
+        for argument in call
+        if argument.startswith(f"{package}/src/")
+    }
+    assert compiled == {
+        "src/main.cpp",
+        "src/word.c",
+        "src/bin/second.cpp",
+        "src/bin/plain.c",
+        "src/bin/third/main.cpp",
+    }
