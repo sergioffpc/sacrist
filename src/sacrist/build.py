@@ -30,7 +30,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
-{launcher}{lints}
+{launcher}
+{lints}
 add_executable({target} {main})
 set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
 """
@@ -75,7 +76,7 @@ def build(package: package_lib.Package) -> pathlib.Path:
         path_flags=" ".join(
             _quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
-        launcher=_compiler_launcher(package.root),
+        launcher=_launcher_command(_compiler_launcher(package.root)),
         lints=_compile_options(package.lints.flags),
     )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
@@ -142,11 +143,8 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
     ]
 
 
-def _compiler_launcher(root: pathlib.Path) -> str:
-    """Returns the CMake command that has ccache run the compiler.
-
-    The command is part of the generated project, so installing or removing
-    ccache changes the project, and Ninja runs CMake again by itself.
+def _compiler_launcher(root: pathlib.Path) -> list[str] | None:
+    """Decides whether ccache runs the compiler, and with which settings.
 
     ccache gets its settings as arguments, which count for that run only: the
     directory, the configuration and the size limit of the cache stay those
@@ -156,14 +154,14 @@ def _compiler_launcher(root: pathlib.Path) -> str:
         root: The root of the package.
 
     Returns:
-        The command and its newline, or nothing if ccache is not in `PATH`
-        or cannot work in this root.
+        The command that goes before that of the compiler, or None if ccache
+        is not in `PATH` or cannot work in this root.
     """
     # ccache takes `:` in a path for the end of that path, in its settings
     # and in the dependencies that the compiler lists.
     if shutil.which("ccache") is None or os.pathsep in root.as_posix():
-        return ""
-    launcher = [
+        return None
+    return [
         "ccache",
         # Another checkout of the package gets the same results. ccache
         # reads `$name` in a setting as an environment variable.
@@ -174,8 +172,25 @@ def _compiler_launcher(root: pathlib.Path) -> str:
         # A warning repeated from the cache names the file in this checkout.
         "absolute_paths_in_stderr=true",
     ]
+
+
+def _launcher_command(launcher: list[str] | None) -> str:
+    """Returns the CMake command that sets the launcher of the compiler.
+
+    The command is part of the generated project, so a change of launcher
+    changes the project, and Ninja runs CMake again by itself.
+
+    Args:
+        launcher: The command that goes before that of the compiler, or None
+            for a compiler that is run directly.
+
+    Returns:
+        The command, or nothing without a launcher.
+    """
+    if launcher is None:
+        return ""
     arguments = " ".join(_quoted(argument) for argument in launcher)
-    return f"set(CMAKE_CXX_COMPILER_LAUNCHER {arguments})\n"
+    return f"set(CMAKE_CXX_COMPILER_LAUNCHER {arguments})"
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
