@@ -1,7 +1,7 @@
 # sacrist
 
-sacrist is a command-line tool that brings the Cargo experience to C++ projects:
-a manifest, commands to build, test and benchmark, and git dependencies, without
+sacrist is a command-line build tool and package manager for C++ projects: a
+manifest, commands to build, test and benchmark, and git dependencies, without
 writing CMake by hand.
 
 sacrist compiles nothing itself. It fetches the dependencies, generates a CMake

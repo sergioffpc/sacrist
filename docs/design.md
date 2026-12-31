@@ -15,7 +15,6 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   repeats the same setup.
 - **How:** sacrist fetches the dependencies, generates a CMake project and has
   CMake build it.
-- **Reference:** Cargo, for the behaviour to copy.
 
 ## Platform
 
@@ -297,9 +296,9 @@ without ccache. Generated headers go in a subdirectory.
 
 ## Packages and workspaces
 
-Workspaces follow Cargo: a shared lockfile and build directory, `-p`,
-`default-members`, and inheritance with `<name>.workspace = true`. Dependencies
-are only fetched and built when a selected package needs them.
+A workspace has a shared lockfile and build directory, `-p`, `default-members`,
+and inheritance with `<name>.workspace = true`. Dependencies are only fetched and
+built when a selected package needs them.
 
 - **Standard:** the root sets a single standard for the whole graph. In the other
   packages, `cxx` is a minimum. GNU extensions are off. A recipe may set another
@@ -347,10 +346,9 @@ as a dependency.
 ## Plugins
 
 `sacrist X` runs the executable `sacrist-X`, looked up in `~/.sacrist/bin` and
-then in `PATH`. The contract is that of Cargo's
-[External tools](https://doc.rust-lang.org/cargo/reference/external-tools.html):
-built-in commands win, arguments are passed through untouched, `help` and
-`--list` work, and the `SACRIST` variable lets the plugin call sacrist back.
+then in `PATH`. Built-in commands win, arguments are passed through untouched,
+`help` and `--list` work, and the `SACRIST` variable lets the plugin call sacrist
+back.
 
 - `sacrist metadata --format-version 1` describes the workspace, the packages,
   the resolved graph and the profiles. Within a version, the format only grows.
@@ -378,9 +376,9 @@ built-in commands win, arguments are passed through untouched, `help` and
 
 ### sacrist-tidy
 
-`sacrist tidy` runs clang-tidy on the project, as `cargo clippy` does for Rust.
-`[lints]` in the core stays limited to compiler warnings. The commands and
-options are left for a specification of their own.
+`sacrist tidy` runs clang-tidy on the project. `[lints]` in the core stays
+limited to compiler warnings. The commands and options are left for a
+specification of their own.
 
 Results are cached with [ctcache](https://github.com/matus-chochlik/ctcache),
 which is not on PyPI and has to be installed from git, at a fixed commit.
@@ -399,8 +397,8 @@ code. This needs the following from the plugin:
 
 ### sacrist-fmt
 
-`sacrist fmt` runs clang-format on the project's sources, as `cargo fmt` does for
-Rust. It is a plugin separate from `sacrist-tidy` and needs no cache.
+`sacrist fmt` runs clang-format on the project's sources. It is a plugin separate
+from `sacrist-tidy` and needs no cache.
 
 ## Installation
 
@@ -429,10 +427,10 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 - Windows and GCC.
 - C++20 modules and `import std`.
 - Cross-compilation.
-- Cargo features in sacrist packages.
+- Optional features that a dependent switches on in a sacrist package.
 - A cache shared between machines.
-- An equivalent of `cargo doc`. Those of `cargo clippy` and `cargo fmt` are
-  plugins, not part of the core.
+- Generating documentation. Linting and formatting are plugins, not part of the
+  core.
 
 ## Open questions
 

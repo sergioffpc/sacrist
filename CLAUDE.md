@@ -1,7 +1,7 @@
 # sacrist
 
-A command-line tool that brings the Cargo experience to C++ projects. The design
-and the release plan are in `docs/design.md`.
+A command-line build tool and package manager for C++ projects. The design and
+the release plan are in `docs/design.md`.
 
 ## Conventions
 
