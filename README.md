@@ -8,7 +8,8 @@ sacrist compiles nothing itself. It fetches the dependencies, generates a CMake
 project and has CMake build it, with Ninja and Clang.
 
 **Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
-work for a package with a single binary, in the `dev` profile.
+work for a package with a library, a single binary or both, in the `dev`
+profile.
 
 The design and the release plan are in [docs/design.md](docs/design.md).
 
@@ -35,6 +36,52 @@ sacrist run -- a b    # whatever follows -- goes to the program
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
+
+### Library
+
+```
+hello/
+├── sacrist.toml
+├── include/hello/    # public headers: #include "hello/greeting.h"
+└── src/
+    ├── greeting.cpp  # the library, with its private headers
+    └── main.cpp      # the binary, linked to the library
+```
+
+The sources in `src/` and its subdirectories are built as the library of the
+package, and `src/main.cpp` as its binary, which is linked to the library.
+Nothing has to be declared: a source added or removed is picked up by the next
+build.
+
+- Sources are `.cpp`, `.cc`, `.cxx` and `.c` files. A `.cppm` is an error: C++
+  modules are not supported.
+- `src/main.cpp`, whatever is in `src/bin/` and the tests, named `*_test.cpp`
+  (or `.cc`, `.cxx`, `.c`), are not part of the library. Neither are hidden
+  files and directories.
+- The public headers go in `include/<package>/`, with the hyphens of the
+  package name turned into `_`: `include/my_project/` for `my-project`. A
+  header elsewhere in `include/` gives a warning.
+- `src/` is an include directory for the library and the binary of the package
+  only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
+- A package with no `src/main.cpp` is a library alone. A package with headers
+  and no library sources is header-only.
+
+The library is static by default, and its code is always position-independent.
+The `[lib]` table of `sacrist.toml` changes that:
+
+```toml
+[lib]
+type = "shared"       # "static" by default
+whole-archive = true  # false by default
+```
+
+The binary only takes from a static library the object files that something
+refers to. A source that only registers itself, through the constructor of a
+global object, is dropped, unless `whole-archive` is `true`. A shared library
+keeps everything, so the option changes nothing there.
+
+The library is written to `build/dev/`, next to the binary, as `lib<package>.a`
+or `lib<package>.so`.
 
 ## Development
 

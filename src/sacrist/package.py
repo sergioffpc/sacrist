@@ -25,11 +25,16 @@ class Package:
         root: The directory that holds the manifest.
         name: The name of the package and of its binary.
         cxx: The C++ standard, such as 20.
+        lib_type: The type of the library, "static" or "shared".
+        whole_archive: Whether the binary keeps every object of the static
+            library, and not only those that something refers to.
     """
 
     root: pathlib.Path
     name: str
     cxx: int
+    lib_type: str = "static"
+    whole_archive: bool = False
 
     @property
     def main(self) -> pathlib.Path:
@@ -94,4 +99,23 @@ def load_package(start: pathlib.Path) -> Package:
     cxx = package.get("cxx", DEFAULT_CXX)
     if not isinstance(cxx, int) or isinstance(cxx, bool):
         raise errors.SacristError(f"{path}: cxx must be a number, such as 20")
-    return Package(root=root, name=name, cxx=cxx)
+    lib = manifest.get("lib", {})
+    if not isinstance(lib, dict):
+        raise errors.SacristError(f"{path}: lib must be a table, as in [lib]")
+    lib_type = lib.get("type", "static")
+    if lib_type not in ("static", "shared"):
+        raise errors.SacristError(
+            f'{path}: the type in [lib] must be "static" or "shared"'
+        )
+    whole_archive = lib.get("whole-archive", False)
+    if not isinstance(whole_archive, bool):
+        raise errors.SacristError(
+            f"{path}: whole-archive in [lib] must be true or false"
+        )
+    return Package(
+        root=root,
+        name=name,
+        cxx=cxx,
+        lib_type=lib_type,
+        whole_archive=whole_archive,
+    )
