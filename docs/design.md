@@ -3,10 +3,10 @@
 This document records the design agreed before any code is written. Whatever is
 still undecided or unverified is under [Open questions](#open-questions).
 
-The provider, the isolated builds and the recipes were tested with Abseil, RE2,
-GoogleTest and FuzzTest, on x86-64 with CMake 3.25.0 and 4.2.3. The prototypes and
-their findings are in `prototype/` on the branch
-`feature/prototype-dependency-provider`.
+Prototypes with Abseil, RE2, GoogleTest and FuzzTest confirmed the isolated
+builds, the provider and the recipes, on x86-64 with CMake 3.25.0 and 4.2.3. With
+the whole graph built for fuzzing, a target found a planted bug. The code and the
+findings are in `prototype/` on the branch `feature/prototype-dependency-provider`.
 
 ## Overview
 
@@ -170,22 +170,23 @@ Every configure step runs with a sacrist dependency provider:
   `find_package` other places to search.
 - An undeclared `FetchContent` or `find_package(... REQUIRED)` is an error, with
   the line to add.
-- An undeclared optional `find_package` counts as not found. CMake ignores a false
-  `<name>_FOUND` from a provider and searches the machine, so the provider writes a
-  config file that says "not found" in `CMAKE_FIND_PACKAGE_REDIRECTS_DIR`, and
-  removes it before the next request.
+- An undeclared optional `find_package` counts as not found. CMake ignores a
+  false `<name>_FOUND` from a provider and searches the machine, so the provider
+  writes a config file that says "not found" in
+  `CMAKE_FIND_PACKAGE_REDIRECTS_DIR`, and removes it before the next request.
 - `Threads` is always allowed and does not have to be declared. It is part of the
-  toolchain, and without it GoogleTest builds without thread support and only
-  gives a CMake warning. Every other CMake module, such as `OpenSSL`, has to be
-  declared.
+  toolchain, and without it GoogleTest builds without thread support, with only a
+  CMake warning, while its headers still claim to have it. Every other CMake
+  module, such as `OpenSSL`, has to be declared.
 - Git submodules are cloned with the package.
 
 A `FetchContent` answered with an installed copy only gets the names that the
 installation exports: `GTest::gtest_main`, but not `gtest_main`.
 
 The provider does not see `ExternalProject`, `file(DOWNLOAD)`, `find_library`,
-`pkg-config`, `FetchContent_Populate` called directly or a `find_package` before
-the first `project()`. Those cases need a recipe.
+`pkg-config`, `FetchContent_Populate` called directly,
+`FETCHCONTENT_SOURCE_DIR_<NAME>` or a `find_package` before the first `project()`.
+Those cases need a recipe.
 
 ### System dependencies
 
@@ -215,8 +216,9 @@ sacrist generates a CMake project around the recipe:
 
 - Its name is not the package's, because `project(<name>)` would replace
   `<name>_SOURCE_DIR`, which the recipe uses.
-- The `<name>-config.cmake` it writes calls `find_dependency` for each of the
-  library's `deps`.
+- It calls `find_package` for each of the library's `deps` before it includes the
+  recipe, and the `<name>-config.cmake` it writes calls `find_dependency` for the
+  same ones. Both use the CMake name of the package, as given in `provides`.
 - It gives the recipe a function that lists the targets defined so far. A recipe
   whose targets already have a prefix, such as `fuzztest_domain`, uses it to set
   their `EXPORT_NAME`. sacrist does not guess prefixes.
@@ -281,9 +283,9 @@ are only fetched and built when a selected package needs them.
   with `--profile`. `--config` defines or changes a profile on the command line.
 - A profile applies to the whole graph. Only `opt-level` can differ per
   dependency.
-- CMake puts the flags of its build type after those of the profile, so the
-  `-DNDEBUG` of `Release` would undo a `-UNDEBUG` in `cxxflags`. A profile that
-  needs assertions cannot use that build type.
+- CMake puts the flags of its build type after `CMAKE_CXX_FLAGS`, so the `-O3` and
+  `-DNDEBUG` of `Release` would undo an `opt-level` or a `-UNDEBUG` given there.
+  sacrist sets the flags of the build type itself, instead of using the defaults.
 - The compiler comes from the profile, then `CC` and `CXX`, then the system.
   `CXXFLAGS` and `LDFLAGS` from the environment are ignored, with a warning.
 - `[lints]` applies only to the project's sacrist packages.
@@ -330,12 +332,13 @@ built-in commands win, arguments are passed through untouched, `help` and
 - It ships recipes for FuzzTest, which has no `install()`, and for RE2, which
   does not install two headers that FuzzTest needs.
 - FuzzTest's recipe adds its library directories one by one instead of using its
-  root `CMakeLists.txt`, which always fetches ANTLR. Only the generator that turns
-  `.g4` grammars into headers needs it, and that generator is left out. The recipe
-  depends on FuzzTest's internal layout, so it is tied to a FuzzTest version.
+  root `CMakeLists.txt`, which always fetches ANTLR. Only the generator that
+  turns `.g4` grammars into headers needs it, and that generator is left out. The
+  recipe depends on FuzzTest's internal layout, so it is tied to a FuzzTest
+  version.
 - It defines the `fuzz` profile with `--config` and always calls `sacrist build`.
-  The profile holds the flags of FuzzTest's fuzzing mode, for the whole graph, and
-  keeps assertions on.
+  The profile holds the flags of FuzzTest's fuzzing mode, for the whole graph,
+  and keeps assertions on.
 - `sacrist fuzz run <target> [Suite.Test]` runs the target with `--fuzz`.
 - Commands: `init`, `add`, `list`, `build`, `run`.
 
@@ -407,5 +410,6 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
    prototype with two worktrees should confirm the hits in `dev`, that Ninja
    still notices changed headers when ccache rewrites paths, and that lldb finds
    the sources through relative paths.
-6. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
+6. arm64 has not been tested.
+7. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
    ctcache stores any result, crashes included.
