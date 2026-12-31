@@ -362,6 +362,10 @@ and only allows merge commits.
   "merge", and those of GitHub, which end with the number of a pull request.
   The description of a listed commit is the changelog entry, so write it for
   the user.
+- Between releases, `CHANGELOG.md` has an "Unreleased" section. Nobody edits
+  the file: `uv run cz changelog` rewrites it from the commits, a release does
+  the same, and the "Changelog" job of CI shows the section as it stands on
+  `develop` after every merge.
 
 ### Releases
 
