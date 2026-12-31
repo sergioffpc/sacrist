@@ -16,8 +16,17 @@ concurrency:
 
 jobs:
   check:
-    name: Tests, types and lint
-    runs-on: ubuntu-26.04
+    # The ruleset of the repository requires the first name.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tests, types and lint
+            runner: ubuntu-26.04
+          - name: Tests, types and lint on arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     # The image of the devcontainer, so that the tests meet the same Clang.
     container:

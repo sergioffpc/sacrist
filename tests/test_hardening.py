@@ -972,6 +972,30 @@ def test_the_branch_protection_is_that_of_the_architecture(
     assert "-fzero-call-used-regs=used-gpr" in flags
 
 
+def test_the_branch_protection_is_marked_in_the_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path, _VECTOR)
+
+    built = helpers.sacrist("build", "--release", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert "warning" not in built.stderr
+    # The linker only keeps the mark if every object has it, those of the
+    # system included. Without it, a jump to anywhere is not stopped.
+    notes = subprocess.run(
+        ["llvm-readelf", "--notes", package / "build" / "release" / "hello"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    mark = {
+        "x86_64": "x86 feature: IBT, SHSTK",
+        "aarch64": "aarch64 feature: BTI, PAC",
+    }[platform.machine()]
+    assert mark in notes
+
+
 def _without_ccache(tmp_path: pathlib.Path) -> dict[str, str]:
     """Returns an environment whose `PATH` has every program but ccache."""
     programs = tmp_path / "programs"

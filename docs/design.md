@@ -18,7 +18,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 
 ## Platform
 
-- Linux on x86-64 and arm64. macOS is untested.
+- Linux on x86-64 and arm64. CI runs all the tests on both. macOS is untested.
 - Clang 22 only. A `CC` or a `CXX` that points to another compiler is an error.
 - libstdc++ by default, and libc++ for a package with the
   [strict preset](#strict-preset). `stdlib` chooses either one, and that of the
@@ -647,7 +647,19 @@ These are the same in both profiles:
 
 The architecture is that of the machine, as `uname -m` gives it: there is no
 cross-compilation. On another architecture, the flags of that row are left
-out. Nothing was run on arm64.
+out.
+
+The tests pass on arm64 as they do on x86-64, with the same Clang 22.1.2. This
+is all that differs there:
+
+- `-mbranch-protection=standard` takes the place of `-fcf-protection=full`,
+  which Clang only has for x86. Clang accepts every other flag of the two
+  tables on both.
+- The binary is marked `BTI, PAC`, where on x86-64 it is marked `IBT, SHSTK`.
+  The linker only keeps the mark when every object has it, those of the system
+  included, and on Ubuntu 26.04 they do.
+
+What the hardening costs was not measured on arm64.
 
 #### The standard library
 
@@ -1027,6 +1039,5 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 4. Which version `sacrist install` belongs to.
 5. ccache 4.11 is the minimum according to its release notes, but only 4.12.3
    was run. See [Toolchain check](#toolchain-check).
-6. arm64 has not been tested.
-7. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
+6. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
    ctcache stores any result, crashes included.
