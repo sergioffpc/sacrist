@@ -2,6 +2,7 @@
 
 import sys
 
-from sacrist.cli import main
+from sacrist import cli
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(cli.main())

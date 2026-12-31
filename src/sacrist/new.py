@@ -1,18 +1,19 @@
 """`sacrist new`: create a package."""
 
-import re
-from pathlib import Path
+import os
+import pathlib
 
-from sacrist.errors import SacristError
+from sacrist import errors
+from sacrist import package as package_lib
 
-MANIFEST = """\
+_MANIFEST = """\
 [package]
 name = "{name}"
 version = "0.1.0"
-cxx = 20
+cxx = {cxx}
 """
 
-MAIN_CPP = """\
+_MAIN_CPP = """\
 #include <iostream>
 
 int main() {
@@ -21,24 +22,29 @@ int main() {
 }
 """
 
-GITIGNORE = """\
+_GITIGNORE = """\
 /build/
 """
 
-# The name ends up in file names and in CMake target names.
-NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 
+def new_package(path: pathlib.Path) -> None:
+    """Creates a package with a binary in a new directory.
 
-def new_package(path: Path) -> None:
-    """Create a package with a binary in a new directory. Its name is the package's."""
-    if path.exists():
-        raise SacristError(f"{path} already exists")
-    if not NAME.fullmatch(path.name):
-        raise SacristError(
-            f"{path.name!r} is not a valid package name: "
-            "use letters, digits, '-' and '_', starting with a letter"
-        )
+    Args:
+        path: The directory to create. Its last component names the package.
+
+    Raises:
+        errors.SacristError: The path already exists, or its last component
+            is not a valid package name.
+    """
+    # A link that points nowhere exists too.
+    if os.path.lexists(path):
+        raise errors.SacristError(f"{path} already exists")
+    package_lib.check_name(path.name)
     (path / "src").mkdir(parents=True)
-    (path / "sacrist.toml").write_text(MANIFEST.format(name=path.name), encoding="utf-8")
-    (path / "src" / "main.cpp").write_text(MAIN_CPP, encoding="utf-8")
-    (path / ".gitignore").write_text(GITIGNORE, encoding="utf-8")
+    (path / "sacrist.toml").write_text(
+        _MANIFEST.format(name=path.name, cxx=package_lib.DEFAULT_CXX),
+        encoding="utf-8",
+    )
+    (path / "src" / "main.cpp").write_text(_MAIN_CPP, encoding="utf-8")
+    (path / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
