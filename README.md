@@ -311,6 +311,7 @@ all the tables and keys that it takes:
 | --- | --- | --- | --- | --- |
 | `[package]` | `name` | string | required | The name of the package, of its library and of the binary of `src/main.cpp` |
 | `[package]` | `version` | string | none | The version of the package |
+| `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes what a preset of `[lints]` turns on |
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `20` | The C++ standard |
 | `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"` | The C++ standard library |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
@@ -318,8 +319,9 @@ all the tables and keys that it takes:
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps every object of the static library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
-| `[lints]` | `warnings` | array of strings | `["all", "extra"]` | The compiler warnings, by their names without `-W` |
-| `[lints]` | `deny` | boolean | `false` | Whether a warning is an error |
+| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors |
+| `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
+| `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
 
 `[package]` is required. The other tables may be left out, and `[[bin]]` may
 be repeated, once for each binary that it declares.

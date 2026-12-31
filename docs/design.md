@@ -618,7 +618,9 @@ with each Clang, and the list of an edition does not.
 - ccache reads the response file and takes its flags as if they were on the
   command line. Tested with ccache 4.12.3: a file with the same name and
   another list is compiled again, and a second checkout, where the file has
-  another path, gets its objects from the cache.
+  another path, gets its objects from the cache. A source that a change of
+  `warnings`, of `deny` or of the list now refuses is refused: the object
+  that an earlier build left in the cache is never the answer.
 
 The package that `sacrist new` writes builds without a warning under the list
 in every standard that `cxx` accepts.
