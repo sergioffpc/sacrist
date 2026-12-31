@@ -1,5 +1,6 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
+import enum
 import os
 import pathlib
 import shutil
@@ -9,11 +10,22 @@ import sys
 from sacrist import errors
 from sacrist import package as package_lib
 
-# The compiler flags of each built-in profile.
+
+class Profile(enum.Enum):
+    """A built-in profile. The value names its directory below `build/`."""
+
+    DEV = "dev"
+    RELEASE = "release"
+
+
+# The compiler flags of each profile.
 _PROFILE_FLAGS = {
-    "dev": "-O0 -g",
-    "release": "-O3 -DNDEBUG",
+    Profile.DEV: "-O0 -g",
+    Profile.RELEASE: "-O3 -DNDEBUG",
 }
+
+# The directory in the package root that holds everything sacrist builds.
+_BUILD_DIR = "build"
 
 # The link in the package root that clangd reads.
 _COMPILE_COMMANDS = "compile_commands.json"
@@ -40,7 +52,7 @@ set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
 """
 
 
-def build(package: package_lib.Package, profile: str = "dev") -> pathlib.Path:
+def build(package: package_lib.Package, profile: Profile) -> pathlib.Path:
     """Builds the binary of a package in a profile.
 
     The output of the compiler goes to stderr. Each profile has a build
@@ -49,7 +61,7 @@ def build(package: package_lib.Package, profile: str = "dev") -> pathlib.Path:
 
     Args:
         package: The package to build.
-        profile: The profile, "dev" or "release".
+        profile: The profile to build in.
 
     Returns:
         The path of the binary.
@@ -65,7 +77,7 @@ def build(package: package_lib.Package, profile: str = "dev") -> pathlib.Path:
 
     # The binaries go to the output directory. What sacrist and CMake
     # generate stays in a directory that no package name can collide with.
-    output_dir = package.root / "build" / profile
+    output_dir = package.root / _BUILD_DIR / profile.value
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -114,23 +126,33 @@ def build(package: package_lib.Package, profile: str = "dev") -> pathlib.Path:
 def _link_compile_commands(root: pathlib.Path, target: pathlib.Path) -> None:
     """Points the `compile_commands.json` of a package root to a build.
 
-    The link is relative, so that it survives a move of the package. A file
-    that is not a link belongs to the user and is left alone, with a warning.
+    The link is relative, so that it survives a move of the package. Only a
+    link that sacrist made is replaced: one that points into the build
+    directory of the package, whether its target still exists or not. Anything
+    else belongs to the user and is left alone, with a warning.
 
     Args:
         root: The package root.
         target: The `compile_commands.json` that CMake wrote, below the root.
     """
     link = root / _COMPILE_COMMANDS
-    if link.exists() and not link.is_symlink():
+    relative = target.relative_to(root)
+    if link.is_symlink():
+        current = pathlib.Path(os.readlink(link))
+        if current == relative:
+            return
+        # Compared as text, with no access to the file system: the target of
+        # a link of sacrist may be gone, after the build directory is deleted.
+        pointed = pathlib.Path(os.path.normpath(root / current))
+        made_by_sacrist = pointed.is_relative_to(root / _BUILD_DIR)
+    else:
+        made_by_sacrist = not link.exists()
+    if not made_by_sacrist:
         print(
             f"warning: {link} is not a link made by sacrist and was left "
             "alone: clangd will not see the flags of this build",
             file=sys.stderr,
         )
-        return
-    relative = target.relative_to(root)
-    if link.is_symlink() and pathlib.Path(os.readlink(link)) == relative:
         return
     # Replaced in one step: clangd may read the link at any moment.
     temporary = root / f".{_COMPILE_COMMANDS}.{os.getpid()}"

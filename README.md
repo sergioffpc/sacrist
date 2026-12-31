@@ -66,8 +66,8 @@ Each build leaves a `compile_commands.json` link in the package root, which
 points to the commands of the profile built last.
 [clangd](https://clangd.llvm.org) finds it by itself and then sees the same
 flags as the build. `sacrist new` lists the link in `.gitignore`. A
-`compile_commands.json` of your own, which is not a link, is left alone, with a
-warning.
+`compile_commands.json` of your own, a file or a link that points outside
+`build/`, is left alone, with a warning.
 
 ## Development
 

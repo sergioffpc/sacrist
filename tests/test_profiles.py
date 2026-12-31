@@ -1,6 +1,7 @@
 """End-to-end tests of the profiles, the standard and the standard library."""
 
 import pathlib
+import shutil
 import subprocess
 
 import helpers
@@ -277,16 +278,78 @@ def test_compile_commands_is_linked_even_when_the_code_does_not_compile(
     assert link.resolve(strict=True).is_relative_to(package / "build" / "dev")
 
 
-def test_the_link_survives_a_move_of_the_package(
+def test_a_build_after_a_move_links_the_commands_of_the_new_root(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
     helpers.sacrist("build", cwd=package)
     moved = package.rename(tmp_path / "moved")
 
-    link = moved / "compile_commands.json"
+    built = helpers.sacrist("build", cwd=moved)
 
-    assert link.resolve(strict=True).is_relative_to(moved / "build" / "dev")
+    assert built.returncode == 0, built.stderr
+    link = moved / "compile_commands.json"
+    assert link.is_symlink()
+    target = link.resolve(strict=True)
+    assert target.is_relative_to(moved / "build" / "dev")
+    commands = target.read_text()
+    assert str(moved / "src" / "main.cpp") in commands
+    assert str(package) not in commands
+
+
+def test_a_compile_commands_link_of_the_user_is_left_alone(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("[]\n")
+    dangling = tmp_path / "missing.json"
+    own = package / "compile_commands.json"
+
+    for target in (elsewhere, dangling):
+        own.unlink(missing_ok=True)
+        own.symlink_to(target)
+
+        ran = helpers.sacrist("run", cwd=package)
+
+        assert ran.returncode == 0, ran.stderr
+        assert "compile_commands.json" in ran.stderr
+        assert "warning" in ran.stderr
+        assert own.is_symlink()
+        assert own.readlink() == target
+    assert elsewhere.read_text() == "[]\n"
+
+
+def test_a_link_that_dangles_into_the_build_directory_is_replaced(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    helpers.sacrist("build", "--release", cwd=package)
+    shutil.rmtree(package / "build")
+    link = package / "compile_commands.json"
+    assert link.is_symlink() and not link.exists()
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert "warning" not in built.stderr
+    assert link.resolve(strict=True).is_relative_to(package / "build" / "dev")
+
+
+def test_a_standard_that_is_not_an_integer_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    for number, value in enumerate(("20.0", "true", '"20"')):
+        package = _new_package(tmp_path / str(number), f"cxx = {value}\n")
+
+        built = helpers.sacrist("build", cwd=package)
+
+        assert built.returncode == 1
+        assert "sacrist.toml" in built.stderr
+        assert "cxx" in built.stderr
+        assert "CMake" not in built.stderr
+        assert "Traceback" not in built.stderr
+        assert not (package / "build").exists()
 
 
 def test_a_compile_commands_file_of_the_user_is_left_alone(
@@ -317,14 +380,14 @@ def test_clangd_uses_the_flags_of_the_build_and_finds_the_headers(
 ) -> None:
     package = _new_package(tmp_path, 'cxx = 23\nstdlib = "libc++"\n')
     (package / "src" / "greeting.h").write_text(
-        "#ifndef HELLO_GREETING_H_\n"
-        "#define HELLO_GREETING_H_\n"
+        "#ifndef HELLO_SRC_GREETING_H_\n"
+        "#define HELLO_SRC_GREETING_H_\n"
         "\n"
         "#include <string_view>\n"
         "\n"
         'inline constexpr std::string_view kGreeting = "Hello";\n'
         "\n"
-        "#endif  // HELLO_GREETING_H_\n"
+        "#endif  // HELLO_SRC_GREETING_H_\n"
     )
     # Only compiles with the standard and the standard library of the
     # manifest, which clangd can only know from compile_commands.json.

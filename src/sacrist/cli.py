@@ -50,8 +50,8 @@ def main(argv: list[str] | None = None) -> int:
             "--release",
             dest="profile",
             action="store_const",
-            const="release",
-            default="dev",
+            const=build_lib.Profile.RELEASE,
+            default=build_lib.Profile.DEV,
             help="build in the release profile, optimized and with NDEBUG",
         )
     args = parser.parse_args(argv)

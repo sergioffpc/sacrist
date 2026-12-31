@@ -15,8 +15,11 @@ DEFAULT_CXX = 20
 # The standards that `cxx` accepts: those that CMake 3.25 knows.
 CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
 
-# The standard libraries that `stdlib` accepts. The first is the default.
-STDLIBS = ("libstdc++", "libc++")
+# The standard library of a package whose manifest does not set one.
+DEFAULT_STDLIB = "libstdc++"
+
+# The standard libraries that `stdlib` accepts.
+STDLIBS = (DEFAULT_STDLIB, "libc++")
 
 # The name ends up in file names and in CMake target names. No file that
 # sacrist or CMake generates has a name of this form with no extension.
@@ -37,7 +40,7 @@ class Package:
     root: pathlib.Path
     name: str
     cxx: int
-    stdlib: str = STDLIBS[0]
+    stdlib: str = DEFAULT_STDLIB
 
     @property
     def main(self) -> pathlib.Path:
@@ -100,12 +103,13 @@ def load_package(start: pathlib.Path) -> Package:
     except errors.SacristError as error:
         raise errors.SacristError(f"{path}: {error}") from error
     cxx = package.get("cxx", DEFAULT_CXX)
-    if isinstance(cxx, bool) or cxx not in CXX_STANDARDS:
+    # A bool is an int, and 20.0 equals 20: neither is a standard.
+    if type(cxx) is not int or cxx not in CXX_STANDARDS:
         raise errors.SacristError(
             f"{path}: cxx is {cxx!r}, but must be one of "
             f"{', '.join(map(str, CXX_STANDARDS))}"
         )
-    stdlib = package.get("stdlib", STDLIBS[0])
+    stdlib = package.get("stdlib", DEFAULT_STDLIB)
     if stdlib not in STDLIBS:
         raise errors.SacristError(
             f"{path}: stdlib is {stdlib!r}, but must be "
