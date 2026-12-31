@@ -166,12 +166,7 @@ def test_file_macro_is_relative_to_the_root(tmp_path: pathlib.Path) -> None:
     helpers.sacrist("new", "hello", cwd=tmp_path)
     package = tmp_path / "hello"
     (package / "src" / "greeting.h").write_text(
-        "#ifndef HELLO_SRC_GREETING_H_\n"
-        "#define HELLO_SRC_GREETING_H_\n"
-        "\n"
-        "inline const char* HeaderFile() { return __FILE__; }\n"
-        "\n"
-        "#endif  // HELLO_SRC_GREETING_H_\n"
+        "#pragma once\n\ninline const char* HeaderFile() { return __FILE__; }\n"
     )
     helpers.write_main(
         package,
