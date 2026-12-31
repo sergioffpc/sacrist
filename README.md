@@ -382,3 +382,11 @@ in the history of `develop` too: commitizen finds the last release through it.
 
 A fix to a released version goes the same way, in a `hotfix/X.Y.Z` branch
 created from `main`, with `uv run cz bump --yes --increment PATCH`.
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+sacrist is under the [MIT License](LICENSE).
