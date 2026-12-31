@@ -44,9 +44,9 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
 project(sacrist LANGUAGES CXX)
 
 set(CMAKE_BUILD_TYPE "")
-# The flags of the profile go to both languages. The standard library is
-# for C++ alone: CMake also gives the flags of C++ to the link of whatever
-# has C++ in it, a shared library included.
+# The flags of the profile go to both languages. The standard library,
+# exceptions and RTTI are for C++ alone: CMake also gives the flags of C++ to
+# the link of whatever has C++ in it, a shared library included.
 set(CMAKE_C_FLAGS {c_flags})
 set(CMAKE_CXX_FLAGS {cxx_flags})
 set(CMAKE_EXE_LINKER_FLAGS "-fuse-ld=lld")
@@ -114,13 +114,15 @@ def build(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
         needs_c=library.has_c(sources) or binaries_lib.has_c(binaries),
+        needs_libcxx=_is_strict_with_libcxx(package)
+        and (library.has_cxx(sources) or binaries_lib.has_cxx(binaries)),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
         c_flags=cmake.quoted(_PROFILE_FLAGS[profile]),
         cxx_flags=cmake.quoted(
-            f"{_PROFILE_FLAGS[profile]} -stdlib={package.stdlib}"
+            " ".join((_PROFILE_FLAGS[profile], *_cxx_flags(package)))
         ),
         cxx=package.cxx,
         output_dir=cmake.quoted(output_dir.as_posix()),
@@ -215,6 +217,32 @@ def _remove_stale_outputs(output_dir: pathlib.Path, produced: set[str]) -> None:
         record.write_text(
             "".join(f"{name}\n" for name in sorted(produced)), encoding="utf-8"
         )
+
+
+def _is_strict_with_libcxx(package: package_lib.Package) -> bool:
+    """Returns whether a package has the strict preset and uses libc++."""
+    return package.lints.strict and package.stdlib == package_lib.LIBCXX
+
+
+def _cxx_flags(package: package_lib.Package) -> list[str]:
+    """Returns the compiler flags of a package that are for C++ alone.
+
+    Args:
+        package: The package.
+
+    Returns:
+        The flags of the standard library, of exceptions and of RTTI. The
+        last two are on in the compiler, and get a flag to be off.
+    """
+    flags = [f"-stdlib={package.stdlib}"]
+    if _is_strict_with_libcxx(package):
+        # The thread-safety warnings then know std::mutex and its guards.
+        flags.append("-D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS")
+    if not package.exceptions:
+        flags.append("-fno-exceptions")
+    if not package.rtti:
+        flags.append("-fno-rtti")
+    return flags
 
 
 def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:

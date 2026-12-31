@@ -5,8 +5,8 @@ FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 FROM docker.io/library/ubuntu:26.04
 
-# clang-22 brings libstdc++, the default standard library. libc++ is there for
-# projects that set stdlib = "libc++", and libclang-rt-dev holds the sanitizer
+# clang-22 brings libstdc++, the default standard library. libc++ is that of a
+# package with the strict preset, and libclang-rt-dev holds the sanitizer
 # runtimes.
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

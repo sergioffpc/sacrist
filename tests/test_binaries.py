@@ -717,7 +717,8 @@ def test_a_bin_table_with_a_path_that_is_no_source_is_refused(
         assert not (package / "build" / "dev" / "report").exists(), path
 
 
-# The main of a binary that says its name and how it was built.
+# The main of a binary that says its name and how it was built. The strict
+# preset that `sacrist new` writes builds with libc++, which it does not name.
 _BUILD_MAIN = """\
 #include <iostream>
 
@@ -729,8 +730,8 @@ int main() {{
 #ifdef __OPTIMIZE__
             << " optimized"
 #endif
-#ifdef _LIBCPP_VERSION
-            << " libc++"
+#ifdef __GLIBCXX__
+            << " libstdc++"
 #endif
             << " " << __FILE__ << "\\n";
   return 0;
@@ -799,7 +800,7 @@ def test_every_binary_is_built_with_the_standard_library_of_the_manifest(
     manifest = package / "sacrist.toml"
     manifest.write_text(
         manifest.read_text(encoding="utf-8").replace(
-            "[package]\n", '[package]\nstdlib = "libc++"\n'
+            "[package]\n", '[package]\nstdlib = "libstdc++"\n'
         ),
         encoding="utf-8",
     )
@@ -808,12 +809,12 @@ def test_every_binary_is_built_with_the_standard_library_of_the_manifest(
 
     assert built.returncode == 0, built.stderr
     dev = package / "build" / "dev"
-    assert _output(dev / "hello") == "hello libc++ src/main.cpp\n"
-    assert _output(dev / "client") == "client libc++ src/bin/client.cpp\n"
+    assert _output(dev / "hello") == "hello libstdc++ src/main.cpp\n"
+    assert _output(dev / "client") == "client libstdc++ src/bin/client.cpp\n"
     assert _output(dev / "server") == (
-        "server libc++ src/bin/server/main.cpp\n"
+        "server libstdc++ src/bin/server/main.cpp\n"
     )
-    assert _output(dev / "report") == "report libc++ tools/report.cpp\n"
+    assert _output(dev / "report") == "report libstdc++ tools/report.cpp\n"
 
 
 def test_the_lints_apply_to_the_sources_of_every_binary(

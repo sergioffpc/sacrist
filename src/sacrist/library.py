@@ -70,6 +70,11 @@ def has_c(sources: list[pathlib.Path]) -> bool:
     return any(source.suffix == ".c" for source in sources)
 
 
+def has_cxx(sources: list[pathlib.Path]) -> bool:
+    """Returns whether any of the sources of a library is a C++ one."""
+    return any(source.suffix != ".c" for source in sources)
+
+
 def has_headers(package: package_lib.Package) -> bool:
     """Returns whether a package has a file in `include/` or below."""
     return any(p.is_file() for p in (package.root / "include").rglob("*"))

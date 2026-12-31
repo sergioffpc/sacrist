@@ -74,14 +74,20 @@ every tool that is missing, of another version or does not answer. A check that 
 remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
 and `PATH` changes.
 
+A package with the [strict preset](#strict-preset), as `sacrist new` writes
+it, also needs libc++ 22, the standard library of LLVM. The same check says
+when it is missing. A strict package that sets `stdlib = "libstdc++"` does not
+need it. Without the preset, a package only needs it for `stdlib = "libc++"`,
+and the check does not look for it.
+
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
 On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake` and
-`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for
-`stdlib = "libc++"`, and `ccache`. The compiler is then called `clang++-22`,
-so set `CXX=clang++-22`. The `.devcontainer/` of this repository is a working
-environment with all of them.
+`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++, and
+`ccache`. The compiler is then called `clang++-22`, so set `CXX=clang++-22`.
+The `.devcontainer/` of this repository is a working environment with all of
+them.
 
 ### Installing
 
@@ -200,11 +206,12 @@ The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
 [the environment](#environment), [warnings](#warnings),
-[the manifest](#manifest), [debugging](#debugging) and
+[errors as values](#errors-as-values), [the manifest](#manifest), [debugging](#debugging) and
 [the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):
-its build fails on any compiler warning of a long list.
+it is built with libc++, without exceptions and without RTTI, and its build
+fails on any compiler warning of a long list.
 
 ### Profiles
 
@@ -223,8 +230,11 @@ name = "hello"
 version = "0.1.0"
 edition = "2027"    # see "Strict preset"
 cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 23 if left out
-stdlib = "libc++"   # or "libstdc++", the default
+stdlib = "libc++"   # or "libstdc++"
 ```
+
+Without `stdlib`, a package with the [strict preset](#strict-preset) gets
+libc++, and any other package gets libstdc++.
 
 GNU extensions are off: the compiler gets `-std=c++23`, not `-std=gnu++23`. A
 change to either field takes effect on the next build.
@@ -424,6 +434,19 @@ preset = "strict"
   header-only code cannot pass, and `thread-safety-negative`, which reaches
   every caller of a function that takes a lock.
 
+The preset also changes how the C++ code is built:
+
+- The standard library is libc++, whose `std::mutex`, `std::lock_guard` and
+  `std::scoped_lock` are annotated: the warnings see data that is used
+  without its lock, and a mutex that is locked and never unlocked.
+  `std::unique_lock` is not annotated, so data that is guarded by a mutex
+  cannot be used under one. `stdlib = "libstdc++"` in `[package]` chooses the
+  other library, which has no annotations.
+- There are no exceptions: a `throw` or a `try` does not compile. See
+  [Errors as values](#errors-as-values).
+- There is no RTTI: a `dynamic_cast` that needs the type of the object and a
+  `typeid` do not compile. `rtti = true` in `[package]` turns it on.
+
 The preset is strict on purpose, and some ordinary code does not pass it. To
 read the arguments of the program, mark the one place that touches the raw
 pointers as unsafe, and use the span from there on:
@@ -448,6 +471,78 @@ the code is annotated. What it covers, what it cannot check, and every warning
 of Clang that is left out of the list, with the reason, are in the
 ["Strict preset" section of the design](docs/design.md#strict-preset).
 
+### Errors as values
+
+A strict package has no exceptions. A function that can fail returns
+`std::expected`, which holds the value or the error, as `Result` does in
+Rust:
+
+```cpp
+#include <expected>
+#include <iostream>
+#include <string_view>
+
+namespace {
+
+enum class PortError { kNotANumber, kTooLarge };
+
+std::expected<int, PortError> ParsePort(std::string_view text) {
+  if (text.empty()) {
+    return std::unexpected(PortError::kNotANumber);
+  }
+  int port = 0;
+  for (const char digit : text) {
+    if (digit < '0' || digit > '9') {
+      return std::unexpected(PortError::kNotANumber);
+    }
+    port = port * 10 + (digit - '0');
+    if (port > 65535) {
+      return std::unexpected(PortError::kTooLarge);
+    }
+  }
+  return port;
+}
+
+std::string_view Message(PortError error) {
+  switch (error) {
+    case PortError::kNotANumber:
+      return "not a number";
+    case PortError::kTooLarge:
+      return "too large";
+  }
+}
+
+}  // namespace
+
+int main() {
+  for (const std::string_view text : {"8080", "80a"}) {
+    const std::expected<int, PortError> port = ParsePort(text);
+    if (port) {
+      std::cout << text << ": port " << *port << "\n";
+    } else {
+      std::cout << text << ": " << Message(port.error()) << "\n";
+    }
+  }
+  return 0;
+}
+```
+
+What would throw in the standard library, such as `at` with an index out of
+range, ends the program instead.
+
+Code that wraps a library that throws needs exceptions, to catch every one of
+them and return a `std::expected`. A package turns them on for all of its
+code:
+
+```toml
+[package]
+name = "wrapper"
+exceptions = true
+
+[lints]
+preset = "strict"
+```
+
 ### Manifest
 
 `sacrist.toml`, in the package root, is the manifest of the package. These are
@@ -459,13 +554,15 @@ all the tables and keys that it takes:
 | `[package]` | `version` | string | none | The version of the package |
 | `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes what a preset of `[lints]` turns on |
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `23` | The C++ standard |
-| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"` | The C++ standard library |
+| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with a preset | The C++ standard library |
+| `[package]` | `exceptions` | boolean | `true`; `false` with a preset | Whether the C++ code may use `throw` and `try` |
+| `[package]` | `rtti` | boolean | `true`; `false` with a preset | Whether the C++ code may use `dynamic_cast` and `typeid` |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps every object of the static library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
-| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors |
+| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, and the defaults of `stdlib`, `exceptions` and `rtti` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
 

@@ -20,8 +20,9 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 
 - Linux on x86-64 and arm64. macOS is untested.
 - Clang 22 only. A `CC` or a `CXX` that points to another compiler is an error.
-- libstdc++ by default. `stdlib = "libc++"` in the root applies to the whole
-  graph.
+- libstdc++ by default, and libc++ for a package with the
+  [strict preset](#strict-preset). `stdlib` chooses either one, and that of the
+  root applies to the whole graph.
 - lld as the linker, Ninja as the generator, CMake 3.25 or later.
 - Python 3.11 or later. The only dependency is `tomlkit`, to edit manifests
   without losing comments.
@@ -69,6 +70,16 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   `CCACHE_DISABLE=0`. The check is about the program: a wrong setting is left
   for ccache to report at each build, in its own words, and is not remembered
   as a ccache that cannot be used.
+- libc++ is checked for a package with the strict preset that has C++ to
+  compile with it. Clang has to compile and link a program that includes
+  `<version>`, which takes the headers, `libc++` and `libc++abi`. Without the
+  preset nothing is checked, even with `stdlib = "libc++"`: what is missing is
+  left for the compiler to report. The error of the check quotes the first
+  mistake of the compiler, and names the packages of Ubuntu 26.04.
+- The record keeps the `libc++.so` and the `libc++abi.so` that Clang finds, as
+  it keeps the tools. The headers are not followed. A record without the two
+  does not count for a package that is checked for libc++, so a change of
+  `stdlib` or of the preset cannot skip the check.
 - CMake detects a compiler once per build directory. When the C++ compiler or
   the C compiler is not the recorded one, by any part of that record, sacrist
   removes the CMake build directory and the package is built from scratch. A
@@ -472,9 +483,9 @@ as a dependency.
 ## Strict preset
 
 `preset = "strict"` in `[lints]` turns on a fixed list of compiler warnings, as
-errors. It brings a package as close to the guarantees of Rust as the warnings
-of Clang allow. `sacrist new` writes it, so a new package is strict from its
-first build.
+errors, and changes [how the C++ code is built](#how-a-strict-package-is-built).
+It brings a package as close to the guarantees of Rust as Clang allows.
+`sacrist new` writes it, so a new package is strict from its first build.
 
 - The list belongs to an edition, which `edition` in `[package]` names, as in
   Rust. The first edition is `"2027"`, and a package without `edition` gets the
@@ -492,8 +503,29 @@ first build.
 - A package without `[lints]`, or without `preset`, is built as before: `all`
   and `extra`, not as errors.
 - An unknown preset or edition is an error that lists the ones there are.
-- The preset is for the sacrist packages of the project. It applies to their
-  `.c` sources too, where the warnings that are about C++ never fire.
+- The preset is for the sacrist packages of the project. The warnings are for
+  their `.c` sources too, where those that are about C++ never fire.
+
+### How a strict package is built
+
+| Rust | A strict package | To opt out, in `[package]` |
+| --- | --- | --- |
+| `Mutex` guards its data | libc++, whose mutexes the thread-safety warnings know | `stdlib = "libstdc++"` |
+| Errors are values: `Result` | `-fno-exceptions`: a function returns `std::expected` | `exceptions = true` |
+| Only `Any` knows its type at run time | `-fno-rtti` | `rtti = true` |
+
+- The preset only changes the defaults of the three keys: what the manifest
+  sets always wins, with the preset and without it.
+- `exceptions = true` is for code that wraps a library that throws: it catches
+  every exception and returns `std::expected`. It is for the whole package.
+  Opting in per target is left for when a package needs it.
+- The two flags are for C++ alone. A `.c` source does not get them.
+- `throw`, `try` and `typeid` do not compile, nor does a `dynamic_cast` that
+  has to look at the object. One to a base class does: the compiler knows the
+  answer.
+- With libc++, the compiler gets `_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS`.
+  Only the frozen headers of libc++ for C++98, which a build has to ask for,
+  read it: in the others the annotations are always on.
 
 ### What it approximates
 
@@ -526,7 +558,11 @@ The preset is an approximation, and these are the limits of it:
 - **Thread safety is only checked where the code is annotated.** The analysis
   follows the attributes of Clang, such as `guarded_by`, on the mutexes and
   the data of the package. Data without the attribute is not checked, and
-  the mutexes of libstdc++ have none. Nothing like `Send` and `Sync` says
+  the mutexes of libstdc++ have none. Those of libc++ do, with
+  `std::lock_guard` and `std::scoped_lock`, but not `std::unique_lock`: data
+  used under one is refused, as if there were no lock. A `lock()` with its
+  `unlock()` on every path is accepted: the analysis asks for the lock, not
+  for a guard. Nothing like `Send` and `Sync` says
   which types may cross threads.
 - **A null pointer is only checked where the code is annotated**, with
   `_Nonnull` and `_Nullable`.
@@ -536,6 +572,9 @@ The preset is an approximation, and these are the limits of it:
   pointers, which pushes the code to containers and `std::span`. It does not
   make their `operator[]` checked: that is for the hardening of the standard
   library.
+- **Exceptions of the standard library** still happen where it would throw, as
+  in `std::vector::at`. A package without exceptions cannot catch them, and
+  the program ends.
 - **Integer overflow** is not checked at all.
 - **A warning can be switched off in the source**, with
   `#pragma clang diagnostic`, and in the manifest, with a `no-` name.
