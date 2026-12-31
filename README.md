@@ -122,8 +122,10 @@ each to `build/dev/<name>`, and all are linked to the library of the package.
   path = "tools/report.cpp"
   ```
 
-  With the `path` of a binary of the cases above, the table gives that binary
-  another name.
+  The `path` is a source file inside the package. With the `path` of a binary
+  of the cases above, the table gives that binary another name, which is also
+  how a file whose name cannot name a binary gets one. Two tables with the
+  same `path` are an error.
 
 The name of a binary follows the rules of the name of a package: letters,
 digits, `-` and `_`, starting with a letter. Two binaries with the same name

@@ -38,11 +38,12 @@ class Package:
 
     Attributes:
         root: The directory that holds the manifest.
-        name: The name of the package and of its binary.
+        name: The name of the package, of its library and of the binary
+            that `src/main.cpp` is built as.
         cxx: The C++ standard, such as 20.
         lints: The compiler warnings of the package's own code.
         lib_type: The type of the library, "static" or "shared".
-        whole_archive: Whether the binary keeps every object of the static
+        whole_archive: Whether each binary keeps every object of the static
             library, and not only those that something refers to.
         bins: The binaries that the manifest declares.
     """
@@ -57,7 +58,7 @@ class Package:
 
     @property
     def main(self) -> pathlib.Path:
-        """The source of the package's binary."""
+        """The source of the binary that is named after the package."""
         return self.root / "src" / "main.cpp"
 
 
@@ -165,7 +166,7 @@ def _declared_binaries(
 
     Raises:
         errors.SacristError: `bin` is not an array of tables, or a table has
-            no valid name or no path.
+            no valid name, no path or a path outside the package.
     """
     if not isinstance(tables, list) or not all(
         isinstance(table, dict) for table in tables
@@ -183,7 +184,11 @@ def _declared_binaries(
         if not isinstance(path, str) or not path:
             raise errors.SacristError(f"[[bin]] {name} needs a path")
         # The path is compared with those of the sources found in src/.
-        binaries.append(
-            DeclaredBinary(name, pathlib.Path(os.path.normpath(root / path)))
-        )
+        source = pathlib.Path(os.path.normpath(root / path))
+        if not source.is_relative_to(root):
+            raise errors.SacristError(
+                f"{path}: the path of the binary {name}, declared in "
+                "[[bin]], is outside the package"
+            )
+        binaries.append(DeclaredBinary(name, source))
     return tuple(binaries)

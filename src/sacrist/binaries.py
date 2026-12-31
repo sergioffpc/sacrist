@@ -45,10 +45,11 @@ def find(package: package_lib.Package) -> list[Binary]:
         The binaries, in the order of their names.
 
     Raises:
-        errors.SacristError: Two binaries have the same name, a file in
-            `src/bin/` has a name that cannot name a binary, the source of
-            a declared binary does not exist, or a source has a path that
-            CMake and Ninja cannot carry.
+        errors.SacristError: Two binaries have the same name or two
+            declarations the same path, a file in `src/bin/` has a name
+            that cannot name a binary, the path of a declared binary is
+            not a source, or a source has a path that CMake and Ninja
+            cannot carry.
     """
     found: dict[pathlib.Path, Binary] = {}
     if package.main.is_file():
@@ -58,37 +59,49 @@ def find(package: package_lib.Package) -> list[Binary]:
     bin_dir = package.root / "src" / "bin"
     entries = sorted(bin_dir.iterdir()) if bin_dir.is_dir() else []
     for entry in entries:
-        if entry.name.startswith("."):
-            continue
-        if entry.is_dir() and (entry / "main.cpp").is_file():
-            main = entry / "main.cpp"
+        if entry.is_dir() and _is_source(entry / "main.cpp", bin_dir):
             sources = tuple(
-                path for path in sorted(entry.rglob("*")) if _is_source(path)
+                path
+                for path in sorted(entry.rglob("*"))
+                if _is_source(path, bin_dir)
             )
-            found[main] = Binary(entry.name, main, sources, entry)
-        elif entry.is_file() and _is_source(entry):
+            found[entry / "main.cpp"] = Binary(
+                entry.name, entry / "main.cpp", sources, entry
+            )
+        elif _is_source(entry, bin_dir):
             found[entry] = Binary(entry.stem, entry, (entry,))
+
+    # A declaration with the path of a binary found above gives it its
+    # name, so the names found are only checked for those that keep them.
+    declared: dict[pathlib.Path, Binary] = {}
+    for declaration in package.bins:
+        path = declaration.path
+        if path in declared:
+            raise errors.SacristError(
+                f"the binaries {declared[path].name} and {declaration.name}, "
+                f"declared in [[bin]], have the same path: "
+                f"{_shown(package, path)}"
+            )
+        _check_declared_source(package, declaration)
+        convention = found.pop(path, None)
+        declared[path] = Binary(
+            declaration.name,
+            path,
+            convention.sources if convention else (path,),
+            convention.directory if convention else None,
+        )
     for binary in found.values():
         try:
             package_lib.check_name(binary.name, "binary")
         except errors.SacristError as error:
-            path = _shown(package, binary.directory or binary.main)
-            raise errors.SacristError(f"{path}: {error}") from error
-
-    for declared in package.bins:
-        if not declared.path.is_file():
+            path = binary.directory or binary.main
             raise errors.SacristError(
-                f"{_shown(package, declared.path)}: the source of the binary "
-                f"{declared.name}, declared in [[bin]], does not exist"
-            )
-        convention = found.pop(declared.path, None)
-        found[declared.path] = dataclasses.replace(
-            convention or Binary("", declared.path, (declared.path,)),
-            name=declared.name,
-        )
+                f"{_shown(package, path)}: {error}"
+            ) from error
 
+    binaries = [*found.values(), *declared.values()]
     by_name = collections.defaultdict(list)
-    for binary in found.values():
+    for binary in binaries:
         by_name[binary.name].append(_shown(package, binary.main))
         for source in binary.sources:
             library.check_path(_shown(package, source))
@@ -98,43 +111,43 @@ def find(package: package_lib.Package) -> list[Binary]:
                 f"{len(mains)} binaries are named {name}: "
                 + " and ".join(sorted(mains))
             )
-    return sorted(found.values(), key=lambda binary: binary.name)
+    return sorted(binaries, key=lambda binary: binary.name)
 
 
-def select(package: package_lib.Package, name: str | None) -> str:
+def select(binaries: list[Binary], name: str | None) -> Binary:
     """Chooses the binary of a package to run.
 
     Args:
-        package: The package.
+        binaries: The binaries of the package.
         name: The name that the user asked for, or None to run the only
             binary of the package.
 
     Returns:
-        The name of the binary.
+        The binary.
 
     Raises:
         errors.SacristError: The package has no binary, none with the name,
-            or several and no name to choose one. Or as `find` raises.
+            or several and no name to choose one.
     """
-    names = [binary.name for binary in find(package)]
-    if not names:
+    if not binaries:
         raise errors.SacristError(
             "the package has no binary to run: there is no src/main.cpp, "
             "no binary in src/bin/ and no [[bin]] in the manifest"
         )
-    available = ", ".join(names)
+    available = ", ".join(binary.name for binary in binaries)
     if name is None:
-        if len(names) > 1:
+        if len(binaries) > 1:
             raise errors.SacristError(
                 "the package has several binaries: choose one with --bin "
                 f"(available: {available})"
             )
-        return names[0]
-    if name not in names:
-        raise errors.SacristError(
-            f"the package has no binary named {name} (available: {available})"
-        )
-    return name
+        return binaries[0]
+    for binary in binaries:
+        if binary.name == name:
+            return binary
+    raise errors.SacristError(
+        f"the package has no binary named {name} (available: {available})"
+    )
 
 
 def cmake(package: package_lib.Package, binaries: list[Binary]) -> str:
@@ -176,9 +189,17 @@ def cmake(package: package_lib.Package, binaries: list[Binary]) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
-def _is_source(path: pathlib.Path) -> bool:
-    """Returns whether a file below `src/bin/` is a source of a binary."""
-    bin_dir = next(p for p in path.parents if p.name == "bin")
+def _is_source(path: pathlib.Path, bin_dir: pathlib.Path) -> bool:
+    """Returns whether a path is a source of a binary in `src/bin/`.
+
+    Args:
+        path: The path, in `bin_dir` or below.
+        bin_dir: The `src/bin/` of the package.
+
+    Returns:
+        Whether the path is a source file that is not a test, with nothing
+        hidden between `bin_dir` and it.
+    """
     return (
         path.suffix in library.SOURCE_SUFFIXES
         and not path.stem.endswith("_test")
@@ -187,6 +208,36 @@ def _is_source(path: pathlib.Path) -> bool:
         )
         and path.is_file()
     )
+
+
+def _check_declared_source(
+    package: package_lib.Package, declaration: package_lib.DeclaredBinary
+) -> None:
+    """Checks that the path of a declared binary is a source to build.
+
+    Args:
+        package: The package.
+        declaration: The `[[bin]]` table.
+
+    Raises:
+        errors.SacristError: The path is a directory, does not exist or
+            does not have the extension of a source.
+    """
+    path = declaration.path
+    where = (
+        f"{_shown(package, path)}: the path of the binary "
+        f"{declaration.name}, declared in [[bin]],"
+    )
+    if path.is_dir():
+        raise errors.SacristError(f"{where} is a directory, not a source")
+    if not path.is_file():
+        raise errors.SacristError(f"{where} does not exist")
+    if path.suffix not in library.SOURCE_SUFFIXES:
+        raise errors.SacristError(
+            f"{where} is not a source: use a "
+            + ", ".join(library.SOURCE_SUFFIXES[:-1])
+            + f" or {library.SOURCE_SUFFIXES[-1]} file"
+        )
 
 
 def _shown(package: package_lib.Package, path: pathlib.Path) -> str:

@@ -538,3 +538,175 @@ def test_run_in_a_package_with_no_binary_says_where_binaries_go(
     assert "src/main.cpp" in error
     assert "src/bin/" in error
     assert "[[bin]]" in error
+
+
+def _record(package: pathlib.Path) -> pathlib.Path:
+    """Returns the file that lists what the last build produced."""
+    return package / "build" / "dev" / ".cmake" / "outputs"
+
+
+def test_the_record_of_outputs_never_removes_a_file_outside_the_output(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    dev = package / "build" / "dev"
+    above = package / "precious.txt"
+    elsewhere = tmp_path / "elsewhere.txt"
+    below = dev / ".cmake" / "kept.txt"
+    for file in (above, elsewhere, below):
+        file.write_text("keep me\n", encoding="utf-8")
+    _record(package).write_text(
+        f"../../precious.txt\n{elsewhere}\n.cmake/kept.txt\nhello\n",
+        encoding="utf-8",
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert above.is_file()
+    assert elsewhere.is_file()
+    assert below.is_file()
+    assert (dev / "hello").is_file()
+
+
+def test_a_record_of_outputs_with_lines_that_name_no_file_is_harmless(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    dev = package / "build" / "dev"
+    (dev / "notes").mkdir()
+    (package / "src" / "bin" / "client.cpp").unlink()
+    _record(package).write_text(
+        "\n.\n..\n.cmake\nnotes\nmissing\nclient\nhello\n", encoding="utf-8"
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert (dev / "notes").is_dir()
+    assert (dev / ".cmake").is_dir()
+    # The lines that do name a stale output still count.
+    assert not (dev / "client").exists()
+    assert (dev / "hello").is_file()
+
+
+def test_the_record_of_outputs_does_not_remove_a_link(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    dev = package / "build" / "dev"
+    target = tmp_path / "target.txt"
+    target.write_text("keep me\n", encoding="utf-8")
+    (dev / "link").symlink_to(target)
+    _record(package).write_text("link\nhello\n", encoding="utf-8")
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert (dev / "link").is_symlink()
+    assert target.is_file()
+
+
+def test_a_record_of_outputs_that_cannot_be_read_counts_as_empty(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    _record(package).write_bytes(b"\xff\xfe\x00hello\n")
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert "Traceback" not in built.stderr
+    assert (package / "build" / "dev" / "hello").is_file()
+    assert _record(package).read_text(encoding="utf-8") == "hello\n"
+
+
+def test_two_bin_tables_with_the_same_path_are_an_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "tools/report.cpp", _main("I am the report"))
+    _add_to_manifest(
+        package,
+        '\n[[bin]]\nname = "first"\npath = "tools/report.cpp"\n'
+        '\n[[bin]]\nname = "second"\npath = "tools/../tools/report.cpp"\n',
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    assert "Traceback" not in built.stderr
+    error = built.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "first" in error
+    assert "second" in error
+    assert "tools/report.cpp" in error
+    dev = package / "build" / "dev"
+    assert not (dev / "first").exists()
+    assert not (dev / "second").exists()
+
+
+def test_a_hidden_directory_is_skipped_at_any_depth_of_a_directory_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/tool/main.cpp", _main("I am the tool"))
+    _write(package, "src/bin/tool/.hidden/bin/x.cpp", "this is not C++\n")
+    _write(package, "src/bin/tool/.hidden/y.cpp", "this is not C++\n")
+
+    ran = helpers.sacrist("run", "--bin", "tool", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am the tool\n"
+
+
+def test_a_bin_table_gives_a_valid_name_to_a_file_that_has_none(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/2fast.cpp", _main("I am fast"))
+    _add_to_manifest(
+        package, '\n[[bin]]\nname = "fast"\npath = "src/bin/2fast.cpp"\n'
+    )
+
+    ran = helpers.sacrist("run", "--bin", "fast", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am fast\n"
+    assert not (package / "build" / "dev" / "2fast").exists()
+
+
+def test_a_bin_table_with_a_path_that_is_no_source_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    outside = tmp_path / "outside.cpp"
+    outside.write_text(_main("I am outside"), encoding="utf-8")
+    cases = {
+        "tools": ["tools", "is a directory"],
+        "tools/report.h": ["tools/report.h", ".cpp, .cc, .cxx", ".c"],
+        "../outside.cpp": ["../outside.cpp", "outside the package"],
+        str(outside): [str(outside), "outside the package"],
+    }
+    for index, (path, mentions) in enumerate(cases.items()):
+        package = _new_package(tmp_path, f"hello{index}")
+        _write(package, "tools/report.h", "int main() { return 0; }\n")
+        _add_to_manifest(
+            package, f'\n[[bin]]\nname = "report"\npath = "{path}"\n'
+        )
+
+        built = helpers.sacrist("build", cwd=package)
+
+        assert built.returncode != 0, path
+        assert "Traceback" not in built.stderr, path
+        lines = built.stderr.strip().splitlines()
+        assert len(lines) == 1, (path, built.stderr)
+        assert lines[0].startswith("error: "), path
+        assert "does not exist" not in lines[0], path
+        for mention in mentions:
+            assert mention in lines[0], (path, lines[0])
+        assert not (package / "build" / "dev" / "report").exists(), path
