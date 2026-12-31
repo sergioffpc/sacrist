@@ -140,11 +140,9 @@ and only allows merge commits.
 1. Push the branch and open a pull request against `develop`.
 2. Have it reviewed, and resolve every review thread: GitHub does not merge a
    pull request with an open one.
-3. Merge it with a merge commit whose message follows the convention:
-
-   ```sh
-   gh pr merge <number> --merge --subject "<type>: merge <branch> into develop"
-   ```
+3. Merge it with a merge commit, on GitHub or with `gh pr merge <number> --merge`.
+   Give the pull request a Conventional Commits title: GitHub uses it, followed
+   by the number of the pull request, as the message of the merge commit.
 
 ### Conventions
 
@@ -166,8 +164,10 @@ and only allows merge commits.
   since the last one. `feat` raises the minor version and is listed under
   Added; `fix`, `perf` and `revert` raise the patch version and are listed
   under Fixed, Changed and Removed. The other types are for changes that a user
-  cannot notice, and are left out, as are the merge commits. The description of
-  a listed commit is the changelog entry, so write it for the user.
+  cannot notice, and are left out, as are the merge commits: those that say
+  "merge", and those of GitHub, which end with the number of a pull request.
+  The description of a listed commit is the changelog entry, so write it for
+  the user.
 
 ### Releases
 
