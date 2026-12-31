@@ -37,6 +37,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | lld | 19 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 3.25 | `cmake` in `PATH` |
 | Ninja | 1.11 | `ninja` in `PATH` |
+| ccache, optional | 4.11 | `ccache` in `PATH` |
 
 - The check runs before `build` and `run` generate anything. Commands that do
   not build, such as `new`, do not need the tools.
@@ -55,6 +56,17 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   that the path leads to, with its size and modification time, and the minimum
   it was checked against. While the record matches, no tool is run to be
   checked. A failed check is not recorded.
+- ccache is checked with the other tools and kept in the same record, with
+  the version it stated. One that is too old, fails or does not answer in
+  time is not an error: sacrist builds without it, and warns in one line when
+  the check finds it so. The record remembers that too, so the warning is not
+  repeated at every build.
+- The tools are asked for their versions without the `CCACHE_*` variables and
+  with an empty ccache configuration file. ccache reads its settings whatever
+  it is asked, and refuses to answer when one is wrong, such as
+  `CCACHE_DISABLE=0`. The check is about the program: a wrong setting is left
+  for ccache to report at each build, in its own words, and is not remembered
+  as a ccache that cannot be used.
 - CMake detects the compiler once per build directory. When the C++ compiler is
   not the recorded one, by any part of that record, sacrist removes the CMake
   build directory and the package is built from scratch.
@@ -90,6 +102,23 @@ older than lld 21.1.8 was tested.
 (`RequiredNinjaVersionFor...` in `Source/cmGlobalNinjaGenerator.h`): from there
 on, CMake 3.25 generates the same build for every Ninja. CMake itself accepts
 Ninja from 1.3. Nothing older than Ninja 1.13.2 was tested.
+
+**ccache 4.11** is the first version whose release notes list everything that
+sacrist asks of it (https://ccache.dev/releasenotes.html):
+
+- Settings on the command line, as in `ccache hash_dir=false gcc -c example.c`,
+  came in 4.8. sacrist gives `base_dir`, `depend_mode` and
+  `absolute_paths_in_stderr` that way. The settings themselves are older:
+  `depend_mode` is from 3.6 and `absolute_paths_in_stderr` from 4.0.
+- Support for Clang's `-fdebug-compilation-dir`, which every build gets, came
+  in 4.11.
+- 4.12 made `base_dir` a list of directories. That is why a root with `:` is
+  built without ccache, whatever the version.
+
+Only ccache 4.12.3 was run. That 4.11 works, and that the versions before it
+do not share results between worktrees or keep the objects identical, follows
+from the release notes, not from a test. The tests stand in for other versions
+with a script that states one.
 
 ## Build flow
 
@@ -318,7 +347,12 @@ helps when objects are gone or out of date: after a change of branch, after
   project: Ninja runs CMake again by itself, and compiles every source of the
   sacrist packages once more, because the command of each object changed.
 - `CCACHE_DISABLE=1` turns it off. That is ccache's own setting: the launcher
-  stays, so nothing is compiled again when the variable is set or unset.
+  stays, so nothing is compiled again when the variable is set or unset. Its
+  rule is ccache's too: any value means off, except `0`, `false`, `no` and
+  `disable`, which ccache refuses with an error, and the build fails.
+- The launcher is the path of the ccache that passed the
+  [toolchain check](#toolchain-check). One that did not pass is left out, as
+  if it were not installed.
 - It does not cover the isolated builds of third-party libraries, which
   `~/.sacrist/build` already shares.
 - It keeps its data in the user's own ccache directory, with the user's
@@ -539,8 +573,8 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 2. The exact specification of `sacrist.toml` and `sacrist.lock`.
 3. Which project to migrate in 0.8.
 4. Which version `sacrist install` belongs to.
-5. The minimum version of ccache. Only 4.12.3 was tested, and support for
-   `-fdebug-compilation-dir` came in 4.11.
+5. ccache 4.11 is the minimum according to its release notes, but only 4.12.3
+   was run. See [Toolchain check](#toolchain-check).
 6. arm64 has not been tested.
 7. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
    ctcache stores any result, crashes included.
