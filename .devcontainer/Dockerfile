@@ -31,6 +31,7 @@ RUN apt-get update \
     locales \
     ninja-build \
     openssh-client \
+    pipx \
     python3 \
     python3-venv \
   && rm -rf /var/lib/apt/lists/*
