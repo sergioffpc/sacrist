@@ -76,6 +76,62 @@ def _environment(path: str, **variables: str) -> dict[str, str]:
     return {**os.environ, "PATH": path, **variables}
 
 
+def _path_with_a_ccache_that(
+    tmp_path: pathlib.Path, body: str, path_without_ccache: str
+) -> str:
+    """Returns a `PATH` whose ccache is a shell script.
+
+    Args:
+        tmp_path: Where to create the directory of the script.
+        body: The body of the script.
+        path_without_ccache: The `PATH` of the other programs.
+
+    Returns:
+        The `PATH`.
+    """
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    script = programs / "ccache"
+    script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return os.pathsep.join([str(programs), path_without_ccache])
+
+
+def _warnings(printed: str) -> list[str]:
+    """Returns the warnings of sacrist in what a build printed."""
+    return [
+        line for line in printed.splitlines() if line.startswith("warning:")
+    ]
+
+
+def _recording(calls: pathlib.Path) -> str:
+    """Returns the script of a ccache that records its calls.
+
+    Args:
+        calls: The file to record the calls in.
+
+    Returns:
+        The body of a script that writes its arguments, then runs the real
+        ccache with them.
+    """
+    return (
+        f"printf '%s\\n' \"$@\" '' >> '{calls}'\nexec '{_real_ccache()}' \"$@\""
+    )
+
+
+def _calls(calls: pathlib.Path) -> list[list[str]]:
+    """Returns the arguments of each call that a recording ccache got."""
+    if not calls.exists():
+        return []
+    recorded = calls.read_text(encoding="utf-8").split("\n\n")[:-1]
+    return [call.strip("\n").split("\n") for call in recorded]
+
+
+def _compilations(calls: pathlib.Path) -> list[list[str]]:
+    """Returns the calls of a recording ccache that ran the compiler."""
+    return [call for call in _calls(calls) if call != ["--version"]]
+
+
 def _write_greeting(package: pathlib.Path, greeting: str) -> None:
     """Writes the header of a package, with the greeting that it returns."""
     (package / "src" / "greeting.h").write_text(
@@ -364,28 +420,17 @@ def test_removing_ccache_takes_effect_on_the_next_build(
 
 
 def test_the_cache_and_its_settings_are_those_of_the_user_configuration(
-    tmp_path: pathlib.Path, path_with_ccache: str
+    tmp_path: pathlib.Path, path_without_ccache: str
 ) -> None:
-    # A ccache that records its arguments, then runs the real one.
-    programs = tmp_path / "programs"
-    programs.mkdir()
     calls = tmp_path / "calls"
-    recorder = programs / "ccache"
-    recorder.write_text(
-        "#!/bin/sh\n"
-        f"printf '%s\\n' \"$@\" '' >> '{calls}'\n"
-        f"exec '{_real_ccache()}' \"$@\"\n",
-        encoding="utf-8",
+    path = _path_with_a_ccache_that(
+        tmp_path, _recording(calls), path_without_ccache
     )
-    recorder.chmod(0o755)
     cache = tmp_path / "the cache of the user"
     configuration = tmp_path / "ccache.conf"
     settings = f"cache_dir = {cache}\nmax_size = 123M\n"
     configuration.write_text(settings, encoding="utf-8")
-    env = _environment(
-        os.pathsep.join([str(programs), path_with_ccache]),
-        CCACHE_CONFIGPATH=str(configuration),
-    )
+    env = _environment(path, CCACHE_CONFIGPATH=str(configuration))
     del env["CCACHE_DIR"]
     package = _new_package(tmp_path / "work")
 
@@ -398,11 +443,156 @@ def test_the_cache_and_its_settings_are_those_of_the_user_configuration(
     # ccache only ran to compile, with the settings that the cache needs to
     # be shared and correct. The directory and the size limit are not among
     # them, so they are those of the configuration.
-    (call,) = calls.read_text(encoding="utf-8").split("\n\n")[:-1]
-    arguments = call.split("\n")
+    (arguments,) = _compilations(calls)
     assert arguments[:3] == [
         f"base_dir={package}",
         "depend_mode=true",
         "absolute_paths_in_stderr=true",
     ]
     assert pathlib.Path(arguments[3]).name == "clang++"
+
+
+def test_a_ccache_that_fails_is_left_out_with_one_warning(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    path = _path_with_a_ccache_that(tmp_path, "exit 1", path_without_ccache)
+    package = _new_package(tmp_path / "work")
+
+    built = helpers.sacrist("run", cwd=package, env=_environment(path))
+
+    assert built.returncode == 0, built.stderr
+    assert built.stdout == _HELLO
+    (warning,) = _warnings(built.stderr)
+    assert "building without ccache" in warning
+    assert f"`{tmp_path}/programs/ccache --version`" in warning
+
+
+def test_a_ccache_that_does_not_answer_is_left_out_with_one_warning(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    path = _path_with_a_ccache_that(
+        tmp_path, "exec /bin/sleep 60", path_without_ccache
+    )
+    package = _new_package(tmp_path / "work")
+
+    built = helpers.sacrist("run", cwd=package, env=_environment(path))
+
+    assert built.returncode == 0, built.stderr
+    assert built.stdout == _HELLO
+    (warning,) = _warnings(built.stderr)
+    assert "building without ccache" in warning
+    assert "ccache --version` did not answer" in warning
+
+
+def test_a_ccache_that_is_too_old_is_left_out_with_one_warning(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    # The settings that sacrist gives ccache need 4.11: see the design.
+    path = _path_with_a_ccache_that(
+        tmp_path,
+        'if [ "$1" = --version ]; then echo "ccache version 4.10.2"; exit; fi\n'
+        "exit 1",
+        path_without_ccache,
+    )
+    package = _new_package(tmp_path / "work")
+
+    built = helpers.sacrist("run", cwd=package, env=_environment(path))
+
+    assert built.returncode == 0, built.stderr
+    assert built.stdout == _HELLO
+    (warning,) = _warnings(built.stderr)
+    assert "building without ccache" in warning
+    assert "ccache 4.10.2 is too old" in warning
+    assert "ccache 4.11 or later" in warning
+
+
+def test_the_oldest_supported_ccache_is_used(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    calls = tmp_path / "calls"
+    path = _path_with_a_ccache_that(
+        tmp_path,
+        'if [ "$1" = --version ]; then echo "ccache version 4.11"; exit; fi\n'
+        + _recording(calls),
+        path_without_ccache,
+    )
+    package = _new_package(tmp_path / "work")
+
+    printed = _build(package, _environment(path))
+
+    assert _warnings(printed) == []
+    assert len(_compilations(calls)) == 1
+
+
+def test_ccache_is_asked_for_its_version_once_and_not_at_the_next_build(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    calls = tmp_path / "calls"
+    env = _environment(
+        _path_with_a_ccache_that(
+            tmp_path, _recording(calls), path_without_ccache
+        )
+    )
+    package = _new_package(tmp_path / "work")
+    _build(package, env)
+    assert _calls(calls).count(["--version"]) == 1
+
+    _write_greeting(package, "Goodbye")
+
+    assert _run(package, env) == _GOODBYE
+    assert _calls(calls).count(["--version"]) == 1
+    assert len(_compilations(calls)) == 2
+
+
+def test_a_ccache_that_was_left_out_is_not_asked_or_named_again(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    calls = tmp_path / "calls"
+    path = _path_with_a_ccache_that(
+        tmp_path, f"echo called >> '{calls}'\nexit 1", path_without_ccache
+    )
+    package = _new_package(tmp_path / "work")
+    _build(package, _environment(path))
+    asked = calls.read_text(encoding="utf-8")
+
+    _write_greeting(package, "Goodbye")
+    built = helpers.sacrist("run", cwd=package, env=_environment(path))
+
+    assert built.returncode == 0, built.stderr
+    assert built.stdout == _GOODBYE
+    assert _warnings(built.stderr) == []
+    assert calls.read_text(encoding="utf-8") == asked
+
+
+def test_a_ccache_that_was_repaired_is_used_at_the_next_build(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    path = _path_with_a_ccache_that(tmp_path, "exit 1", path_without_ccache)
+    package = _new_package(tmp_path / "work")
+    _build(package, _environment(path))
+    assert _stats() == {"hits": 0, "misses": 0}
+
+    (tmp_path / "programs" / "ccache").unlink()
+    (tmp_path / "programs" / "ccache").symlink_to(_real_ccache())
+    printed = _build(package, _environment(path))
+
+    assert _warnings(printed) == []
+    assert _stats() == {"hits": 0, "misses": 1}
+
+
+def test_a_setting_that_ccache_refuses_is_reported_by_ccache_itself(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    # ccache takes any value of CCACHE_DISABLE as true, and refuses those
+    # that read as false. The check of ccache is about the program, not
+    # about its settings: it must not remember this as a broken ccache.
+    package = _new_package(tmp_path)
+    refused = _environment(path_with_ccache, CCACHE_DISABLE="0")
+
+    built = helpers.sacrist("build", cwd=package, env=refused)
+
+    assert built.returncode == 1
+    assert 'invalid boolean environment variable value "0"' in built.stderr
+    assert _warnings(built.stderr) == []
+    _build(package, _environment(path_with_ccache))
+    assert _stats() == {"hits": 0, "misses": 1}

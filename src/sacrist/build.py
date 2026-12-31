@@ -76,7 +76,9 @@ def build(package: package_lib.Package) -> pathlib.Path:
         path_flags=" ".join(
             _quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
-        launcher=_launcher_command(_compiler_launcher(package.root)),
+        launcher=_launcher_command(
+            _compiler_launcher(package.root, toolchain.ccache)
+        ),
         lints=_compile_options(package.lints.flags),
     )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
@@ -143,7 +145,9 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
     ]
 
 
-def _compiler_launcher(root: pathlib.Path) -> list[str] | None:
+def _compiler_launcher(
+    root: pathlib.Path, ccache: pathlib.Path | None
+) -> list[str] | None:
     """Decides whether ccache runs the compiler, and with which settings.
 
     ccache gets its settings as arguments, which count for that run only: the
@@ -152,17 +156,18 @@ def _compiler_launcher(root: pathlib.Path) -> list[str] | None:
 
     Args:
         root: The root of the package.
+        ccache: The path of a ccache that can be used, or None without one.
 
     Returns:
-        The command that goes before that of the compiler, or None if ccache
-        is not in `PATH` or cannot work in this root.
+        The command that goes before that of the compiler, or None if there
+        is no ccache or it cannot work in this root.
     """
     # ccache takes `:` in a path for the end of that path, in its settings
     # and in the dependencies that the compiler lists.
-    if shutil.which("ccache") is None or os.pathsep in root.as_posix():
+    if ccache is None or os.pathsep in root.as_posix():
         return None
     return [
-        "ccache",
+        ccache.as_posix(),
         # Another checkout of the package gets the same results. ccache
         # reads `$name` in a setting as an environment variable.
         f"base_dir={root.as_posix().replace('$', '$$')}",
