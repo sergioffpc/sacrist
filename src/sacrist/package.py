@@ -12,6 +12,12 @@ MANIFEST_NAME = "sacrist.toml"
 # The standard of a package whose manifest does not set one.
 DEFAULT_CXX = 20
 
+# The standards that `cxx` accepts: those that CMake 3.25 knows.
+CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
+
+# The standard libraries that `stdlib` accepts. The first is the default.
+STDLIBS = ("libstdc++", "libc++")
+
 # The name ends up in file names and in CMake target names. No file that
 # sacrist or CMake generates has a name of this form with no extension.
 _PACKAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -25,11 +31,13 @@ class Package:
         root: The directory that holds the manifest.
         name: The name of the package and of its binary.
         cxx: The C++ standard, such as 20.
+        stdlib: The C++ standard library, "libstdc++" or "libc++".
     """
 
     root: pathlib.Path
     name: str
     cxx: int
+    stdlib: str = STDLIBS[0]
 
     @property
     def main(self) -> pathlib.Path:
@@ -92,6 +100,15 @@ def load_package(start: pathlib.Path) -> Package:
     except errors.SacristError as error:
         raise errors.SacristError(f"{path}: {error}") from error
     cxx = package.get("cxx", DEFAULT_CXX)
-    if not isinstance(cxx, int) or isinstance(cxx, bool):
-        raise errors.SacristError(f"{path}: cxx must be a number, such as 20")
-    return Package(root=root, name=name, cxx=cxx)
+    if isinstance(cxx, bool) or cxx not in CXX_STANDARDS:
+        raise errors.SacristError(
+            f"{path}: cxx is {cxx!r}, but must be one of "
+            f"{', '.join(map(str, CXX_STANDARDS))}"
+        )
+    stdlib = package.get("stdlib", STDLIBS[0])
+    if stdlib not in STDLIBS:
+        raise errors.SacristError(
+            f"{path}: stdlib is {stdlib!r}, but must be "
+            f"{' or '.join(map(repr, STDLIBS))}"
+        )
+    return Package(root=root, name=name, cxx=cxx, stdlib=stdlib)

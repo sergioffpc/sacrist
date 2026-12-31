@@ -8,7 +8,7 @@ sacrist compiles nothing itself. It fetches the dependencies, generates a CMake
 project and has CMake build it, with Ninja and Clang.
 
 **Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
-work for a package with a single binary, in the `dev` profile.
+work for a package with a single binary, in the `dev` and `release` profiles.
 
 The design and the release plan are in [docs/design.md](docs/design.md).
 
@@ -31,10 +31,43 @@ cd hello
 sacrist build         # builds the binary in build/dev/
 sacrist run           # builds, then runs the binary
 sacrist run -- a b    # whatever follows -- goes to the program
+sacrist build --release   # builds the binary in build/release/
+sacrist run --release     # builds in release, then runs the binary
 ```
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
+
+### Profiles
+
+`build` and `run` use the `dev` profile: no optimization, with debug
+information and assertions (`-O0 -g`). With `--release` they use the `release`
+profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
+its own directory below `build/`, so switching between them recompiles nothing.
+
+### Standard and standard library
+
+The `[package]` table of `sacrist.toml` sets both:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 20 if left out
+stdlib = "libc++"   # or "libstdc++", the default
+```
+
+GNU extensions are off: the compiler gets `-std=c++23`, not `-std=gnu++23`. A
+change to either field takes effect on the next build.
+
+### Editor
+
+Each build leaves a `compile_commands.json` link in the package root, which
+points to the commands of the profile built last.
+[clangd](https://clangd.llvm.org) finds it by itself and then sees the same
+flags as the build. `sacrist new` lists the link in `.gitignore`. A
+`compile_commands.json` of your own, which is not a link, is left alone, with a
+warning.
 
 ## Development
 

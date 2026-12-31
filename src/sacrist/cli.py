@@ -39,12 +39,21 @@ def main(argv: list[str] | None = None) -> int:
     new_parser.add_argument(
         "path", type=pathlib.Path, help="the directory to create"
     )
-    commands.add_parser("build", help="build the package")
-    commands.add_parser(
+    build_parser = commands.add_parser("build", help="build the package")
+    run_parser = commands.add_parser(
         "run",
         help="build the package and run its binary; "
         "arguments after -- go to the program",
     )
+    for profile_parser in (build_parser, run_parser):
+        profile_parser.add_argument(
+            "--release",
+            dest="profile",
+            action="store_const",
+            const="release",
+            default="dev",
+            help="build in the release profile, optimized and with NDEBUG",
+        )
     args = parser.parse_args(argv)
     if program_args and args.command != "run":
         parser.error(f"`sacrist {args.command}` takes no arguments after `--`")
@@ -53,10 +62,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "new":
             new.new_package(args.path)
         elif args.command == "build":
-            build_lib.build(package_lib.load_package(pathlib.Path.cwd()))
+            build_lib.build(
+                package_lib.load_package(pathlib.Path.cwd()), args.profile
+            )
         elif args.command == "run":
             binary = build_lib.build(
-                package_lib.load_package(pathlib.Path.cwd())
+                package_lib.load_package(pathlib.Path.cwd()), args.profile
             )
             # The program replaces sacrist, so its exit code and its signals
             # reach the caller as they are.

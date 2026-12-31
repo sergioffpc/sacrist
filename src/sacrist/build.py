@@ -1,5 +1,6 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -8,7 +9,14 @@ import sys
 from sacrist import errors
 from sacrist import package as package_lib
 
-_PROFILE = "dev"
+# The compiler flags of each built-in profile.
+_PROFILE_FLAGS = {
+    "dev": "-O0 -g",
+    "release": "-O3 -DNDEBUG",
+}
+
+# The link in the package root that clangd reads.
+_COMPILE_COMMANDS = "compile_commands.json"
 
 # sacrist sets every flag itself: CMake's build types and the CXXFLAGS and
 # LDFLAGS of the environment play no part.
@@ -19,11 +27,12 @@ set(CMAKE_CXX_COMPILER "clang++")
 project(sacrist LANGUAGES CXX)
 
 set(CMAKE_BUILD_TYPE "")
-set(CMAKE_CXX_FLAGS "-O0 -g")
+set(CMAKE_CXX_FLAGS "{profile_flags} -stdlib={stdlib}")
 set(CMAKE_EXE_LINKER_FLAGS "-fuse-ld=lld")
 set(CMAKE_CXX_STANDARD {cxx})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 
 add_executable({target} {main})
@@ -31,13 +40,16 @@ set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
 """
 
 
-def build(package: package_lib.Package) -> pathlib.Path:
-    """Builds the binary of a package in the dev profile.
+def build(package: package_lib.Package, profile: str = "dev") -> pathlib.Path:
+    """Builds the binary of a package in a profile.
 
-    The output of the compiler goes to stderr.
+    The output of the compiler goes to stderr. Each profile has a build
+    directory of its own, and `compile_commands.json` in the package root is
+    left as a link to that of the profile built.
 
     Args:
         package: The package to build.
+        profile: The profile, "dev" or "release".
 
     Returns:
         The path of the binary.
@@ -53,11 +65,13 @@ def build(package: package_lib.Package) -> pathlib.Path:
 
     # The binaries go to the output directory. What sacrist and CMake
     # generate stays in a directory that no package name can collide with.
-    output_dir = package.root / "build" / _PROFILE
+    output_dir = package.root / "build" / profile
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
+        profile_flags=_PROFILE_FLAGS[profile],
+        stdlib=package.stdlib,
         cxx=package.cxx,
         target=f"{package.name}.bin.{package.name}",
         name=package.name,
@@ -83,6 +97,10 @@ def build(package: package_lib.Package) -> pathlib.Path:
             sys.stderr.write(configure.stdout)
             raise errors.SacristError("CMake could not configure the project")
 
+    # Linked before the build, so that clangd works on code that does not
+    # compile yet.
+    _link_compile_commands(package.root, build_dir / _COMPILE_COMMANDS)
+
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
     compile_and_link = subprocess.run(
@@ -91,6 +109,34 @@ def build(package: package_lib.Package) -> pathlib.Path:
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
     return output_dir / package.name
+
+
+def _link_compile_commands(root: pathlib.Path, target: pathlib.Path) -> None:
+    """Points the `compile_commands.json` of a package root to a build.
+
+    The link is relative, so that it survives a move of the package. A file
+    that is not a link belongs to the user and is left alone, with a warning.
+
+    Args:
+        root: The package root.
+        target: The `compile_commands.json` that CMake wrote, below the root.
+    """
+    link = root / _COMPILE_COMMANDS
+    if link.exists() and not link.is_symlink():
+        print(
+            f"warning: {link} is not a link made by sacrist and was left "
+            "alone: clangd will not see the flags of this build",
+            file=sys.stderr,
+        )
+        return
+    relative = target.relative_to(root)
+    if link.is_symlink() and pathlib.Path(os.readlink(link)) == relative:
+        return
+    # Replaced in one step: clangd may read the link at any moment.
+    temporary = root / f".{_COMPILE_COMMANDS}.{os.getpid()}"
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(relative)
+    temporary.replace(link)
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
