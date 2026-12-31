@@ -70,7 +70,9 @@ bump_message = "chore(release): $new_version"
 # and one made by GitHub ends with the number of its pull request.
 # The pattern sees the whole message, so the number is looked for at the end of
 # the first line, not of the text.
-changelog_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?!?: (?!merge )(?!.* \(#\d+\)(\n|$))'
+# The commit that asked for Clang 21 is left out too: another one replaced it
+# before the first release.
+changelog_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?!?: (?!merge )(?!need Clang 21 )(?!.* \(#\d+\)(\n|$))'
 commit_parser = '^(?P<change_type>feat|fix|perf|revert)(?:\((?P<scope>[^()]+)\))?(?P<breaking>!)?: (?P<message>.*)'
 change_type_order = ["Added", "Changed", "Removed", "Fixed"]
 bump_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?(!)?: (?!merge )(?!.* \(#\d+\)(\n|$))'
