@@ -35,6 +35,8 @@ class _Tool:
         version: Where its version is in the output of `--version`.
         minimum: The oldest version that sacrist accepts. `docs/design.md`
             says where each one comes from.
+        only: Whether sacrist refuses every later major version than the one
+            in `minimum`.
         where: Where sacrist looks for the tool.
         variable: The variable of the environment that chooses the tool, for
             a compiler.
@@ -46,6 +48,7 @@ class _Tool:
     version: re.Pattern[str]
     minimum: _Version
     where: str
+    only: bool = False
     variable: str | None = None
     optional: bool = False
 
@@ -63,7 +66,8 @@ class _Tool:
     def needed(self) -> str:
         """The requirement on the tool, as a sentence for the user."""
         verb = "uses" if self.optional else "needs"
-        return f"sacrist {verb} {self.name} {_dotted(self.minimum)} or later"
+        later = "" if self.only else " or later"
+        return f"sacrist {verb} {self.name} {_dotted(self.minimum)}{later}"
 
 
 _CLANG_VERSION = re.compile(r"clang version (\d+(?:\.\d+)*)")
@@ -71,7 +75,8 @@ _CXX = _Tool(
     name="Clang",
     program="clang++",
     version=_CLANG_VERSION,
-    minimum=(21,),
+    minimum=(22,),
+    only=True,
     where="as `clang++` in PATH or as the compiler that CXX names",
     variable="CXX",
 )
@@ -79,7 +84,8 @@ _CC = _Tool(
     name="Clang",
     program="clang",
     version=_CLANG_VERSION,
-    minimum=(21,),
+    minimum=(22,),
+    only=True,
     where="as `clang` beside the C++ compiler or in PATH, or as the "
     "compiler that CC names",
     variable="CC",
@@ -88,7 +94,8 @@ _LLD = _Tool(
     name="lld",
     program="ld.lld",
     version=re.compile(r"LLD (\d+(?:\.\d+)*)"),
-    minimum=(21,),
+    minimum=(22,),
+    only=True,
     where="as `ld.lld` beside Clang or in PATH",
 )
 _CMAKE = _Tool(
@@ -141,7 +148,7 @@ class Toolchain:
 def check(
     record: pathlib.Path, build_dir: pathlib.Path, needs_c: bool
 ) -> Toolchain:
-    """Checks that the tools sacrist builds with are there and recent enough.
+    """Checks that the tools sacrist builds with are there and supported.
 
     A check that passed is remembered, and the tools are only asked for
     their versions again when one of them, or a variable that chooses them,
@@ -167,8 +174,9 @@ def check(
         The tools to build with.
 
     Raises:
-        errors.SacristError: A tool is missing, too old, does not answer or,
-            for a compiler, is not Clang. The message lists every such tool.
+        errors.SacristError: A tool is missing, of a version that is not
+            supported, does not answer or, for a compiler, is not Clang. The
+            message lists every such tool.
     """
     paths = {tool: _locate(tool) for tool in (_CXX, _CMAKE, _NINJA)}
     cxx = paths[_CXX]
@@ -355,6 +363,14 @@ def _examine(
         return (
             (
                 f"{tool.name} {_dotted(version)} is too old: {tool.needed} "
+                f"(found `{path}`)"
+            ),
+            _dotted(version),
+        )
+    if tool.only and version[0] > tool.minimum[0]:
+        return (
+            (
+                f"{tool.name} {_dotted(version)} is too new: {tool.needed} "
                 f"(found `{path}`)"
             ),
             _dotted(version),

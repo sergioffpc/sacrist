@@ -754,11 +754,11 @@ def test_the_package_that_new_creates_builds_without_a_warning(
     assert "error" in warnings
 
 
-def _groups_of_clang_21() -> set[str]:
-    """Returns every warning group of Clang 21, without the `-W`.
+def _groups_of_clang() -> set[str]:
+    """Returns every warning group of Clang, without the `-W`.
 
     They come from `diagtool`, which is installed beside Clang, by the
-    package `clang-tools-21` on Ubuntu. Without it the test fails: a test
+    package `clang-tools-22` on Ubuntu. Without it the test fails: a test
     that is skipped would say nothing about the list.
     """
     clang = shutil.which("clang++")
@@ -766,14 +766,14 @@ def _groups_of_clang_21() -> set[str]:
     version = subprocess.run(
         [clang, "--version"], check=True, capture_output=True, text=True
     ).stdout
-    assert "clang version 21." in version, (
-        "the list of the edition 2027 is checked against Clang 21, and "
+    assert "clang version 22." in version, (
+        "the list of the edition 2027 is checked against Clang 22, and "
         f"clang++ is:\n{version}"
     )
     diagtool = pathlib.Path(clang).resolve().parent / "diagtool"
     assert diagtool.is_file(), (
         f"{diagtool} does not exist: this test needs the diagtool of "
-        "Clang 21, which the package clang-tools-21 installs"
+        "Clang 22, which the package clang-tools-22 installs"
     )
     tree = subprocess.run(
         [diagtool, "tree"], check=True, capture_output=True, text=True
@@ -807,12 +807,12 @@ def _documented_as_left_out() -> set[str]:
 
 # The one test here that is not end-to-end: besides the command line of
 # sacrist, it runs `diagtool` and reads `docs/design.md`. "Every warning of
-# Clang 21 that is left out is documented" is a statement about the compiler
+# Clang that is left out is documented" is a statement about the compiler
 # and the design together, and no build of a package can show it.
-def test_every_warning_of_clang_21_is_in_the_list_or_documented_as_left_out(
+def test_every_warning_of_clang_is_in_the_list_or_documented_as_left_out(
     tmp_path: pathlib.Path,
 ) -> None:
-    groups = _groups_of_clang_21()
+    groups = _groups_of_clang()
     package = _new_package(tmp_path, _PACKAGE + _STRICT)
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
@@ -842,9 +842,7 @@ def test_the_preset_works_in_a_directory_with_a_space_in_its_name(
     assert "no such file" not in refused.stderr
 
 
-# Refused by `thread-safety-beta` alone: the order in which two mutexes
-# are taken is only checked with it. The compiler reports it under the name
-# `thread-safety-analysis`.
+# Takes two mutexes in another order than the one they are annotated with.
 _LOCK_ORDER = """\
 namespace {
 
@@ -878,7 +876,7 @@ int main() {
 """
 
 
-def test_the_preset_checks_what_only_thread_safety_beta_checks(
+def test_the_preset_checks_the_order_in_which_mutexes_are_taken(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path, _PACKAGE + _STRICT, _LOCK_ORDER)
@@ -889,14 +887,61 @@ def test_the_preset_checks_what_only_thread_safety_beta_checks(
     assert "mutex 'first_' must be acquired before 'second_'" in refused.stderr
     assert "[-Werror,-Wthread-safety-analysis]" in refused.stderr
 
-    (package / "sacrist.toml").write_text(
-        _PACKAGE + _STRICT + 'warnings = ["no-thread-safety-beta"]\n',
-        encoding="utf-8",
-    )
-    without_beta = helpers.sacrist("build", cwd=package)
 
-    assert without_beta.returncode == 0, without_beta.stderr
-    assert "warning:" not in without_beta.stderr
+# One mistake for each of these warnings.
+_MISTAKES = {
+    "unsafe-buffer-usage-in-unique-ptr-array-access": """\
+#include <memory>
+
+int main() {
+  const auto values = std::make_unique<int[]>(2);
+  return values[1];
+}
+""",
+    "missing-format-attribute": """\
+#include <cstdarg>
+#include <cstdio>
+
+namespace {
+
+void Log(const char* format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+#pragma clang unsafe_buffer_usage begin
+  static_cast<void>(std::vprintf(format, arguments));
+#pragma clang unsafe_buffer_usage end
+  va_end(arguments);
+}
+
+}  // namespace
+
+int main() {
+  Log("hello");
+  return 0;
+}
+""",
+    "enum-compare-typo": """\
+namespace {
+
+enum class Flag { kFirst = 1 << 0, kSecond = 1 < 1 };
+
+}  // namespace
+
+int main() { return static_cast<int>(Flag::kFirst); }
+""",
+}
+
+
+@pytest.mark.parametrize("warning", _MISTAKES)
+def test_the_preset_refuses_a_mistake_and_names_its_warning(
+    tmp_path: pathlib.Path, warning: str
+) -> None:
+    package = _new_package(tmp_path, _PACKAGE + _STRICT, _MISTAKES[warning])
+
+    refused = helpers.sacrist("build", cwd=package)
+
+    assert refused.returncode != 0
+    assert f"[-Werror,-W{warning}]" in refused.stderr
 
 
 # What the edition 2027 leaves out by a decision of the maintainer: a class

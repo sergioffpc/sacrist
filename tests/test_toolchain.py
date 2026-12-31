@@ -92,7 +92,7 @@ def test_the_tools_alone_in_the_path_are_enough(tmp_path: pathlib.Path) -> None:
 @pytest.mark.parametrize(
     ("tool", "name", "minimum"),
     [
-        ("clang++", "Clang", "Clang 21 or later"),
+        ("clang++", "Clang", "sacrist needs Clang 22"),
         ("cmake", "CMake", "CMake 3.25 or later"),
         ("ninja", "Ninja", "Ninja 1.11 or later"),
     ],
@@ -124,7 +124,7 @@ def test_a_missing_lld_is_named_with_its_minimum_version(
 
     assert built.returncode == 1
     assert "lld was not found" in built.stderr
-    assert "lld 21 or later" in built.stderr
+    assert "sacrist needs lld 22" in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 
@@ -155,14 +155,20 @@ def test_every_missing_tool_is_reported_in_one_message(
         ),
         (
             "clang++",
-            "Ubuntu clang version 20.1.8 (0ubuntu4)",
-            "Clang 20.1.8 is too old",
-            "Clang 21 or later",
+            "Ubuntu clang version 21.1.8 (0ubuntu4)",
+            "Clang 21.1.8 is too old",
+            "sacrist needs Clang 22",
+        ),
+        (
+            "clang++",
+            "Ubuntu clang version 23.1.0 (1)",
+            "Clang 23.1.0 is too new",
+            "sacrist needs Clang 22",
         ),
         ("ninja", "1.10.2", "Ninja 1.10.2 is too old", "Ninja 1.11 or later"),
     ],
 )
-def test_a_tool_that_is_too_old_is_reported_with_both_versions(
+def test_a_tool_of_an_unsupported_version_is_reported_with_both_versions(
     tmp_path: pathlib.Path,
     tool: str,
     version_text: str,
@@ -199,17 +205,24 @@ def test_the_oldest_supported_cmake_passes_the_check(
     assert ran.stdout == "Hello, world!\n"
 
 
-def test_an_lld_that_is_too_old_is_reported_with_both_versions(
-    tmp_path: pathlib.Path,
+@pytest.mark.parametrize(
+    ("version", "found"),
+    [
+        ("21.1.8", "lld 21.1.8 is too old"),
+        ("23.1.0", "lld 23.1.0 is too new"),
+    ],
+)
+def test_an_lld_of_an_unsupported_version_is_reported_with_both_versions(
+    tmp_path: pathlib.Path, version: str, found: str
 ) -> None:
     package = _new_package(tmp_path)
-    old_lld = _script(
+    other_lld = _script(
         tmp_path / "ld.lld",
-        "echo 'Ubuntu LLD 20.1.8 (compatible with GNU linkers)'",
+        f"echo 'Ubuntu LLD {version} (compatible with GNU linkers)'",
     )
     clang = _script(
-        tmp_path / "clang++-with-an-old-lld",
-        f'case "$*" in *-print-prog-name=ld.lld*) echo {old_lld}; exit 0;; '
+        tmp_path / "clang++-with-another-lld",
+        f'case "$*" in *-print-prog-name=ld.lld*) echo {other_lld}; exit 0;; '
         f'esac\nexec {_real("clang++")} "$@"',
     )
 
@@ -218,8 +231,8 @@ def test_an_lld_that_is_too_old_is_reported_with_both_versions(
     )
 
     assert built.returncode == 1
-    assert "lld 20.1.8 is too old" in built.stderr
-    assert "lld 21 or later" in built.stderr
+    assert found in built.stderr
+    assert "sacrist needs lld 22" in built.stderr
     assert not (package / "build").exists()
 
 
@@ -323,7 +336,7 @@ def test_a_compiler_that_is_not_clang_is_an_error(
     assert built.returncode == 1
     assert f"{variable} is set to `{foreign}`" in built.stderr
     assert "is not Clang" in built.stderr
-    assert "Clang 21 or later" in built.stderr
+    assert "sacrist needs Clang 22" in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 
