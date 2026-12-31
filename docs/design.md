@@ -248,8 +248,13 @@ helps when objects are gone or out of date: after a change of branch, after
 `sacrist clean`, or in another clone or worktree of the same project.
 
 - It is used when it is in `PATH`, as the compiler launcher of the generated
-  CMake project. Without it, the build runs the same way. `CCACHE_DISABLE=1`
-  turns it off.
+  CMake project. Without it, the build runs the same way and says nothing.
+- sacrist looks for it at every build and writes the launcher into the
+  generated project. Installing or removing ccache therefore changes the
+  project: Ninja runs CMake again by itself, and compiles every source of the
+  sacrist packages once more, because the command of each object changed.
+- `CCACHE_DISABLE=1` turns it off. That is ccache's own setting: the launcher
+  stays, so nothing is compiled again when the variable is set or unset.
 - It does not cover the isolated builds of third-party libraries, which
   `~/.sacrist/build` already shares.
 - It keeps its data in the user's own ccache directory, with the user's
@@ -271,11 +276,16 @@ A prototype with two worktrees confirmed this with ccache 4.12.3 and Clang 21.
 ccache gets its settings on the command line of the launcher, so the user's
 configuration is not changed:
 
-- `base_dir=<root>`, to share results between worktrees.
+- `base_dir=<root>`, to share results between worktrees. Until there are
+  workspaces, the root is that of the package.
 - `depend_mode=true`. By default, a change in a comment gets the old object, with
   the checksum of the old source, and lldb warns about it.
 - `absolute_paths_in_stderr=true`, so that a warning repeated from the cache has
   the full path in the current worktree.
+
+These three override what the user's configuration and environment say for the
+same settings. Everything else, such as the directory and the size limit, is
+left to them.
 
 The compiler gets these flags in this order, with or without ccache. With
 `base_dir`, ccache turns CMake's absolute paths into paths relative to the build
@@ -297,6 +307,18 @@ The prototype had its build directory in `<root>/build`, so `<build>` was
 in the `dev` profile, `<build>` is `build/dev/.cmake/build` and `<up>` is
 `../../../..`. With these values, an object is byte for byte the same in two
 checkouts, with and without ccache as the launcher.
+
+The two maps of `<root>/<build>/`, and the order of the maps, only matter for a
+file in the build directory, where two maps match the same path. sacrist
+generates no such file yet, so no test can tell whether they are there: the
+tests need a case for them when the first generated header arrives. The other
+flags and the three settings are each covered by a test that fails without
+them.
+
+A root with `:` in its path is built without ccache, which takes `:` for the
+end of a path, both in `base_dir` and in the dependencies that the compiler
+lists. A `$` in the root is doubled in `base_dir`, where ccache would read it
+as an environment variable.
 
 The flags go to the compiler as separate arguments, so a root with spaces works.
 A root with `=` in its path builds, but the compiler splits each map at the

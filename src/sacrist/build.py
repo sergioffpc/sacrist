@@ -1,5 +1,6 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -26,7 +27,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
-{lints}
+{launcher}{lints}
 add_executable({target} {main})
 set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
 """
@@ -67,6 +68,7 @@ def build(package: package_lib.Package) -> pathlib.Path:
         path_flags=" ".join(
             _quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
+        launcher=_compiler_launcher(package.root),
         lints=_compile_options(package.lints.flags),
     )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
@@ -127,6 +129,42 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
         f"-fmacro-prefix-map={root.as_posix()}/=",
         f"-fmacro-prefix-map={build_dir.as_posix()}/=",
     ]
+
+
+def _compiler_launcher(root: pathlib.Path) -> str:
+    """Returns the CMake command that has ccache run the compiler.
+
+    The command is part of the generated project, so installing or removing
+    ccache changes the project, and Ninja runs CMake again by itself.
+
+    ccache gets its settings as arguments, which count for that run only: the
+    directory, the configuration and the size limit of the cache stay those
+    of the user, and nothing is written to that configuration.
+
+    Args:
+        root: The root of the package.
+
+    Returns:
+        The command and its newline, or nothing if ccache is not in `PATH`
+        or cannot work in this root.
+    """
+    # ccache takes `:` in a path for the end of that path, in its settings
+    # and in the dependencies that the compiler lists.
+    if shutil.which("ccache") is None or os.pathsep in root.as_posix():
+        return ""
+    launcher = [
+        "ccache",
+        # Another checkout of the package gets the same results. ccache
+        # reads `$name` in a setting as an environment variable.
+        f"base_dir={root.as_posix().replace('$', '$$')}",
+        # Otherwise a change in a comment gets the object of the old source,
+        # whose debug information has the checksum of that source.
+        "depend_mode=true",
+        # A warning repeated from the cache names the file in this checkout.
+        "absolute_paths_in_stderr=true",
+    ]
+    arguments = " ".join(_quoted(argument) for argument in launcher)
+    return f"set(CMAKE_CXX_COMPILER_LAUNCHER {arguments})\n"
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:

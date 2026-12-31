@@ -15,8 +15,10 @@ The design and the release plan are in [docs/design.md](docs/design.md).
 ## Installation
 
 sacrist needs Python 3.11 or later and, to build projects, Clang, lld, CMake 3.25
-or later and Ninja. Install it from a clone of this repository, with
-[uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
+or later and Ninja. [ccache](https://ccache.dev) is optional: see
+[Compiler cache](#compiler-cache). Install sacrist from a clone of this
+repository, with [uv](https://docs.astral.sh/uv/) or with
+[pipx](https://pipx.pypa.io):
 
 ```sh
 uv tool install .
@@ -80,6 +82,32 @@ before the program runs:
 ```
 
 `__FILE__` is relative to the package root too, as in `src/main.cpp`.
+
+### Compiler cache
+
+When [ccache](https://ccache.dev) is in `PATH`, `sacrist build` and
+`sacrist run` compile through it, with nothing to configure. A build then takes
+from the cache the objects that were already compiled from the same sources:
+after the `build` directory was deleted, or in another clone or worktree of the
+same package. Without ccache, the build is the same, only slower, and the
+objects are byte for byte the same.
+
+A package whose path has a `:` in it is built without ccache, which cannot
+handle such a path.
+
+Installing or removing ccache takes effect on the next build, which compiles
+every source of the package again.
+
+To turn the cache off, set `CCACHE_DISABLE`:
+
+```sh
+CCACHE_DISABLE=1 sacrist build
+```
+
+The cache is the user's own: sacrist uses the ccache directory, the
+configuration and the size limit that `ccache --show-config` shows, and never
+writes to that configuration. `ccache --show-stats` shows the hits and
+`ccache --clear` empties the cache. sacrist was tested with ccache 4.12.3.
 
 ## Development
 
