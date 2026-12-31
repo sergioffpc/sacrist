@@ -63,7 +63,7 @@ def build(package: package_lib.Package) -> pathlib.Path:
         name=package.name,
         main=_quoted(package.main.as_posix()),
         output_dir=_quoted(output_dir.as_posix()),
-        lints=_lints(package),
+        lints=_compile_options(package.lints.flags),
     )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
@@ -115,20 +115,20 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
     return None
 
 
-def _lints(package: package_lib.Package) -> str:
-    """Returns the CMake command that sets the warnings of a package.
+def _compile_options(flags: tuple[str, ...]) -> str:
+    """Returns the CMake command that gives flags to the compiler.
 
     The command is for the directory of the generated project, so that it
     reaches every target of the package, and must come before them.
 
     Args:
-        package: The package.
+        flags: The flags.
 
     Returns:
-        The command and its newline, or nothing if there are no warning flags.
+        The command and its newline, or nothing if there are no flags.
     """
-    flags = " ".join(_quoted(flag) for flag in package.lints.flags)
-    return f"add_compile_options({flags})\n" if flags else ""
+    arguments = " ".join(_quoted(flag) for flag in flags)
+    return f"add_compile_options({arguments})\n" if flags else ""
 
 
 def _quoted(text: str) -> str:

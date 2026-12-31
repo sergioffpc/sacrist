@@ -6,30 +6,28 @@ from typing import Any
 
 from sacrist import errors
 
-# The warnings of a package whose manifest does not list any.
-DEFAULT_WARNINGS = ("all", "extra")
-
 # What follows `-W` in a flag of the compiler, such as `no-unused-parameter`,
-# `c++98-compat` or `error=shadow`. A name cannot hold another flag.
+# `c++98-compat` or `format=2`. A name cannot hold another flag.
 _WARNING_NAME = re.compile(r"[A-Za-z0-9#][A-Za-z0-9#+=._-]*")
 
 # The names that would make a warning an error, or stop it from being one.
 # Only `deny` decides that.
 _ERROR_SWITCH = re.compile(r"(no-)?error(=.*)?")
 
-_KEYS = ("warnings", "deny")
-
 
 @dataclasses.dataclass(frozen=True)
 class Lints:
     """The compiler warnings of a package.
+
+    The fields are the keys of the `[lints]` table, and their defaults are
+    those of a manifest that does not set them.
 
     Attributes:
         warnings: The names of the warnings, without the `-W` of the flag.
         deny: Whether a warning is an error.
     """
 
-    warnings: tuple[str, ...] = DEFAULT_WARNINGS
+    warnings: tuple[str, ...] = ("all", "extra")
     deny: bool = False
 
     @property
@@ -52,18 +50,20 @@ def from_manifest(table: Any) -> Lints:
     Raises:
         errors.SacristError: The table is not valid.
     """
+    defaults = Lints()
     if table is None:
-        return Lints()
+        return defaults
     if not isinstance(table, dict):
         raise errors.SacristError("[lints] must be a table")
+    keys = [field.name for field in dataclasses.fields(Lints)]
     for key in table:
-        if key not in _KEYS:
+        if key not in keys:
             raise errors.SacristError(
                 f"[lints] has no key {key!r}: it takes "
-                + " and ".join(f"'{k}'" for k in _KEYS)
+                + " and ".join(f"'{k}'" for k in keys)
             )
 
-    warnings = table.get("warnings", list(DEFAULT_WARNINGS))
+    warnings = table.get("warnings", list(defaults.warnings))
     if not isinstance(warnings, list) or not all(
         isinstance(name, str) for name in warnings
     ):
@@ -81,7 +81,7 @@ def from_manifest(table: Any) -> Lints:
                 f"{name!r} cannot be in the warnings of [lints]: "
                 "deny decides whether the warnings are errors"
             )
-    deny = table.get("deny", False)
+    deny = table.get("deny", defaults.deny)
     if not isinstance(deny, bool):
         raise errors.SacristError("deny in [lints] must be true or false")
     return Lints(warnings=tuple(warnings), deny=deny)
