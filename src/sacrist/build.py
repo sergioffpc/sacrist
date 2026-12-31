@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 
+from sacrist import binaries as binaries_lib
 from sacrist import cmake, errors, library
 from sacrist import package as package_lib
 
@@ -27,16 +28,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 {lints}"""
 
-_BINARY = """
-add_executable({target} {main})
-set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
-target_include_directories({target} PRIVATE {src})
-target_link_libraries({target} PRIVATE {library})
-"""
+# The file that lists what the last build wrote to the output directory.
+_OUTPUTS = ".cmake/outputs"
 
 
-def build(package: package_lib.Package) -> pathlib.Path | None:
-    """Builds the library and the binary of a package in the dev profile.
+def build(package: package_lib.Package) -> dict[str, pathlib.Path]:
+    """Builds the library and the binaries of a package in the dev profile.
 
     The output of the compiler goes to stderr.
 
@@ -44,18 +41,21 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
         package: The package to build.
 
     Returns:
-        The path of the binary, or None if the package is a library alone.
+        The path of each binary, by its name. Empty if the package is a
+        library alone.
 
     Raises:
-        errors.SacristError: The package has nothing to build or a source
-            that sacrist does not support, or CMake or the compiler failed.
+        errors.SacristError: The package has nothing to build, a source
+            that sacrist does not support or two binaries with the same name,
+            or CMake or the compiler failed.
     """
-    has_binary = package.main.is_file()
+    binaries = binaries_lib.find(package)
     sources = library.find_sources(package)
-    if not (has_binary or sources or library.has_headers(package)):
+    if not (binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
-            "do library sources in src/ or headers in include/"
+            "do other binaries, library sources in src/ or headers in "
+            "include/"
         )
     for message in library.misplaced_headers(package):
         print(f"warning: {message}", file=sys.stderr)
@@ -72,23 +72,22 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
         lints=_compile_options(package.lints.flags),
     )
     cmakelists += library.cmake(package, sources, output_dir)
-    if has_binary:
-        cmakelists += _BINARY.format(
-            target=f"{package.name}.bin.{package.name}",
-            name=package.name,
-            main=cmake.quoted(package.main.as_posix()),
-            src=cmake.quoted((package.root / "src").as_posix()),
-            library=library.link_item(package),
-        )
+    cmakelists += binaries_lib.cmake(package, binaries)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
     # The output directory only holds what the package produces now, and not
     # what an earlier build left there.
-    binary = output_dir / package.name if has_binary else None
-    produced = {binary and binary.name, library.output_name(package, sources)}
-    for name in (package.name, f"lib{package.name}.a", f"lib{package.name}.so"):
-        if name not in produced:
-            (output_dir / name).unlink(missing_ok=True)
+    outputs = {binary.name: output_dir / binary.name for binary in binaries}
+    produced = set(outputs)
+    library_name = library.output_name(package, sources)
+    if library_name:
+        produced.add(library_name)
+    record = output_dir / _OUTPUTS
+    if record.is_file():
+        for name in record.read_text(encoding="utf-8").splitlines():
+            if name not in produced:
+                (output_dir / name).unlink(missing_ok=True)
+    _write_if_changed(record, "".join(f"{n}\n" for n in sorted(produced)))
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -114,7 +113,7 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
     )
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
-    return binary
+    return outputs
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:

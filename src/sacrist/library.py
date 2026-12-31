@@ -6,7 +6,7 @@ from sacrist import cmake as cmake_lib
 from sacrist import errors
 from sacrist import package as package_lib
 
-_SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c")
+SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c")
 _HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx")
 
 # What CMake or Ninja cannot carry in the path of a source, with the name to
@@ -25,8 +25,8 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
     """Finds the sources of the library of a package.
 
     They are the sources in `src/` and below, except `src/main.cpp`, whatever
-    is in `src/bin/`, and the tests, which end in `_test`. Hidden files and
-    directories are left out.
+    is in `src/bin/`, the binaries that the manifest declares, and the tests,
+    which end in `_test`. Hidden files and directories are left out.
 
     Args:
         package: The package.
@@ -40,6 +40,7 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
             source with a path that CMake and Ninja cannot carry.
     """
     src = package.root / "src"
+    declared = {binary.path for binary in package.bins}
     sources = []
     for path in sorted(src.rglob("*")):
         relative = path.relative_to(src)
@@ -53,12 +54,13 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
                 "C++ modules are not supported"
             )
         if (
-            path.suffix in _SOURCE_SUFFIXES
+            path.suffix in SOURCE_SUFFIXES
             and path != package.main
+            and path not in declared
             and relative.parts[0] != "bin"
             and not path.stem.endswith("_test")
         ):
-            _check_path(path.relative_to(package.root).as_posix())
+            check_path(path.relative_to(package.root).as_posix())
             sources.append(path)
     return sources
 
@@ -157,11 +159,7 @@ def cmake(
         scope = "INTERFACE"
     else:
         if any(source.suffix == ".c" for source in sources):
-            lines += [
-                'set(CMAKE_C_COMPILER "clang")',
-                'set(CMAKE_C_FLAGS "${CMAKE_CXX_FLAGS}")',
-                "enable_language(C)",
-            ]
+            lines += cmake_lib.enable_c()
         if package.lib_type == "shared":
             lines.append(
                 'set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")'
@@ -194,11 +192,11 @@ def _target(package: package_lib.Package) -> str:
     return f"{package.name}.lib"
 
 
-def _check_path(path: str) -> None:
+def check_path(path: str) -> None:
     """Checks that CMake and Ninja can carry the path of a source.
 
     Args:
-        path: The path, from the root of the package.
+        path: The path, as an error is to show it.
 
     Raises:
         errors.SacristError: The path has a character that is not supported.
