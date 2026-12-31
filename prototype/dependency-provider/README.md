@@ -29,16 +29,21 @@ CMAKE="uvx cmake@3.25" WORK=work-3.25 ./run.sh
   Without `QUIET`, CMake prints a warning for each of these requests.
 - **CMake's own modules:** they go through the provider like any other package.
   With `Threads` undeclared, Abseil and RE2 stop. GoogleTest only asks for it as
-  optional, so it builds silently with `GTEST_HAS_PTHREAD=0`, while its headers
-  still tell the consumer that it is thread-safe. The consumer's tests pass, so
-  nothing reveals the mismatch.
+  optional: CMake prints a "not found" warning and GoogleTest builds with
+  `GTEST_HAS_PTHREAD=0`, while its headers still tell the consumer that it is
+  thread-safe. The consumer builds and its tests pass, without any sign of the
+  mismatch.
 - **Nested requests:** the `find_dependency` calls in the config files of the
   built copies also reach the provider. `Threads` is therefore needed by the
   consumer too, not only by the libraries.
+- **Other copies:** `HINTS`, `PATHS` or a preset `<name>_DIR` in the project would
+  win over the built copy, so the provider has to drop them.
 - **`FetchContent`:** a declared request can use the installed copy, but only
   its exported names exist: `GTest::gtest_main` does, `gtest_main` does not.
 
 ## Not covered
 
-- `find_package` with `CONFIGS`, and `FetchContent_Populate` called directly.
+- Requests that never reach the provider: `FetchContent_Populate` called
+  directly, `FETCHCONTENT_SOURCE_DIR_<NAME>`, and a `find_package` before the first
+  `project()`.
 - arm64, and any library that needs a recipe.

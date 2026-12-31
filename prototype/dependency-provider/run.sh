@@ -99,7 +99,7 @@ no_absl_copy() {
 }
 check "RE2 was configured with the built Abseil" \
   grep -q "^absl_DIR:PATH=$prefix/abseil/" "$work/re2/CMakeCache.txt"
-check "libre2.a uses Abseil symbols and defines none" no_absl_copy
+check "libre2.a contains no Abseil of its own" no_absl_copy
 
 consumer() { # build-name googletest-prefix
   provided consumer "$1" "$absl;$re2;GTest=GTest@$2" Threads \
@@ -139,6 +139,9 @@ optional_twice() {
 start optional-again optional_twice
 start fetchcontent-declared provided cases/fetchcontent-declared \
   fetchcontent-declared "googletest=GTest@$prefix/googletest" Threads
+start declared provided cases/declared declared \
+  "$absl;Abseil=absl@$prefix/abseil;GTest=GTest@$prefix/googletest" Threads \
+  "-DEXPECTED_PREFIX=$prefix"
 start modules-control configure cases/modules modules-control
 start modules provided cases/modules modules "" ""
 start strict-abseil provided "$out/src/abseil" strict-abseil "" "" \
@@ -155,7 +158,7 @@ check "find_package(REQUIRED) stops and names the package" stops_naming required
 check "FetchContent stops and names the package" stops_naming fetchcontent fmt
 check "FetchContent with FIND_PACKAGE_ARGS stops too" stops_naming fetchcontent-find-args fmt
 all_requests() { # build-name result
-  succeeded "$1" && [[ $(grep -c "RESULT .*: $2\$" "$work/$1.log") == 9 ]]
+  succeeded "$1" && [[ $(grep -c "RESULT .*: $2\$" "$work/$1.log") == 11 ]]
 }
 check "control: without the provider, the machine has both" \
   all_requests optional-control found
@@ -163,8 +166,19 @@ check "optional find_package counts as not found" all_requests optional "not fou
 results optional
 check "and again when configured a second time" all_requests optional-again "not found"
 
+echo; echo "== Declared find_package"
+always_built_copy() {
+  succeeded declared && [[ $(grep -c 'RESULT .*: built copy$' "$work/declared.log") == 7 ]]
+}
+check "it always uses the built copy" always_built_copy
+results declared
+
 echo; echo "== Declared FetchContent"
-check "it uses the built copy, without downloading" succeeded fetchcontent-declared
+uses_built_copy() {
+  succeeded fetchcontent-declared \
+    && grep -q 'RESULT GTest::gtest_main: exists' "$work/fetchcontent-declared.log"
+}
+check "it uses the built copy, without downloading" uses_built_copy
 results fetchcontent-declared
 
 echo; echo "== CMake's own modules"
