@@ -371,8 +371,10 @@ def test_a_declared_binary_named_as_another_is_an_error(
     assert built.returncode != 0
     error = built.stderr.strip().splitlines()[-1]
     assert error.startswith("error: ")
-    assert "src/bin/client.cpp" in error
-    assert "tools/client.cpp" in error
+    assert error.endswith(
+        'sacrist.toml: [[bin]] #1: name is "client", which is the name of '
+        "the binary in src/bin/client.cpp too"
+    )
 
 
 def test_a_binary_does_not_stay_after_its_source_is_removed(
@@ -645,9 +647,10 @@ def test_two_bin_tables_with_the_same_path_are_an_error(
     assert "Traceback" not in built.stderr
     error = built.stderr.strip().splitlines()[-1]
     assert error.startswith("error: ")
-    assert "first" in error
-    assert "second" in error
-    assert "tools/report.cpp" in error
+    assert error.endswith(
+        'sacrist.toml: [[bin]] #2: path is "tools/../tools/report.cpp", '
+        "which is the path of [[bin]] #1 too"
+    )
     dev = package / "build" / "dev"
     assert not (dev / "first").exists()
     assert not (dev / "second").exists()

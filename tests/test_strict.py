@@ -617,8 +617,8 @@ def test_an_unknown_preset_is_an_error_that_lists_the_presets(
 
     assert built.returncode == 1
     assert "sacrist.toml" in built.stderr
-    assert "preset" in built.stderr
-    assert "the presets are 'strict'" in built.stderr
+    assert "sacrist.toml: [lints]: preset is " in built.stderr
+    assert 'but must be "strict"' in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 
@@ -634,8 +634,8 @@ def test_an_unknown_edition_is_an_error_that_lists_the_editions(
 
     assert built.returncode == 1
     assert "sacrist.toml" in built.stderr
-    assert "edition" in built.stderr
-    assert "the editions are '2027'" in built.stderr
+    assert "sacrist.toml: [package]: edition is " in built.stderr
+    assert 'but must be "2027"' in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 
@@ -982,8 +982,10 @@ def test_everything_cannot_be_switched_on_or_off_on_top_of_the_preset(
 
     assert built.returncode == 1
     assert "sacrist.toml" in built.stderr
-    assert f"'{name}'" in built.stderr
-    assert "preset" in built.stderr
+    assert (
+        f'sacrist.toml: [lints]: warnings has "{name}", but beside a preset '
+        "it must name single warnings" in built.stderr
+    )
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 

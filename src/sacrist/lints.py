@@ -2,9 +2,8 @@
 
 import dataclasses
 import re
-from typing import Any
 
-from sacrist import editions, errors
+from sacrist import editions, manifest
 
 # What follows `-W` in a flag of the compiler, such as `no-unused-parameter`,
 # `c++98-compat` or `format=2`. A name cannot hold another flag.
@@ -18,12 +17,15 @@ _ERROR_SWITCH = re.compile(r"(no-)?error(=.*)?")
 # and with that the whole list of a preset.
 _EVERYTHING = re.compile(r"(no-)?everything")
 
-
-# The keys of the `[lints]` table.
-_KEYS = ("preset", "warnings", "deny")
-
 # The warnings of a package that sets neither a preset nor a list.
 _DEFAULT_WARNINGS = ("all", "extra")
+
+# The keys of the `[lints]` table.
+KEYS = {
+    "preset": manifest.choice_key(*editions.PRESETS),
+    "warnings": manifest.string_array_key(),
+    "deny": manifest.boolean_key(),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -55,7 +57,7 @@ class Lints:
         return (*flags, "-Werror") if self.deny else flags
 
 
-def from_manifest(table: Any, edition: str) -> Lints:
+def from_manifest(table: manifest.Table, edition: str) -> Lints:
     """Reads the `[lints]` table of a manifest.
 
     Without a preset, `warnings` is the whole list, `all` and `extra` by
@@ -64,63 +66,43 @@ def from_manifest(table: Any, edition: str) -> Lints:
     warning is an error unless `deny` is false.
 
     Args:
-        table: The value of `lints` in the manifest, or None if the manifest
-            does not have it.
+        table: The table, with the keys in `KEYS`. Its mistakes are
+            reported to it.
         edition: The edition of the package, which decides what a preset
             turns on.
 
     Returns:
-        The lints. What the table does not set keeps its default.
-
-    Raises:
-        errors.SacristError: The table is not valid.
+        The lints. What the table does not set, or sets to something that
+        is not valid, keeps its default.
     """
-    if table is None:
-        return Lints()
-    if not isinstance(table, dict):
-        raise errors.SacristError("[lints] must be a table")
-    for key in table:
-        if key not in _KEYS:
-            raise errors.SacristError(
-                f"[lints] has no key {key!r}: it takes "
-                + ", ".join(f"'{k}'" for k in _KEYS[:-1])
-                + f" and '{_KEYS[-1]}'"
-            )
-
-    preset = None
-    preset_warnings: tuple[str, ...] = ()
-    if "preset" in table:
-        preset = editions.check_preset(table["preset"])
-        preset_warnings = editions.warnings(preset, edition)
+    preset: str | None = table.get("preset")
+    preset_warnings = editions.warnings(preset, edition) if preset else ()
     default = () if preset else _DEFAULT_WARNINGS
     warnings = table.get("warnings", list(default))
-    if not isinstance(warnings, list) or not all(
-        isinstance(name, str) for name in warnings
-    ):
-        raise errors.SacristError(
-            'warnings in [lints] must be a list of names, such as ["all"]'
-        )
     for name in warnings:
         if not _WARNING_NAME.fullmatch(name):
-            raise errors.SacristError(
-                f"{name!r} in [lints] is not the name of a warning: "
-                "use the name without -W, such as 'no-unused-parameter'"
+            table.report(
+                "warnings",
+                f"has {manifest.show(name)}, but must have the names of "
+                'warnings without -W, such as "no-unused-parameter"',
             )
-        if _ERROR_SWITCH.fullmatch(name):
-            raise errors.SacristError(
-                f"{name!r} cannot be in the warnings of [lints]: "
-                "deny decides whether the warnings are errors"
+        elif _ERROR_SWITCH.fullmatch(name):
+            table.report(
+                "warnings",
+                f"has {manifest.show(name)}, but must leave to deny "
+                "whether the warnings are errors",
             )
-        if preset and _EVERYTHING.fullmatch(name):
-            raise errors.SacristError(
-                f"{name!r} cannot be in the warnings of [lints] beside a "
-                f"preset: it would replace the list of {preset!r}, which is "
-                "fixed, by whatever the installed compiler has. Name the "
-                "warnings to switch on or off, or leave the preset out"
+        elif preset and _EVERYTHING.fullmatch(name):
+            table.report(
+                "warnings",
+                f"has {manifest.show(name)}, but beside a preset it must "
+                "name single warnings: the list of "
+                f"{manifest.show(preset)} is fixed, and this would "
+                "replace it by whatever the installed compiler has, or "
+                "switch it all off",
             )
-    deny = table.get("deny", preset is not None)
-    if not isinstance(deny, bool):
-        raise errors.SacristError("deny in [lints] must be true or false")
     return Lints(
-        preset_warnings=preset_warnings, warnings=tuple(warnings), deny=deny
+        preset_warnings=preset_warnings,
+        warnings=tuple(warnings),
+        deny=table.get("deny", preset is not None),
     )

@@ -188,7 +188,9 @@ my-project/
 
 ## Manifest
 
-The example shows the fields that are decided. The full specification is open.
+The example shows the fields that are decided. The README specifies the tables
+and keys that version 0.1 supports, with their types and defaults; the rest of
+the specification is open.
 
 ```toml
 [package]
@@ -230,6 +232,18 @@ fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2" }
 
 A `[[bin]]` table with `name` and `path` declares binaries outside the
 convention. The core ignores `[package.metadata]`, which belongs to plugins.
+
+A mistake in the manifest is an error before CMake runs:
+
+- Invalid TOML is reported with the file, the line and the column.
+- Every other mistake is reported in one run, each with the file, the table
+  and the key, what was found and what is accepted.
+- An unknown table or key is an error that suggests the closest valid name.
+  `[package.metadata]` is the exception: nothing in it is ever an error.
+- A table that is planned for a later version, such as `[dependencies]`, is
+  an error that says it is not supported yet.
+- A package name has only letters, digits, `-` and `_`, and starts with a
+  letter. `sacrist new` applies the same rule.
 
 ## Dependencies
 

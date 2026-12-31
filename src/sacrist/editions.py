@@ -4,8 +4,6 @@ An edition fixes the list of a preset. A warning that only a newer Clang
 has comes with a new edition, and never changes an old one.
 """
 
-from sacrist import errors
-
 # The preset that turns on nearly every warning of the compiler, as errors.
 STRICT = "strict"
 
@@ -425,46 +423,6 @@ DEFAULT = EDITIONS[0]
 NEWEST = EDITIONS[-1]
 
 
-def check_edition(edition: object) -> str:
-    """Checks that the `edition` of a `[package]` table is an edition.
-
-    Args:
-        edition: The value in the manifest.
-
-    Returns:
-        The edition.
-
-    Raises:
-        errors.SacristError: The value is not an edition.
-    """
-    if not isinstance(edition, str) or edition not in EDITIONS:
-        raise errors.SacristError(
-            f"edition is {edition!r}, which is not an edition: the "
-            f"editions are {_listed(EDITIONS)}"
-        )
-    return edition
-
-
-def check_preset(preset: object) -> str:
-    """Checks that the `preset` of a `[lints]` table is a preset.
-
-    Args:
-        preset: The value in the manifest.
-
-    Returns:
-        The preset.
-
-    Raises:
-        errors.SacristError: The value is not a preset.
-    """
-    if not isinstance(preset, str) or preset not in PRESETS:
-        raise errors.SacristError(
-            f"preset in [lints] is {preset!r}, which is not a preset: the "
-            f"presets are {_listed(PRESETS)}"
-        )
-    return preset
-
-
 def warnings(preset: str, edition: str) -> tuple[str, ...]:
     """Returns the warnings that a preset turns on in an edition.
 
@@ -478,8 +436,3 @@ def warnings(preset: str, edition: str) -> tuple[str, ...]:
         part of what comes before it.
     """
     return {STRICT: _STRICT}[preset][edition]
-
-
-def _listed(names: tuple[str, ...]) -> str:
-    """Returns names as a user reads a list of them, such as "'a', 'b'"."""
-    return ", ".join(repr(name) for name in names)

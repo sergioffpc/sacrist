@@ -51,3 +51,22 @@ jobs:
         run: uv run mypy
       - name: Tests
         run: uv run pytest
+
+  changelog:
+    name: Changelog
+    # What the next release would list, written from the commits, in the
+    # summary of the run. The file in the repository is only as fresh as its
+    # last rewrite; this is always current.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Write the unreleased changes to the summary
+        run: |
+          uv run --locked cz changelog --dry-run --unreleased-version Unreleased \
+            >> "$GITHUB_STEP_SUMMARY"

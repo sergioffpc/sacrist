@@ -302,6 +302,63 @@ the code is annotated. What it covers, what it cannot check, and every warning
 of Clang that is left out of the list, with the reason, are in the
 ["Strict preset" section of the design](docs/design.md#strict-preset).
 
+### Manifest
+
+`sacrist.toml`, in the package root, is the manifest of the package. These are
+all the tables and keys that it takes:
+
+| Table | Key | Type | Default | What it sets |
+| --- | --- | --- | --- | --- |
+| `[package]` | `name` | string | required | The name of the package, of its library and of the binary of `src/main.cpp` |
+| `[package]` | `version` | string | none | The version of the package |
+| `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `20` | The C++ standard |
+| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"` | The C++ standard library |
+| `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
+| `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
+| `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps every object of the static library |
+| `[[bin]]` | `name` | string | required | The name of a binary |
+| `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
+| `[lints]` | `warnings` | array of strings | `["all", "extra"]` | The compiler warnings, by their names without `-W` |
+| `[lints]` | `deny` | boolean | `false` | Whether a warning is an error |
+
+`[package]` is required. The other tables may be left out, and `[[bin]]` may
+be repeated, once for each binary that it declares.
+
+The name of a package has only letters (`a` to `z` and `A` to `Z`), digits,
+`-` and `_`, and starts with a letter. `sacrist new` refuses a directory whose
+name breaks the rule, and the name of a binary follows it too.
+
+A mistake in the manifest is an error, found before anything is built. Every
+mistake is reported in the same run, each in a line that says where it is and
+what is accepted:
+
+```
+error: /home/me/hello/sacrist.toml: [package]: cxx is 21, but must be one of 98, 11, 14, 17, 20, 23 or 26
+error: /home/me/hello/sacrist.toml: [[bin]] #2: path is "tools/report.cpp", which does not exist
+error: /home/me/hello/sacrist.toml: unknown table [lint]: did you mean [lints]?
+```
+
+The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]` and then
+what sacrist does not know, and for each table what its keys hold comes before
+what only the rest of the package shows, such as a `path` that does not exist.
+
+- Invalid TOML is reported with its line and column, as in
+  `sacrist.toml:3:6: invalid TOML`, or as `at the end of the file` for what
+  does not end, and by itself: nothing else can be checked until it is fixed.
+- A table or a key that is not in the list above is an error, with the closest
+  name that is. Only `[package.metadata]` holds whatever is put there.
+- The tables planned for later versions, `[dependencies]`,
+  `[dev-dependencies]`, `[profile]`, `[override]` and `[workspace]`, are
+  reported as not supported yet.
+- `[[bin]] #2` is the second `[[bin]]` table of the file.
+- What an error quotes from the manifest is written as TOML would have it, in
+  one line, with control characters as escapes such as `\u001b`. A long name
+  or value is cut, followed by `...` and its length.
+
+sacrist used to ignore the tables and keys that it did not know, such as
+`description` in `[package]` or a `[tool.x]` table. It refuses them now: move
+what other tools read to `[package.metadata]`.
+
 ### Debugging
 
 The `dev` profile builds with debug information. Its paths are relative to the
@@ -436,6 +493,10 @@ and only allows merge commits.
   "merge", and those of GitHub, which end with the number of a pull request.
   The description of a listed commit is the changelog entry, so write it for
   the user.
+- Between releases, `CHANGELOG.md` has an "Unreleased" section. Nobody edits
+  the file: `uv run cz changelog` rewrites it from the commits, a release does
+  the same, and the "Changelog" job of CI shows the section as it stands on
+  `develop` after every merge.
 
 ### Releases
 
