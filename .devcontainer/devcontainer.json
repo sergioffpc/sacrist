@@ -23,6 +23,8 @@
     "source=sacrist-claude,target=/home/dev/.claude,type=volume"
   ],
 
+  "postCreateCommand": "git config core.hooksPath .githooks",
+
   "customizations": {
     "vscode": {
       "extensions": [

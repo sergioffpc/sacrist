@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Keeps direct commits out of main and develop, and checks the branch name."""
+
+import sys
+
+from common import MERGES, check_branch, check_merge, current_branch, fail, git_query
+
+branch = current_branch()
+# HEAD is detached during a rebase: pre-push checks the result.
+if branch is None:
+    sys.exit()
+
+check_branch(branch)
+
+if branch in MERGES:
+    # A merge that had conflicts is concluded with `git commit`.
+    merged = git_query("rev-parse", "--quiet", "--verify", "MERGE_HEAD")
+    if merged is None:
+        fail(f"no direct commits to {branch}: create a feature/*, release/* or hotfix/* branch")
+    check_merge(branch, merged)

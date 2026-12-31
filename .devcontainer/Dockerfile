@@ -26,11 +26,17 @@ RUN apt-get update \
     lld \
     lldb \
     llvm \
+    locales \
     ninja-build \
     openssh-client \
     python3 \
     python3-venv \
   && rm -rf /var/lib/apt/lists/*
+
+# VS Code passes the LANG of the host to its terminals: without the locale,
+# bash warns on every start.
+RUN locale-gen en_US.UTF-8
+ENV LANG=en_US.UTF-8
 
 COPY --from=uv /uv /uvx /usr/local/bin/
 
