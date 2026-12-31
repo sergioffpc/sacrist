@@ -9,20 +9,34 @@ project and has CMake build it, with Ninja and Clang.
 
 **Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
 work for a package with a library, one or more binaries or both, in the `dev`
-profile.
+and `release` profiles.
 
 The design and the release plan are in [docs/design.md](docs/design.md).
 
 ## Installation
 
-sacrist needs Python 3.11 or later and, to build projects, Clang, lld, CMake 3.25
-or later and Ninja. Install it from a clone of this repository, with
-[uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
+sacrist needs Python 3.11 or later. Install it from a clone of this repository,
+with [uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
 
 ```sh
 uv tool install .
 pipx install .
 ```
+
+To build projects, it needs these tools:
+
+| Tool | Version | Where sacrist looks for it |
+| --- | --- | --- |
+| Clang | 19 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 19 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
+| lld | 19 or later | `ld.lld` beside Clang, or in `PATH` |
+| CMake | 3.25 or later | `cmake` in `PATH` |
+| Ninja | 1.11 or later | `ninja` in `PATH` |
+
+`sacrist build` and `sacrist run` check them first, and report in one message
+every tool that is missing, too old or does not answer. A check that passed is
+remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
+and `PATH` changes.
 
 ## Usage
 
@@ -32,11 +46,44 @@ cd hello
 sacrist build         # builds the binary in build/dev/
 sacrist run           # builds, then runs the binary
 sacrist run -- a b    # whatever follows -- goes to the program
-sacrist run --bin tool  # runs one binary of a package that has several
+sacrist build --release   # builds the binary in build/release/
+sacrist run --release     # builds in release, then runs the binary
+sacrist run --bin tool    # runs one binary of a package that has several
 ```
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
+
+### Profiles
+
+`build` and `run` use the `dev` profile: no optimization, with debug
+information and assertions (`-O0 -g`). With `--release` they use the `release`
+profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
+its own directory below `build/`, so switching between them recompiles nothing.
+
+### Standard and standard library
+
+The `[package]` table of `sacrist.toml` sets both:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 20 if left out
+stdlib = "libc++"   # or "libstdc++", the default
+```
+
+GNU extensions are off: the compiler gets `-std=c++23`, not `-std=gnu++23`. A
+change to either field takes effect on the next build.
+
+### Editor
+
+Each build leaves a `compile_commands.json` link in the package root, which
+points to the commands of the profile built last.
+[clangd](https://clangd.llvm.org) finds it by itself and then sees the same
+flags as the build. `sacrist new` lists the link in `.gitignore`. A
+`compile_commands.json` of your own, a file or a link that points outside
+`build/`, is left alone, with a warning.
 
 ### Library
 
@@ -83,9 +130,10 @@ refers to. A source that only registers itself, through the constructor of a
 global object, is dropped, unless `whole-archive` is `true`. A shared library
 keeps everything, so the option changes nothing there.
 
-The library is written to `build/dev/`, next to the binaries, as
-`lib<package>.a` or `lib<package>.so`. A build removes from there the binaries
-and the library that the package no longer produces.
+The library is written to the directory of the profile, `build/dev/` or
+`build/release/`, next to the binaries, as `lib<package>.a` or
+`lib<package>.so`. A build removes from the directory of its profile the
+binaries and the library that the package no longer produces.
 
 ### Binaries
 
@@ -104,7 +152,8 @@ hello/
 ```
 
 A package can have several binaries. All of them are built by `sacrist build`,
-each to `build/dev/<name>`, and all are linked to the library of the package.
+each to `<name>` in the directory of the profile, `build/dev/` or
+`build/release/`, and all are linked to the library of the package.
 
 - `src/main.cpp` is the binary with the name of the package.
 - Each source in `src/bin/` is a binary with the name of the file, without
@@ -135,7 +184,23 @@ library.
 
 `sacrist run` runs the binary of a package that has only one. With several,
 `--bin <name>` chooses one; without it, or with a name that no binary has,
-`run` fails and lists the binaries of the package.
+`run` fails and lists the binaries of the package. `--bin` and `--release` go
+together: `sacrist run --release --bin client`.
+
+### Environment
+
+- `CXX` chooses the C++ compiler, by a name in `PATH` or by a path, which may be
+  relative to the directory sacrist is started in. It has to be a single
+  program, without arguments, and it has to be Clang: any other compiler is an
+  error.
+- `CC` chooses the compiler of the `.c` sources, under the same rules. Without
+  it, that is the `clang` beside the C++ compiler, or else the one in `PATH`.
+  A `CC` that breaks the rules is an error even in a package with no C.
+- `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
+  itself and warns when one of them is set.
+- Building with another compiler, or with a compiler that was replaced at the
+  same path, rebuilds the package from scratch. So does the first `.c` source
+  of a package that was built without one.
 
 ### Warnings
 
@@ -159,6 +224,28 @@ deny = true
   `error=<name>` and `no-error=<name>` forms.
 
 A change takes effect on the next build.
+
+### Debugging
+
+The `dev` profile builds with debug information. Its paths are relative to the
+package root, so that the objects do not depend on where the package is checked
+out. Because of that, start lldb in the package root:
+
+```sh
+cd hello
+lldb build/dev/hello
+```
+
+Started in any other directory, lldb stops at a breakpoint but shows no source,
+and warns about a "source file checksum mismatch". Started in another checkout
+of the package, it shows the source of that one. Tell it where the root is,
+before the program runs:
+
+```
+(lldb) settings set target.source-map . /path/to/hello
+```
+
+`__FILE__` is relative to the package root too, as in `src/main.cpp`.
 
 ## Development
 
@@ -195,11 +282,9 @@ and only allows merge commits.
 1. Push the branch and open a pull request against `develop`.
 2. Have it reviewed, and resolve every review thread: GitHub does not merge a
    pull request with an open one.
-3. Merge it with a merge commit whose message follows the convention:
-
-   ```sh
-   gh pr merge <number> --merge --subject "<type>: merge <branch> into develop"
-   ```
+3. Merge it with a merge commit, on GitHub or with `gh pr merge <number> --merge`.
+   Give the pull request a Conventional Commits title: GitHub uses it, followed
+   by the number of the pull request, as the message of the merge commit.
 
 ### Conventions
 
@@ -207,7 +292,10 @@ and only allows merge commits.
   [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
   ruff checks the part of it that a tool can check.
 - C++ code, including what `sacrist new` writes, follows the
-  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
+  with one exception: a header starts with `#pragma once` and has no include
+  guard. A guard's name is one more thing to invent, keep unique and rename
+  when the file moves.
 - Commit messages follow
   [Conventional Commits](https://www.conventionalcommits.org).
 - Versions follow [Semantic Versioning](https://semver.org). While the version
@@ -221,8 +309,10 @@ and only allows merge commits.
   since the last one. `feat` raises the minor version and is listed under
   Added; `fix`, `perf` and `revert` raise the patch version and are listed
   under Fixed, Changed and Removed. The other types are for changes that a user
-  cannot notice, and are left out, as are the merge commits. The description of
-  a listed commit is the changelog entry, so write it for the user.
+  cannot notice, and are left out, as are the merge commits: those that say
+  "merge", and those of GitHub, which end with the number of a pull request.
+  The description of a listed commit is the changelog entry, so write it for
+  the user.
 
 ### Releases
 

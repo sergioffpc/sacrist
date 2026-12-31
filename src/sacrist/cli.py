@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     new_parser.add_argument(
         "path", type=pathlib.Path, help="the directory to create"
     )
-    commands.add_parser("build", help="build the package")
+    build_parser = commands.add_parser("build", help="build the package")
     run_parser = commands.add_parser(
         "run",
         help="build the package and run its binary; "
@@ -51,6 +51,15 @@ def main(argv: list[str] | None = None) -> int:
         metavar="<name>",
         help="the binary to run, when the package has several",
     )
+    for profile_parser in (build_parser, run_parser):
+        profile_parser.add_argument(
+            "--release",
+            dest="profile",
+            action="store_const",
+            const=build_lib.Profile.RELEASE,
+            default=build_lib.Profile.DEV,
+            help="build in the release profile, optimized and with NDEBUG",
+        )
     args = parser.parse_args(argv)
     if program_args and args.command != "run":
         parser.error(f"`sacrist {args.command}` takes no arguments after `--`")
@@ -59,13 +68,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "new":
             new.new_package(args.path)
         elif args.command == "build":
-            build_lib.build(package_lib.load_package(pathlib.Path.cwd()))
+            build_lib.build(
+                package_lib.load_package(pathlib.Path.cwd()), args.profile
+            )
         elif args.command == "run":
             package = package_lib.load_package(pathlib.Path.cwd())
             # A binary that cannot be chosen fails before anything is built.
+            # A package with no binary is built first: it has a library.
             binaries = binaries_lib.find(package)
-            name = binaries_lib.select(binaries, args.bin).name
-            binary = build_lib.build(package, binaries)[name]
+            if binaries:
+                binaries_lib.select(binaries, args.bin)
+            outputs = build_lib.build(package, args.profile, binaries)
+            binary = outputs[binaries_lib.select(binaries, args.bin).name]
             # The program replaces sacrist, so its exit code and its signals
             # reach the caller as they are.
             sys.stdout.flush()

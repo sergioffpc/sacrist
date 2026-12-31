@@ -1,5 +1,7 @@
 """Helpers to write CMake code."""
 
+import pathlib
+
 
 def quoted(text: str) -> str:
     """Returns the text as a quoted argument of a CMake command."""
@@ -8,13 +10,18 @@ def quoted(text: str) -> str:
     return f'"{text}"'
 
 
-def enable_c() -> list[str]:
+def enable_c(cc: pathlib.Path) -> list[str]:
     """Returns the CMake lines that let a project build C sources.
 
-    C is built with the flags of C++. The lines can be given more than once.
+    The lines can be given more than once.
+
+    Args:
+        cc: The C compiler.
+
+    Returns:
+        The lines.
     """
     return [
-        'set(CMAKE_C_COMPILER "clang")',
-        'set(CMAKE_C_FLAGS "${CMAKE_CXX_FLAGS}")',
+        f"set(CMAKE_C_COMPILER {quoted(cc.as_posix())})",
         "enable_language(C)",
     ]

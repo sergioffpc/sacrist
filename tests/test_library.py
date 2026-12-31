@@ -1,13 +1,14 @@
 """End-to-end tests of a package with a library."""
 
+import os
 import pathlib
+import shutil
 import subprocess
 
 import helpers
 
 _GREETING_H = """\
-#ifndef HELLO_INCLUDE_HELLO_GREETING_H_
-#define HELLO_INCLUDE_HELLO_GREETING_H_
+#pragma once
 
 #include <string>
 
@@ -17,7 +18,6 @@ std::string Greeting();
 
 }  // namespace hello
 
-#endif  // HELLO_INCLUDE_HELLO_GREETING_H_
 """
 
 _GREETING_CC = """\
@@ -43,8 +43,7 @@ int main() {
 
 # A registry of names, and a main that prints whatever is in it.
 _REGISTRY_H = """\
-#ifndef HELLO_INCLUDE_HELLO_REGISTRY_H_
-#define HELLO_INCLUDE_HELLO_REGISTRY_H_
+#pragma once
 
 #include <string>
 #include <vector>
@@ -59,7 +58,6 @@ struct Registration {
 
 }  // namespace hello
 
-#endif  // HELLO_INCLUDE_HELLO_REGISTRY_H_
 """
 
 _REGISTRY_CC = """\
@@ -143,12 +141,7 @@ def test_sources_in_subdirectories_use_the_private_headers_in_src(
     _write(
         package,
         "src/words.h",
-        "#ifndef HELLO_SRC_WORDS_H_\n"
-        "#define HELLO_SRC_WORDS_H_\n"
-        "\n"
-        'inline constexpr char kWord[] = "private";\n'
-        "\n"
-        "#endif  // HELLO_SRC_WORDS_H_\n",
+        '#pragma once\n\ninline constexpr char kWord[] = "private";\n',
     )
     _write(
         package,
@@ -252,17 +245,14 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
     _write(
         package,
         "include/hello/answer.h",
-        "#ifndef HELLO_INCLUDE_HELLO_ANSWER_H_\n"
-        "#define HELLO_INCLUDE_HELLO_ANSWER_H_\n"
+        "#pragma once\n"
         "\n"
         "namespace hello {\n"
         "\n"
         "inline int Answer() { return 42; }\n"
         "int Question();\n"
         "\n"
-        "}  // namespace hello\n"
-        "\n"
-        "#endif  // HELLO_INCLUDE_HELLO_ANSWER_H_\n",
+        "}  // namespace hello\n",
     )
     helpers.write_main(
         package,
@@ -499,26 +489,18 @@ def test_main_uses_a_private_header_that_includes_another_from_src(
     _write(
         package,
         "src/numbers/seven.h",
-        "#ifndef HELLO_SRC_NUMBERS_SEVEN_H_\n"
-        "#define HELLO_SRC_NUMBERS_SEVEN_H_\n"
-        "\n"
-        "inline constexpr int kSeven = 7;\n"
-        "\n"
-        "#endif  // HELLO_SRC_NUMBERS_SEVEN_H_\n",
+        "#pragma once\n\ninline constexpr int kSeven = 7;\n",
     )
     # A header only finds this path if `src/` is searched: it is not next to
     # the header itself.
     _write(
         package,
         "src/sums/fourteen.h",
-        "#ifndef HELLO_SRC_SUMS_FOURTEEN_H_\n"
-        "#define HELLO_SRC_SUMS_FOURTEEN_H_\n"
+        "#pragma once\n"
         "\n"
         '#include "numbers/seven.h"\n'
         "\n"
-        "inline constexpr int kFourteen = kSeven + kSeven;\n"
-        "\n"
-        "#endif  // HELLO_SRC_SUMS_FOURTEEN_H_\n",
+        "inline constexpr int kFourteen = kSeven + kSeven;\n",
     )
     helpers.write_main(
         package,
@@ -744,3 +726,83 @@ def test_the_lints_apply_to_the_sources_of_the_library(
     assert denied.returncode != 0
     assert "twice.cpp:2" in denied.stderr
     assert "[-Werror,-Wunused-variable]" in denied.stderr
+
+
+def _recording_c_compiler(tmp_path: pathlib.Path, log: pathlib.Path) -> str:
+    """Returns the path of a Clang that logs its arguments on each run."""
+    script = tmp_path / "recording-clang"
+    script.write_text(
+        f'#!/bin/sh\necho "$@" >> "{log}"\nexec {shutil.which("clang")} "$@"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return str(script)
+
+
+def _c_package(tmp_path: pathlib.Path) -> pathlib.Path:
+    """Creates a package whose binary returns a number from a C source."""
+    package = _new_package(tmp_path)
+    _write(package, "src/eight.c", "int Eight(void) { return 8; }\n")
+    helpers.write_main(
+        package,
+        'extern "C" int Eight(void);\n\nint main() { return Eight(); }\n',
+    )
+    return package
+
+
+def test_cc_chooses_the_compiler_of_a_c_source(tmp_path: pathlib.Path) -> None:
+    package = _c_package(tmp_path)
+    log = tmp_path / "compiler.log"
+    env = os.environ | {"CC": _recording_c_compiler(tmp_path, log)}
+
+    ran = helpers.sacrist("run", cwd=package, env=env)
+
+    assert ran.returncode == 8, ran.stderr
+    compiled = log.read_text(encoding="utf-8")
+    assert "eight.c" in compiled
+    assert "main.cpp" not in compiled
+
+
+def test_cc_chooses_the_compiler_of_a_package_that_is_already_built(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _c_package(tmp_path)
+    log = tmp_path / "compiler.log"
+    env = {k: v for k, v in os.environ.items() if k != "CC"}
+    built = helpers.sacrist("run", cwd=package, env=env)
+    assert built.returncode == 8, built.stderr
+
+    chosen = env | {"CC": _recording_c_compiler(tmp_path, log)}
+    ran = helpers.sacrist("run", cwd=package, env=chosen)
+
+    assert ran.returncode == 8, ran.stderr
+    assert "eight.c" in log.read_text(encoding="utf-8")
+    assert _outputs(package) == {"hello", "libhello.a"}
+
+
+def test_without_cc_a_c_source_is_built_by_the_clang_beside_the_cxx(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _c_package(tmp_path)
+    log = tmp_path / "compiler.log"
+    # The only `clang` to find is the one in the directory of the C++
+    # compiler: `PATH` has none.
+    compilers = tmp_path / "compilers"
+    compilers.mkdir()
+    (compilers / "clang++").symlink_to(str(shutil.which("clang++")))
+    pathlib.Path(_recording_c_compiler(tmp_path, log)).rename(
+        compilers / "clang"
+    )
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in ("cmake", "ninja"):
+        (tools / tool).symlink_to(str(shutil.which(tool)))
+    env = {k: v for k, v in os.environ.items() if k != "CC"} | {
+        "CXX": str(compilers / "clang++"),
+        "PATH": str(tools),
+    }
+
+    ran = helpers.sacrist("run", cwd=package, env=env)
+
+    assert ran.returncode == 8, ran.stderr
+    assert "eight.c" in log.read_text(encoding="utf-8")
