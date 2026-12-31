@@ -6,8 +6,7 @@ import subprocess
 import helpers
 
 _GREETING_H = """\
-#ifndef HELLO_INCLUDE_HELLO_GREETING_H_
-#define HELLO_INCLUDE_HELLO_GREETING_H_
+#pragma once
 
 #include <string>
 
@@ -16,8 +15,6 @@ namespace hello {
 std::string Greeting();
 
 }  // namespace hello
-
-#endif  // HELLO_INCLUDE_HELLO_GREETING_H_
 """
 
 _GREETING_CC = """\
@@ -55,16 +52,13 @@ int main() {
 """
 
 _SERVER_PORT_H = """\
-#ifndef HELLO_SRC_BIN_SERVER_PORT_H_
-#define HELLO_SRC_BIN_SERVER_PORT_H_
+#pragma once
 
 namespace server {
 
 int Port();
 
 }  // namespace server
-
-#endif  // HELLO_SRC_BIN_SERVER_PORT_H_
 """
 
 _SERVER_PORT_CC = """\
@@ -710,3 +704,182 @@ def test_a_bin_table_with_a_path_that_is_no_source_is_refused(
         for mention in mentions:
             assert mention in lines[0], (path, lines[0])
         assert not (package / "build" / "dev" / "report").exists(), path
+
+
+# The main of a binary that says its name and how it was built.
+_BUILD_MAIN = """\
+#include <iostream>
+
+int main() {{
+  std::cout << "{name}"
+#ifdef NDEBUG
+            << " ndebug"
+#endif
+#ifdef __OPTIMIZE__
+            << " optimized"
+#endif
+#ifdef _LIBCPP_VERSION
+            << " libc++"
+#endif
+            << " " << __FILE__ << "\\n";
+  return 0;
+}}
+"""
+
+
+def _build_package(tmp_path: pathlib.Path) -> pathlib.Path:
+    """Creates a package of four binaries that say how they were built."""
+    package = _new_package(tmp_path)
+    helpers.write_main(package, _BUILD_MAIN.format(name="hello"))
+    _write(package, "src/bin/client.cpp", _BUILD_MAIN.format(name="client"))
+    _write(
+        package, "src/bin/server/main.cpp", _BUILD_MAIN.format(name="server")
+    )
+    _write(package, "tools/report.cpp", _BUILD_MAIN.format(name="report"))
+    _add_to_manifest(
+        package, '\n[[bin]]\nname = "report"\npath = "tools/report.cpp"\n'
+    )
+    return package
+
+
+def test_every_binary_is_built_in_release_with_the_flags_of_the_profile(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _build_package(tmp_path)
+
+    built = helpers.sacrist("build", "--release", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    release = package / "build" / "release"
+    assert _output(release / "hello") == (
+        "hello ndebug optimized src/main.cpp\n"
+    )
+    assert _output(release / "client") == (
+        "client ndebug optimized src/bin/client.cpp\n"
+    )
+    assert _output(release / "server") == (
+        "server ndebug optimized src/bin/server/main.cpp\n"
+    )
+    assert _output(release / "report") == (
+        "report ndebug optimized tools/report.cpp\n"
+    )
+    assert not (package / "build" / "dev").exists()
+
+
+def test_every_binary_gets_the_path_flags_in_dev(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _build_package(tmp_path)
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "hello") == "hello src/main.cpp\n"
+    assert _output(dev / "client") == "client src/bin/client.cpp\n"
+    assert _output(dev / "server") == "server src/bin/server/main.cpp\n"
+    assert _output(dev / "report") == "report tools/report.cpp\n"
+
+
+def test_every_binary_is_built_with_the_standard_library_of_the_manifest(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _build_package(tmp_path)
+    manifest = package / "sacrist.toml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            "[package]\n", '[package]\nstdlib = "libc++"\n'
+        ),
+        encoding="utf-8",
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "hello") == "hello libc++ src/main.cpp\n"
+    assert _output(dev / "client") == "client libc++ src/bin/client.cpp\n"
+    assert _output(dev / "server") == (
+        "server libc++ src/bin/server/main.cpp\n"
+    )
+    assert _output(dev / "report") == "report libc++ tools/report.cpp\n"
+
+
+def test_the_lints_apply_to_the_sources_of_every_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    unused = "int main() {\n  int unused = 0;\n  return 0;\n}\n"
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", unused)
+    _write(package, "src/bin/server/main.cpp", unused)
+    _write(package, "tools/report.cpp", unused)
+    _add_to_manifest(
+        package,
+        '\n[[bin]]\nname = "report"\npath = "tools/report.cpp"\n'
+        "\n[lints]\ndeny = true\n",
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    assert "-Wunused-variable" in built.stderr
+    # Ninja goes on with the other binaries after the first one fails.
+    for source in ("bin/client.cpp", "bin/server/main.cpp", "report.cpp"):
+        assert f"{source}:2:" in built.stderr, source
+
+
+def test_run_with_release_and_bin_runs_that_binary_built_in_release(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _build_package(tmp_path)
+
+    ran = helpers.sacrist("run", "--release", "--bin", "client", cwd=package)
+    swapped = helpers.sacrist(
+        "run", "--bin", "server", "--release", cwd=package
+    )
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "client ndebug optimized src/bin/client.cpp\n"
+    assert swapped.returncode == 0, swapped.stderr
+    assert swapped.stdout == (
+        "server ndebug optimized src/bin/server/main.cpp\n"
+    )
+    assert (package / "build" / "release" / "client").is_file()
+    assert not (package / "build" / "dev").exists()
+
+
+def test_run_with_release_and_several_binaries_still_needs_bin(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _build_package(tmp_path)
+
+    ran = helpers.sacrist("run", "--release", cwd=package)
+
+    assert ran.returncode != 0
+    assert "(available: client, hello, report, server)" in ran.stderr
+    assert not (package / "build").exists()
+
+
+def test_a_removed_binary_leaves_the_profile_that_is_built_and_no_other(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    assert helpers.sacrist("build", "--release", cwd=package).returncode == 0
+    dev = package / "build" / "dev"
+    release = package / "build" / "release"
+    assert (dev / "client").is_file()
+    assert (release / "client").is_file()
+    assert (release / ".cmake" / "outputs").read_text(encoding="utf-8") == (
+        "client\nhello\n"
+    )
+    (package / "src" / "bin" / "client.cpp").unlink()
+
+    built = helpers.sacrist("build", "--release", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert not (release / "client").exists()
+    assert (release / "hello").is_file()
+    assert (dev / "client").is_file()
+    assert (dev / "hello").is_file()
