@@ -3,11 +3,11 @@
 
 import os
 
-from common import check_merge, current_branch
+import common
 
-branch = current_branch()
+branch = common.current_branch()
 
 # MERGE_HEAD does not exist yet: git names the merged commits in GITHEAD_<id>.
 for name in os.environ:
     if branch and name.startswith("GITHEAD_"):
-        check_merge(branch, name.removeprefix("GITHEAD_"))
+        common.check_merge(branch, name.removeprefix("GITHEAD_"))

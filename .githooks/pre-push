@@ -6,28 +6,46 @@ Such as fast-forward merges, rebases and commits made with --no-verify.
 
 import sys
 
-from common import HEADER, MERGES, check_branch, fail, git, git_query
+import common
 
 
 def is_missing(commit: str) -> bool:
-    """An id of zeros is a ref that does not exist."""
+    """Returns whether the id is all zeros: a ref that does not exist."""
     return not commit.strip("0")
 
 
 def check_messages(remote: str, commit: str) -> None:
-    log = git("log", "--format=%h %s", commit, "--not", f"--remotes={remote}")
+    """Fails if a commit that the remote lacks has a message out of the rules."""
+    log = common.git(
+        "log", "--format=%h %s", commit, "--not", f"--remotes={remote}"
+    )
     for line in log.splitlines():
         short_id, _, header = line.partition(" ")
-        if not HEADER.fullmatch(header):
-            fail(f"{short_id} is not a Conventional Commits message: {header}")
+        if not common.HEADER.fullmatch(header):
+            common.fail(
+                f"{short_id} is not a Conventional Commits message: {header}"
+            )
 
 
 def check_history(branch: str, old: str, new: str) -> None:
-    if git_query("merge-base", "--is-ancestor", old, new) is None:
-        fail(f"the history of {branch} must not be rewritten: fetch and merge first")
-    direct = git("log", "--first-parent", "--no-merges", "--format=  %h %s", f"{old}..{new}")
+    """Fails unless a long-lived branch only gained merge commits."""
+    if common.git_query("merge-base", "--is-ancestor", old, new) is None:
+        common.fail(
+            f"the history of {branch} must not be rewritten: "
+            "fetch and merge first"
+        )
+    direct = common.git(
+        "log",
+        "--first-parent",
+        "--no-merges",
+        "--format=  %h %s",
+        f"{old}..{new}",
+    )
     if direct:
-        fail(f"{branch} only receives merge commits (git merge --no-ff), but has:\n{direct}")
+        common.fail(
+            f"{branch} only receives merge commits (git merge --no-ff), "
+            f"but has:\n{direct}"
+        )
 
 
 remote = sys.argv[1]
@@ -38,11 +56,11 @@ for line in sys.stdin:
     branch = remote_ref.removeprefix("refs/heads/")
 
     if is_missing(local_id):
-        if branch in MERGES:
-            fail(f"{branch} must not be deleted")
+        if branch in common.MERGES:
+            common.fail(f"{branch} must not be deleted")
         continue
 
-    check_branch(branch)
+    common.check_branch(branch)
     check_messages(remote, local_id)
-    if branch in MERGES and not is_missing(remote_id):
+    if branch in common.MERGES and not is_missing(remote_id):
         check_history(branch, remote_id, local_id)

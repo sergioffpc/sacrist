@@ -23,5 +23,25 @@ testpaths = ["tests"]
 strict = true
 files = ["src", "tests"]
 
+# The Google Python Style Guide, as far as ruff can check it.
 [tool.ruff]
-line-length = 100
+line-length = 80
+extend-include = [
+  ".githooks/commit-msg",
+  ".githooks/pre-commit",
+  ".githooks/pre-merge-commit",
+  ".githooks/pre-push",
+]
+
+[tool.ruff.lint]
+extend-select = ["D", "I", "N"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.ruff.lint.per-file-ignores]
+# Test functions are named after the behaviour they check.
+"tests/*" = ["D103"]

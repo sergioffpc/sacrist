@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
 """Requires a Conventional Commits message."""
 
+import pathlib
 import re
 import sys
-from pathlib import Path
 
-from common import HEADER, TYPES, fail, git
+import common
 
-message = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+message = pathlib.Path(sys.argv[1]).read_text(
+    encoding="utf-8", errors="replace"
+)
 # Leave out what git itself removes: the diff of `commit -v`, and comments.
 message = re.split(r"^. -+ >8 -+$", message, maxsplit=1, flags=re.MULTILINE)[0]
-header, *body = git("stripspace", "--strip-comments", stdin=message).split("\n")
+header, *body = common.git(
+    "stripspace", "--strip-comments", stdin=message
+).split("\n")
 
 # git aborts on an empty message. The autosquash commits are for a later
 # rebase: pre-push refuses the ones that are left.
 if not header or header.startswith(("fixup! ", "squash! ", "amend! ")):
     sys.exit()
 
-if not HEADER.fullmatch(header):
-    fail(
+if not common.HEADER.fullmatch(header):
+    common.fail(
         f"not a Conventional Commits message: {header}\n"
         "Expected: <type>[(scope)][!]: <description>\n"
-        f"Types: {', '.join(TYPES)}"
+        f"Types: {', '.join(common.TYPES)}"
     )
 if body and body[0]:
-    fail("leave a blank line between the header and the body")
+    common.fail("leave a blank line between the header and the body")
