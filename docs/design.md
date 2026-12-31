@@ -1,6 +1,6 @@
 # sacrist design
 
-This document records the design agreed before any code is written. Whatever is
+This document records the design agreed before any code was written. Whatever is
 still undecided or unverified is under [Open questions](#open-questions).
 
 Prototypes with Abseil, RE2, GoogleTest and FuzzTest confirmed the isolated
