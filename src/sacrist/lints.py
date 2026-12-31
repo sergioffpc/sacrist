@@ -33,19 +33,25 @@ class Lints:
     """The compiler warnings of a package.
 
     Attributes:
+        preset: The preset of the package, one of `editions.PRESETS`, or
+            None without one.
         preset_warnings: The names of the warnings that the preset of the
             package turns on, in the order the compiler needs. Empty
             without a preset.
         warnings: The names of the warnings of the manifest, without the
             `-W` of the flag. They come after those of the preset.
         deny: Whether a warning is an error.
-        preset: The name of the preset, or None without one.
     """
 
+    preset: str | None = None
     preset_warnings: tuple[str, ...] = ()
     warnings: tuple[str, ...] = _DEFAULT_WARNINGS
     deny: bool = False
-    preset: str | None = None
+
+    @property
+    def strict(self) -> bool:
+        """Whether the package has the strict preset."""
+        return self.preset == editions.STRICT
 
     @property
     def preset_flags(self) -> tuple[str, ...]:
@@ -104,8 +110,8 @@ def from_manifest(table: manifest.Table, edition: str) -> Lints:
                 "switch it all off",
             )
     return Lints(
+        preset=preset,
         preset_warnings=preset_warnings,
         warnings=tuple(warnings),
         deny=table.get("deny", preset is not None),
-        preset=preset,
     )

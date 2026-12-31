@@ -18,11 +18,11 @@ DEFAULT_CXX = 23
 # The standards that `cxx` accepts: those that CMake 3.25 knows.
 CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
 
-# The standard library of a package whose manifest does not set one.
-DEFAULT_STDLIB = "libstdc++"
+LIBSTDCXX = "libstdc++"
+LIBCXX = "libc++"
 
 # The standard libraries that `stdlib` accepts.
-STDLIBS = (DEFAULT_STDLIB, "libc++")
+STDLIBS = (LIBSTDCXX, LIBCXX)
 
 # The name of a package or of a binary ends up in file names and in CMake
 # target names. No file that sacrist or CMake generates has a name of this
@@ -40,6 +40,8 @@ _PACKAGE_KEYS = {
     "edition": manifest_lib.choice_key(*editions.EDITIONS),
     "cxx": manifest_lib.choice_key(*CXX_STANDARDS),
     "stdlib": manifest_lib.choice_key(*STDLIBS),
+    "exceptions": manifest_lib.boolean_key(),
+    "rtti": manifest_lib.boolean_key(),
     # It belongs to plugins: whatever it holds is ignored.
     "metadata": manifest_lib.any_key(),
 }
@@ -83,6 +85,8 @@ class Package:
         edition: The edition, which decides what the presets mean.
         cxx: The C++ standard, such as 23.
         stdlib: The C++ standard library, "libstdc++" or "libc++".
+        exceptions: Whether the C++ code may use exceptions.
+        rtti: Whether the C++ code may use `dynamic_cast` and `typeid`.
         lints: The compiler warnings of the package's own code.
         lib_type: The type of the library, "static" or "shared".
         whole_archive: Whether each binary keeps the whole library, and not
@@ -99,6 +103,8 @@ class Package:
     edition: str
     cxx: int
     stdlib: str
+    exceptions: bool
+    rtti: bool
     lints: lints_lib.Lints
     lib_type: str = "static"
     whole_archive: bool = False
@@ -106,11 +112,6 @@ class Package:
     hardening: Mapping[profiles.Profile, str] = dataclasses.field(
         default_factory=dict
     )
-
-    @property
-    def strict(self) -> bool:
-        """Whether the package has the strict preset, and its hardening."""
-        return self.lints.preset == editions.STRICT
 
     @property
     def main(self) -> pathlib.Path:
@@ -186,16 +187,21 @@ def read_package(
             )
         elif name is not None:
             bins.append(DeclaredBinary(name, source, table))
+    lints = lints_lib.from_manifest(
+        manifest.table("lints", lints_lib.KEYS), edition
+    )
+    # The strict preset changes these defaults, and what the manifest sets
+    # always wins.
     return (
         Package(
             root=root,
             name=package_name,
             edition=edition,
             cxx=package.get("cxx", DEFAULT_CXX),
-            stdlib=package.get("stdlib", DEFAULT_STDLIB),
-            lints=lints_lib.from_manifest(
-                manifest.table("lints", lints_lib.KEYS), edition
-            ),
+            stdlib=package.get("stdlib", LIBCXX if lints.strict else LIBSTDCXX),
+            exceptions=package.get("exceptions", not lints.strict),
+            rtti=package.get("rtti", not lints.strict),
+            lints=lints,
             lib_type=lib.get("type", "static"),
             whole_archive=lib.get("whole-archive", False),
             bins=tuple(bins),

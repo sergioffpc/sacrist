@@ -70,6 +70,11 @@ def has_c(sources: list[pathlib.Path]) -> bool:
     return any(source.suffix == ".c" for source in sources)
 
 
+def has_cxx(sources: list[pathlib.Path]) -> bool:
+    """Returns whether any of the sources of a library is a C++ one."""
+    return any(source.suffix != ".c" for source in sources)
+
+
 def has_headers(package: package_lib.Package) -> bool:
     """Returns whether a package has a file in `include/` or below."""
     return any(p.is_file() for p in (package.root / "include").rglob("*"))
@@ -108,7 +113,7 @@ def link_item(package: package_lib.Package) -> str:
         return target
     # The hardening of the strict preset has the linker leave out a shared
     # library that the binary refers to nothing of.
-    if package.strict and package.lib_type == "shared":
+    if package.lints.strict and package.lib_type == "shared":
         return f"-Wl,--push-state,--no-as-needed {target} -Wl,--pop-state"
     # A static library only gives the binary the objects that something
     # refers to, unless the linker is told to take the whole archive. For a

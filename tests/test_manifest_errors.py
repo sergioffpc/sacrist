@@ -438,7 +438,7 @@ def test_what_the_manifest_holds_is_never_printed_raw(
         ),
         f'[package]\nname = "hello"\n{forged} = 1\n': (
             f"[package]: unknown key {shown}: the keys are name, version, "
-            "edition, cxx, stdlib and metadata"
+            "edition, cxx, stdlib, exceptions, rtti and metadata"
         ),
         f'[package]\nname = "hello"\n[{forged}]\n': (
             f"unknown table [{shown}]: the tables are [package], [lib], "
@@ -473,7 +473,8 @@ def test_a_long_name_or_value_is_shortened_with_a_mark(
     cases = {
         f'[package]\nname = "hello"\n{long} = 1\n': (
             f'[package]: unknown key "{start}"... (5000 characters): the '
-            "keys are name, version, edition, cxx, stdlib and metadata"
+            "keys are name, version, edition, cxx, stdlib, exceptions, rtti "
+            "and metadata"
         ),
         f'[package]\nname = "hello"\n[lib]\ntype = "{long}"\n': (
             f'[lib]: type is "{start}"... (5000 characters), but must be '
@@ -591,7 +592,7 @@ def test_a_key_with_no_name_is_shown_in_quotes(tmp_path: pathlib.Path) -> None:
     assert errors == [
         (
             '[package]: unknown key "": the keys are name, version, '
-            "edition, cxx, stdlib and metadata"
+            "edition, cxx, stdlib, exceptions, rtti and metadata"
         )
     ]
 

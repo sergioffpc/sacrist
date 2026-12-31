@@ -7,7 +7,6 @@ foreign tool with a script that prints the version text of one.
 
 import os
 import pathlib
-import shutil
 
 import helpers
 import pytest
@@ -15,20 +14,6 @@ import pytest
 # The names that sacrist looks up in `PATH`. lld is not one of them: Clang
 # finds it beside itself.
 _TOOLS = ("clang++", "cmake", "ninja")
-
-
-def _real(tool: str) -> str:
-    """Returns the path of a tool of the machine that runs the tests."""
-    path = shutil.which(tool)
-    assert path is not None, f"the tests need {tool}"
-    return path
-
-
-def _script(path: pathlib.Path, body: str) -> pathlib.Path:
-    """Writes an executable shell script and returns its path."""
-    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-    path.chmod(0o755)
-    return path
 
 
 def _env(
@@ -55,9 +40,9 @@ def _env(
     bin_dir.mkdir()
     for tool in _TOOLS:
         if tool in fakes:
-            _script(bin_dir / tool, fakes[tool])
+            helpers.script(bin_dir / tool, fakes[tool])
         elif tool not in without:
-            (bin_dir / tool).symlink_to(_real(tool))
+            (bin_dir / tool).symlink_to(helpers.real(tool))
     ignored = ("CC", "CXX", "CXXFLAGS", "LDFLAGS")
     env = {k: v for k, v in os.environ.items() if k not in ignored}
     return env | {"PATH": str(bin_dir)} | variables
@@ -72,10 +57,10 @@ def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
 
 def _clang_without_lld(tmp_path: pathlib.Path) -> pathlib.Path:
     """Returns a Clang that finds no lld, as one installed without it."""
-    return _script(
+    return helpers.script(
         tmp_path / "clang++-without-lld",
         'case "$*" in *-print-prog-name=ld.lld*) echo ld.lld; exit 0;; esac\n'
-        f'exec {_real("clang++")} "$@"',
+        f'exec {helpers.real("clang++")} "$@"',
     )
 
 
@@ -194,7 +179,7 @@ def test_the_oldest_supported_cmake_passes_the_check(
     # The real CMake, but for the version that it states.
     oldest = (
         'case "$1" in --version) echo "cmake version 3.25.0"; exit 0;; esac\n'
-        f'exec {_real("cmake")} "$@"'
+        f'exec {helpers.real("cmake")} "$@"'
     )
 
     ran = helpers.sacrist(
@@ -216,14 +201,14 @@ def test_an_lld_of_an_unsupported_version_is_reported_with_both_versions(
     tmp_path: pathlib.Path, version: str, found: str
 ) -> None:
     package = _new_package(tmp_path)
-    other_lld = _script(
+    other_lld = helpers.script(
         tmp_path / "ld.lld",
         f"echo 'Ubuntu LLD {version} (compatible with GNU linkers)'",
     )
-    clang = _script(
+    clang = helpers.script(
         tmp_path / "clang++-with-another-lld",
         f'case "$*" in *-print-prog-name=ld.lld*) echo {other_lld}; exit 0;; '
-        f'esac\nexec {_real("clang++")} "$@"',
+        f'esac\nexec {helpers.real("clang++")} "$@"',
     )
 
     built = helpers.sacrist(
@@ -262,15 +247,15 @@ def test_the_tools_are_not_needed_to_create_a_package(
 
 def _recording_clang(tmp_path: pathlib.Path, log: pathlib.Path) -> pathlib.Path:
     """Returns a Clang that adds its arguments to a file on each run."""
-    return _script(
+    return helpers.script(
         tmp_path / "recording-clang++",
-        f'echo "$@" >> "{log}"\nexec {_real("clang++")} "$@"',
+        f'echo "$@" >> "{log}"\nexec {helpers.real("clang++")} "$@"',
     )
 
 
 def _foreign_compiler(tmp_path: pathlib.Path) -> pathlib.Path:
     """Returns a compiler that states it is GCC."""
-    return _script(
+    return helpers.script(
         tmp_path / "g++",
         "echo 'g++ (Ubuntu 15.2.0-4ubuntu4) 15.2.0'\n"
         "echo 'Copyright (C) 2025 Free Software Foundation, Inc.'",
@@ -315,7 +300,7 @@ def test_cxx_is_looked_up_in_the_path_when_it_is_a_name(
 ) -> None:
     package = _new_package(tmp_path)
     env = _env(tmp_path, without=("clang++",), CXX="my-clang++")
-    (tmp_path / "toolbox" / "my-clang++").symlink_to(_real("clang++"))
+    (tmp_path / "toolbox" / "my-clang++").symlink_to(helpers.real("clang++"))
 
     ran = helpers.sacrist("run", cwd=package, env=env)
 
@@ -358,7 +343,7 @@ def test_a_chosen_compiler_that_does_not_exist_is_an_error(
 
 def test_a_cc_that_is_clang_is_accepted(tmp_path: pathlib.Path) -> None:
     package = _new_package(tmp_path)
-    env = _env(tmp_path, CC=_real("clang"))
+    env = _env(tmp_path, CC=helpers.real("clang"))
 
     ran = helpers.sacrist("run", cwd=package, env=env)
 
@@ -410,7 +395,7 @@ def test_cxx_may_be_relative_to_the_directory_sacrist_is_started_in(
 ) -> None:
     package = _new_package(tmp_path)
     (package / "tools").mkdir()
-    (package / chosen).symlink_to(_real("clang++"))
+    (package / chosen).symlink_to(helpers.real("clang++"))
     env = _env(tmp_path, without=("clang++",), CXX=chosen)
 
     ran = helpers.sacrist("run", cwd=package, env=env)
@@ -445,7 +430,10 @@ def _logging(tool: str, log: pathlib.Path, note: str = "") -> str:
         log: The file that gets a line per call: the tool and its arguments.
         note: A comment, to make a script that differs from another one.
     """
-    return f'# {note}\necho "{tool}: $*" >> "{log}"\nexec {_real(tool)} "$@"'
+    return (
+        f'# {note}\necho "{tool}: $*" >> "{log}"\n'
+        f'exec {helpers.real(tool)} "$@"'
+    )
 
 
 def _probes(log: pathlib.Path) -> list[str]:
@@ -483,7 +471,7 @@ def test_a_tool_that_changed_is_checked_again(tmp_path: pathlib.Path) -> None:
     env = _env(tmp_path, fakes={tool: _logging(tool, log) for tool in _TOOLS})
     helpers.sacrist("build", cwd=package, env=env)
     log.write_text("")
-    _script(tmp_path / "toolbox" / "ninja", "echo 1.10.2")
+    helpers.script(tmp_path / "toolbox" / "ninja", "echo 1.10.2")
 
     built = helpers.sacrist("build", cwd=package, env=env)
 
@@ -525,7 +513,7 @@ def test_a_compiler_replaced_at_the_same_path_builds_from_scratch(
     env = _env(tmp_path, fakes={"clang++": _logging("clang++", log)})
     helpers.sacrist("build", cwd=package, env=env)
     log.write_text("")
-    _script(
+    helpers.script(
         tmp_path / "toolbox" / "clang++",
         _logging("clang++", log, note="Another compiler."),
     )
@@ -536,3 +524,206 @@ def test_a_compiler_replaced_at_the_same_path_builds_from_scratch(
     assert "clang++: --version" in _probes(log)
     # Nothing in the package changed, and it is compiled again all the same.
     assert "main.cpp" in log.read_text()
+
+
+_STRICT = '[package]\nname = "hello"\n\n[lints]\npreset = "strict"\n'
+_STRICT_WITH_LIBSTDCXX = _STRICT.replace(
+    "\n\n", '\nstdlib = "libstdc++"\n\n', 1
+)
+_NOT_STRICT = '[package]\nname = "hello"\n'
+_NOT_STRICT_WITH_LIBCXX = _NOT_STRICT + 'stdlib = "libc++"\n'
+
+# The lines of a compiler that finds no headers of libc++, as on a machine
+# with none of it, and of one that finds the headers but not the library.
+_NO_HEADERS = 'case "$*" in *-stdlib=libc++*) more=-nostdinc++;; esac'
+_NO_LIBRARY = (
+    'case " $* " in\n'
+    '  *" -c "*) ;;\n'
+    '  *-stdlib=libc++*) more="-nostdlib++ -lc++-is-missing";;\n'
+    "esac"
+)
+
+_MISSING_LIBCXX = "libc++ is missing or incomplete"
+
+
+def _clang_without_libcxx(
+    tmp_path: pathlib.Path, lines: str = _NO_HEADERS
+) -> str:
+    """Returns the path of a Clang that cannot build with libc++.
+
+    Args:
+        tmp_path: The directory to write it in.
+        lines: What it does before it runs the real Clang, which gets `$more`
+            besides its arguments.
+    """
+    clang = helpers.script(
+        tmp_path / "clang++-without-libc++",
+        f'more=\n{lines}\nexec {helpers.real("clang++")} $more "$@"',
+    )
+    return str(clang)
+
+
+def _write(package: pathlib.Path, path: str, content: str) -> None:
+    """Writes a file of a package, given its path from the root."""
+    file = package / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("lines", "reason"),
+    [
+        (_NO_HEADERS, "file not found"),
+        (_NO_LIBRARY, "unable to find library -lc++-is-missing"),
+    ],
+    ids=["no headers", "no library"],
+)
+def test_a_strict_package_is_told_that_libcxx_is_missing_before_the_build(
+    tmp_path: pathlib.Path, lines: str, reason: str
+) -> None:
+    package = _new_package(tmp_path)
+    env = _env(tmp_path, CXX=_clang_without_libcxx(tmp_path, lines))
+
+    built = helpers.sacrist("build", cwd=package, env=env)
+
+    assert built.returncode == 1
+    assert built.stderr.startswith("error: the toolchain cannot build:\n")
+    assert _MISSING_LIBCXX in built.stderr
+    assert reason in built.stderr
+    # What to do about it: install it, or choose the other one.
+    assert "`libc++-22-dev`" in built.stderr
+    assert "`libc++abi-22-dev`" in built.stderr
+    assert 'stdlib = "libstdc++"' in built.stderr
+    assert "Traceback" not in built.stderr
+    assert "CMake Error" not in built.stderr
+    assert not (package / "build").exists()
+
+
+def test_a_missing_libcxx_is_reported_with_the_other_missing_tools(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    env = _env(
+        tmp_path,
+        without=("cmake", "ninja"),
+        CXX=_clang_without_libcxx(tmp_path),
+    )
+
+    built = helpers.sacrist("build", cwd=package, env=env)
+
+    assert built.returncode == 1
+    assert built.stderr.count("error:") == 1
+    for problem in (
+        "CMake was not found",
+        "Ninja was not found",
+        _MISSING_LIBCXX,
+    ):
+        assert problem in built.stderr
+
+
+@pytest.mark.parametrize(
+    ("manifest", "source", "content"),
+    [
+        (
+            _STRICT_WITH_LIBSTDCXX,
+            "src/main.cpp",
+            "#include <iostream>\n\nint main() { return 0; }\n",
+        ),
+        (_STRICT, "src/bin/plain.c", "int main(void) { return 0; }\n"),
+        (
+            _STRICT,
+            "include/hello/zero.h",
+            "#pragma once\n\ninline int Zero() { return 0; }\n",
+        ),
+        # Without the preset, libc++ is not looked for: a static library
+        # that includes nothing of it builds.
+        (
+            _NOT_STRICT_WITH_LIBCXX,
+            "src/zero.cpp",
+            "int Zero() { return 0; }\n",
+        ),
+    ],
+    ids=["libstdc++", "C alone", "header-only", "not strict"],
+)
+def test_a_package_that_does_not_need_libcxx_builds_without_it(
+    tmp_path: pathlib.Path, manifest: str, source: str, content: str
+) -> None:
+    package = _new_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+    _write(package, "sacrist.toml", manifest)
+    _write(package, source, content)
+    # The other tools of the machine are there: CMake looks for `ar`, which
+    # makes a static library, in the PATH.
+    env = _env(
+        tmp_path,
+        CXX=_clang_without_libcxx(tmp_path),
+        PATH=os.environ["PATH"],
+    )
+
+    built = helpers.sacrist("build", cwd=package, env=env)
+
+    assert built.returncode == 0, built.stderr
+    assert _MISSING_LIBCXX not in built.stderr
+
+
+@pytest.mark.parametrize(
+    "before",
+    [_STRICT_WITH_LIBSTDCXX, _NOT_STRICT],
+    ids=["another stdlib", "no preset"],
+)
+def test_a_check_without_libcxx_does_not_count_for_a_package_that_needs_it(
+    tmp_path: pathlib.Path, before: str
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "sacrist.toml", before)
+    env = _env(tmp_path, CXX=_clang_without_libcxx(tmp_path))
+    passed = helpers.sacrist("build", cwd=package, env=env)
+    assert passed.returncode == 0, passed.stderr
+    _write(package, "sacrist.toml", _STRICT)
+
+    for _ in range(2):
+        built = helpers.sacrist("build", cwd=package, env=env)
+
+        assert built.returncode == 1
+        assert _MISSING_LIBCXX in built.stderr
+        assert "CMake Error" not in built.stderr
+
+
+@pytest.mark.parametrize("removed", ["libc++.so", "libc++abi.so"])
+def test_the_check_of_libcxx_is_remembered_until_a_library_of_it_changes(
+    tmp_path: pathlib.Path, removed: str
+) -> None:
+    package = _new_package(tmp_path)
+    log = tmp_path / "calls.log"
+    # They stand in for the libraries: the compiler says that they are
+    # there, and links nothing with libc++ without one of them.
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    for name in ("libc++.so", "libc++abi.so"):
+        (libraries / name).touch()
+    lines = f"""\
+echo "$*" >> "{log}"
+for library in libc++.so libc++abi.so; do
+  if [ ! -e "{libraries}/$library" ]; then
+    {_NO_LIBRARY}
+  elif [ "$*" = "-print-file-name=$library" ]; then
+    echo "{libraries}/$library"
+    exit
+  fi
+done"""
+    env = _env(tmp_path, CXX=_clang_without_libcxx(tmp_path, lines))
+    first = helpers.sacrist("build", cwd=package, env=env)
+    assert first.returncode == 0, first.stderr
+    log.write_text("", encoding="utf-8")
+
+    second = helpers.sacrist("run", cwd=package, env=env)
+
+    assert second.returncode == 0, second.stderr
+    assert second.stdout == "Hello, world!\n"
+    assert log.read_text(encoding="utf-8") == ""
+
+    (libraries / removed).unlink()
+    without = helpers.sacrist("build", cwd=package, env=env)
+
+    assert without.returncode == 1
+    assert _MISSING_LIBCXX in without.stderr
