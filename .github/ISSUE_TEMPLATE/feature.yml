@@ -1,0 +1,16 @@
+name: Feature
+description: Something sacrist should do
+labels: [enhancement, needs-triage]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: What you are trying to do, from your side, not how to build it.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you get by without it, if you can.
