@@ -68,10 +68,12 @@ bump_message = "chore(release): $new_version"
 # Only what a user can notice is listed. A merge commit carries the type of
 # the branch it brings in, and is left out: one made by hand says "merge",
 # and one made by GitHub ends with the number of its pull request.
-changelog_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?!?: (?!merge )(?!.* \(#\d+\)$)'
+# The pattern sees the whole message, so the number is looked for at the end of
+# the first line, not of the text.
+changelog_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?!?: (?!merge )(?!.* \(#\d+\)(\n|$))'
 commit_parser = '^(?P<change_type>feat|fix|perf|revert)(?:\((?P<scope>[^()]+)\))?(?P<breaking>!)?: (?P<message>.*)'
 change_type_order = ["Added", "Changed", "Removed", "Fixed"]
-bump_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?(!)?: (?!merge )(?!.* \(#\d+\)$)'
+bump_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?(!)?: (?!merge )(?!.* \(#\d+\)(\n|$))'
 
 [tool.commitizen.customize.change_type_map]
 feat = "Added"
