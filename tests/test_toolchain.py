@@ -187,7 +187,7 @@ def test_the_oldest_supported_cmake_passes_the_check(
     package = _new_package(tmp_path)
     # The real CMake, but for the version that it states.
     oldest = (
-        'if [ "$1" = --version ]; then echo "cmake version 3.25.0"; exit 0; fi\n'
+        'case "$1" in --version) echo "cmake version 3.25.0"; exit 0;; esac\n'
         f'exec {_real("cmake")} "$@"'
     )
 
