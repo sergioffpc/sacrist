@@ -68,7 +68,7 @@ def _write_manifest(package: pathlib.Path, package_fields: str) -> None:
 
 
 def _outputs(directory: pathlib.Path) -> dict[pathlib.Path, int]:
-    """Returns the objects and the binary below a directory, with their times."""
+    """Returns the objects and the binary below a directory, with times."""
     return {
         p: p.stat().st_mtime_ns
         for p in directory.rglob("*")
@@ -430,3 +430,254 @@ def test_clangd_uses_the_flags_of_the_build_and_finds_the_headers(
     assert "All checks completed, 0 errors" in with_link.stderr
     # Without the link the same check fails: it is the link that clangd uses.
     assert without_link.returncode != 0, without_link.stderr
+
+
+def _write(package: pathlib.Path, path: str, content: str) -> None:
+    """Writes a file of a package, given its path from the root."""
+    file = package / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+
+
+# A C source of the library that reports the flags of the profile it got.
+_FLAGS_C = """\
+int HasNdebug(void) {
+#ifdef NDEBUG
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+int IsOptimized(void) {
+#ifdef __OPTIMIZE__
+  return 1;
+#else
+  return 0;
+#endif
+}
+"""
+
+_FLAGS_MAIN = """\
+#include <iostream>
+
+extern "C" {
+int HasNdebug(void);
+int IsOptimized(void);
+}
+
+int main() {
+  std::cout << (HasNdebug() ? "NDEBUG" : "assertions") << "\\n";
+  std::cout << (IsOptimized() ? "optimized" : "unoptimized") << "\\n";
+#if defined(_LIBCPP_VERSION)
+  std::cout << "libc++\\n";
+#elif defined(__GLIBCXX__)
+  std::cout << "libstdc++\\n";
+#endif
+  return 0;
+}
+"""
+
+
+def _c_package(
+    tmp_path: pathlib.Path, package_fields: str = ""
+) -> pathlib.Path:
+    """Creates a package whose binary reports the flags of its C source."""
+    package = _new_package(tmp_path, package_fields)
+    _write(package, "src/flags.c", _FLAGS_C)
+    helpers.write_main(package, _FLAGS_MAIN)
+    return package
+
+
+def test_a_c_source_gets_the_flags_of_the_profile(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _c_package(tmp_path)
+
+    dev = helpers.sacrist("run", cwd=package)
+    release = helpers.sacrist("run", "--release", cwd=package)
+
+    assert dev.returncode == 0, dev.stderr
+    assert dev.stdout.splitlines() == ["assertions", "unoptimized", "libstdc++"]
+    assert release.returncode == 0, release.stderr
+    assert release.stdout.splitlines() == ["NDEBUG", "optimized", "libstdc++"]
+    for ran in (dev, release):
+        assert "warning" not in ran.stderr
+        assert "stdlib" not in ran.stderr
+    assert (package / "build" / "dev" / "libhello.a").is_file()
+    assert (package / "build" / "release" / "libhello.a").is_file()
+
+
+def test_a_c_source_builds_with_libcxx_and_no_warning(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _c_package(tmp_path, 'stdlib = "libc++"\n')
+
+    dev = helpers.sacrist("run", cwd=package)
+    release = helpers.sacrist("run", "--release", cwd=package)
+
+    assert dev.returncode == 0, dev.stderr
+    assert dev.stdout.splitlines() == ["assertions", "unoptimized", "libc++"]
+    assert release.returncode == 0, release.stderr
+    assert release.stdout.splitlines() == ["NDEBUG", "optimized", "libc++"]
+    for ran in (dev, release):
+        assert "warning" not in ran.stderr
+        assert "stdlib" not in ran.stderr
+
+
+def test_a_shared_library_is_linked_with_the_standard_library_of_the_manifest(
+    tmp_path: pathlib.Path,
+) -> None:
+    for stdlib, other in (("libc++", "libstdc++"), ("libstdc++", "libc++")):
+        package = _new_package(tmp_path / stdlib)
+        (package / "sacrist.toml").write_text(
+            f'[package]\nname = "hello"\nstdlib = "{stdlib}"\n\n'
+            '[lib]\ntype = "shared"\n',
+            encoding="utf-8",
+        )
+        _write(
+            package,
+            "include/hello/greeting.h",
+            "#ifndef HELLO_GREETING_H_\n"
+            "#define HELLO_GREETING_H_\n"
+            "\n"
+            "#include <string>\n"
+            "\n"
+            "std::string Greeting();\n"
+            "\n"
+            "#endif  // HELLO_GREETING_H_\n",
+        )
+        _write(
+            package,
+            "src/greeting.cc",
+            '#include "hello/greeting.h"\n'
+            "\n"
+            "#include <string>\n"
+            "\n"
+            'std::string Greeting() { return std::string("Hello"); }\n',
+        )
+        helpers.write_main(
+            package,
+            "#include <iostream>\n"
+            "\n"
+            '#include "hello/greeting.h"\n'
+            "\n"
+            'int main() { std::cout << Greeting() << "\\n"; }\n',
+        )
+
+        for profile_args, profile in (((), "dev"), (("--release",), "release")):
+            ran = helpers.sacrist("run", *profile_args, cwd=package)
+
+            assert ran.returncode == 0, ran.stderr
+            assert ran.stdout == "Hello\n"
+            library = package / "build" / profile / "libhello.so"
+            needed = library.read_bytes()
+            assert f"{stdlib}.so".encode() in needed
+            assert f"{other}.so".encode() not in needed
+
+
+def test_run_release_of_a_library_alone_says_there_is_no_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _c_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+
+    dev = helpers.sacrist("run", cwd=package)
+    release = helpers.sacrist("run", "--release", cwd=package)
+
+    assert dev.returncode == 1
+    assert "no binary" in dev.stderr
+    assert release.returncode == 1
+    assert release.stderr.splitlines()[-1] == dev.stderr.splitlines()[-1]
+    assert "Traceback" not in release.stderr
+    assert (package / "build" / "release" / "libhello.a").is_file()
+
+
+def test_a_release_build_removes_the_binary_that_is_no_longer_produced(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _c_package(tmp_path)
+    helpers.sacrist("build", cwd=package)
+    helpers.sacrist("build", "--release", cwd=package)
+    (package / "src" / "main.cpp").unlink()
+
+    built = helpers.sacrist("build", "--release", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert not (package / "build" / "release" / "hello").exists()
+    assert (package / "build" / "release" / "libhello.a").is_file()
+    # The other profile is not touched until it is built again.
+    assert (package / "build" / "dev" / "hello").is_file()
+
+
+def test_file_macro_is_relative_to_the_root_in_release(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    helpers.write_main(
+        package,
+        "#include <iostream>\n"
+        "\n"
+        'int main() { std::cout << __FILE__ << "\\n"; }\n',
+    )
+
+    ran = helpers.sacrist("run", "--release", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "src/main.cpp\n"
+
+
+def test_clangd_finds_the_public_headers_of_the_library(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(
+        package,
+        "include/hello/greeting.h",
+        "#ifndef HELLO_GREETING_H_\n"
+        "#define HELLO_GREETING_H_\n"
+        "\n"
+        "const char* Greeting();\n"
+        "\n"
+        "#endif  // HELLO_GREETING_H_\n",
+    )
+    _write(
+        package,
+        "src/greeting.cc",
+        '#include "hello/greeting.h"\n'
+        "\n"
+        'const char* Greeting() { return "Hello"; }\n',
+    )
+    helpers.write_main(
+        package,
+        "#include <iostream>\n"
+        "\n"
+        '#include "hello/greeting.h"\n'
+        "\n"
+        'int main() { std::cout << Greeting() << "\\n"; }\n',
+    )
+    built = helpers.sacrist("build", "--release", cwd=package)
+    assert built.returncode == 0, built.stderr
+
+    def check(source: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["clangd", f"--check={source}"],
+            cwd=package,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    sources = ("src/main.cpp", "src/greeting.cc")
+    with_link = [check(source) for source in sources]
+    (package / "compile_commands.json").unlink()
+    without_link = [check(source) for source in sources]
+
+    for checked in with_link:
+        assert checked.returncode == 0, checked.stderr
+        assert "All checks completed, 0 errors" in checked.stderr
+    # Without the link clangd does not know of include/, and the same checks
+    # fail on the header.
+    for checked in without_link:
+        assert checked.returncode != 0, checked.stderr
+        assert "hello/greeting.h" in checked.stderr

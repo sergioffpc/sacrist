@@ -19,13 +19,81 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 ## Platform
 
 - Linux on x86-64 and arm64. macOS is untested.
-- Clang only. A `CXX` that points to another compiler is an error.
+- Clang only, 19 or later. A `CC` or a `CXX` that points to another compiler is
+  an error.
 - libstdc++ by default. `stdlib = "libc++"` in the root applies to the whole
   graph.
 - lld as the linker, Ninja as the generator, CMake 3.25 or later.
 - Python 3.11 or later. The only dependency is `tomlkit`, to edit manifests
   without losing comments.
-- sacrist checks the tools at startup and reports what is missing.
+- sacrist checks the tools before it builds and reports, in one message, every
+  tool that is missing or too old. See [Toolchain check](#toolchain-check).
+
+### Toolchain check
+
+| Tool | Minimum | Where sacrist looks for it |
+| --- | --- | --- |
+| Clang | 19 | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 19 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
+| lld | 19 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
+| CMake | 3.25 | `cmake` in `PATH` |
+| Ninja | 1.11 | `ninja` in `PATH` |
+
+- The check runs before `build` and `run` generate anything. Commands that do
+  not build, such as `new`, do not need the tools.
+- The version of each tool is read from the output of its `--version`. A
+  compiler whose output does not say `clang version` is not Clang.
+- Clang is asked for the linker, with `-print-prog-name=ld.lld`, because that is
+  how `-fuse-ld=lld` finds it.
+- CMake's own test of the compiler links with lld too. Otherwise the system's
+  `ld` would be a fifth tool, needed only at configure time.
+- `CC` and `CXX` each name a single program, without arguments. A relative path
+  is relative to the directory sacrist is started in.
+- The C compiler is only looked for when the package has a `.c` source or `CC`
+  is set. A wrong `CC` is an error even when nothing is compiled as C.
+- A tool that does not state its version in 10 seconds is reported as not
+  answering.
+- A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
+  the values of `CC`, `CXX` and `PATH` and, for each tool, its path, the file
+  that the path leads to, with its size and modification time, and the minimum
+  it was checked against. While the record matches, no tool is run to be
+  checked. A failed check is not recorded.
+- CMake detects a compiler once per build directory. When the C++ compiler or
+  the C compiler is not the recorded one, by any part of that record, sacrist
+  removes the CMake build directory and the package is built from scratch. A
+  C compiler that the record does not have yet counts as another one.
+
+#### Where the minimum versions come from
+
+**Clang 19** is the first Clang that can use the `<expected>` header of
+libstdc++:
+
+- libstdc++ only declares `std::expected` in C++23 and when the compiler says
+  `__cpp_concepts >= 202002L`. This is the condition in the sources of GCC
+  12.1, 13.1, 14.1 and 15.1 (`include/std/expected` up to 13, then the
+  `expected` entry of `include/bits/version.def`).
+- Clang 16.0.6, 17.0.6 and 18.1.8 define `__cpp_concepts` as `201907L`, and
+  Clang 19.1.0 and 20.1.0 as `202002` (`clang/lib/Frontend/InitPreprocessor.cpp`
+  at each release tag). The release notes of Clang 19 say that the change
+  "enables `<expected>` from libstdc++ to work correctly with Clang".
+- Tested, with Clang 21.1.8 and libstdc++ 15 on x86-64: a program that uses
+  `std::expected` builds and runs in C++23. The same program does not compile
+  when `__cpp_concepts` is forced to `201907L`, the value of Clang 18, with the
+  same error as in C++20: `no template named 'expected' in namespace 'std'`.
+
+Clang 19 and 20 were not run: Clang 21 is the only one in the devcontainer. That
+they work, and that 18 does not, follows from the sources and the release notes
+above, not from a test.
+
+**lld 19** is the lld of the same LLVM release as the minimum Clang. Nothing
+older than lld 21.1.8 was tested.
+
+**CMake 3.25** is the oldest version that the prototypes ran on.
+
+**Ninja 1.11** is the newest Ninja that CMake 3.25 has a special case for
+(`RequiredNinjaVersionFor...` in `Source/cmGlobalNinjaGenerator.h`): from there
+on, CMake 3.25 generates the same build for every Ninja. CMake itself accepts
+Ninja from 1.3. Nothing older than Ninja 1.13.2 was tested.
 
 ## Build flow
 
@@ -279,17 +347,28 @@ configuration is not changed:
 
 The compiler gets these flags in this order, with or without ccache. With
 `base_dir`, ccache turns CMake's absolute paths into paths relative to the build
-directory, and the flags map both forms to the same text. This is for a build
-directory in `<root>/build`; in a deeper one, `build` and `..` change to match:
+directory, and the flags map both forms to the same text. `<build>` is CMake's
+build directory relative to the root, and `<up>` is the way back from it, with
+one `..` for each directory of `<build>`:
 
 ```
--fdebug-compilation-dir=build
--fdebug-prefix-map=<root>=..
--fdebug-prefix-map=<root>/build/=
--fmacro-prefix-map=../=
+-fdebug-compilation-dir=<build>
+-fdebug-prefix-map=<root>=<up>
+-fdebug-prefix-map=<root>/<build>/=
+-fmacro-prefix-map=<up>/=
 -fmacro-prefix-map=<root>/=
--fmacro-prefix-map=<root>/build/=
+-fmacro-prefix-map=<root>/<build>/=
 ```
+
+The prototype had its build directory in `<root>/build`, so `<build>` was
+`build` and `<up>` was `..`. sacrist has it in `<root>/build/<profile>/.cmake/build`:
+in the `dev` profile, `<build>` is `build/dev/.cmake/build` and `<up>` is
+`../../../..`. With these values, an object is byte for byte the same in two
+checkouts, with and without ccache as the launcher.
+
+The flags go to the compiler as separate arguments, so a root with spaces works.
+A root with `=` in its path builds, but the compiler splits each map at the
+first `=`: the paths come out wrong and lldb finds no source.
 
 The build directory itself cannot be an include directory, or the objects differ
 without ccache. Generated headers go in a subdirectory.
@@ -319,8 +398,10 @@ built when a selected package needs them.
 - CMake puts the flags of its build type after `CMAKE_CXX_FLAGS`, so the `-O3` and
   `-DNDEBUG` of `Release` would undo an `opt-level` or a `-UNDEBUG` given there.
   sacrist sets the flags of the build type itself, instead of using the defaults.
-- The compiler comes from the profile, then `CC` and `CXX`, then the system.
-  `CXXFLAGS` and `LDFLAGS` from the environment are ignored, with a warning.
+- The compiler comes from the profile, then `CC` and `CXX`, then the system,
+  which means `clang` and `clang++` in `PATH`. `CXXFLAGS` and `LDFLAGS` from the
+  environment are ignored, with a warning: sacrist removes them from the
+  environment that CMake runs in.
 - `[lints]` applies only to the project's sacrist packages.
 
 ### `sacrist.cmake`
@@ -434,7 +515,9 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 
 ## Open questions
 
-1. Clang 19 is the proposed minimum, still to be confirmed.
+1. Clang 19 is the minimum according to the sources of Clang and libstdc++, but
+   only Clang 21 was run. The minimum versions of lld and Ninja are untested
+   too. See [Toolchain check](#toolchain-check).
 2. The exact specification of `sacrist.toml` and `sacrist.lock`.
 3. Which project to migrate in 0.8.
 4. Which version `sacrist install` belongs to.

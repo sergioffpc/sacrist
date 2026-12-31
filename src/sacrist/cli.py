@@ -69,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
             binary = build_lib.build(
                 package_lib.load_package(pathlib.Path.cwd()), args.profile
             )
+            if binary is None:
+                raise errors.SacristError(
+                    "the package has no binary to run: "
+                    "src/main.cpp does not exist"
+                )
             # The program replaces sacrist, so its exit code and its signals
             # reach the caller as they are.
             sys.stdout.flush()
