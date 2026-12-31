@@ -1,5 +1,5 @@
 # Development environment of sacrist: Python for the tool itself, and the
-# Clang, lld, CMake and Ninja that sacrist drives.
+# Clang, lld, CMake, Ninja and ccache that sacrist drives.
 
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
@@ -12,8 +12,10 @@ RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     bash-completion \
     ca-certificates \
+    ccache \
     clang \
     clang-format \
+    clang-tidy \
     clangd \
     cmake \
     curl \

@@ -213,6 +213,25 @@ warning.
 - `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
   what is unused. `sacrist clean` only cleans the project's `build/`.
 
+### Compiler cache
+
+[ccache](https://ccache.dev) speeds up the builds of the sacrist packages. It
+helps when objects are gone or out of date: after a change of branch, after
+`sacrist clean`, or in another clone or worktree of the same project.
+
+- It is used when it is in `PATH`, as the compiler launcher of the generated
+  CMake project. Without it, the build runs the same way. `CCACHE_DISABLE=1`
+  turns it off.
+- It does not cover the isolated builds of third-party libraries, which
+  `~/.sacrist/build` already shares.
+- It keeps its data in the user's own ccache directory, with the user's
+  configuration and size limit. `sacrist cache` does not touch it.
+- Sharing between worktrees covers what is inside the workspace root. A `path`
+  dependency outside it is cached too, but without guaranteed hits in another
+  worktree.
+- Debug information has paths relative to the workspace root, with or without
+  ccache, so that installing ccache does not change the binaries.
+
 ## Packages and workspaces
 
 Workspaces follow Cargo: a shared lockfile and build directory, `-p`,
@@ -284,6 +303,32 @@ built-in commands win, arguments are passed through untouched, `help` and
 - `sacrist fuzz run <target> [Suite.Test]` runs the target with `--fuzz`.
 - Commands: `init`, `add`, `list`, `build`, `run`.
 
+### sacrist-tidy
+
+`sacrist tidy` runs clang-tidy on the project, as `cargo clippy` does for Rust.
+`[lints]` in the core stays limited to compiler warnings. The commands and
+options are left for a specification of their own.
+
+Results are cached with [ctcache](https://github.com/matus-chochlik/ctcache),
+which is not on PyPI and has to be installed from git, at a fixed commit.
+Results with findings are cached too, and a hit repeats the output and the exit
+code. This needs the following from the plugin:
+
+- `CTCACHE_SAVE_OUTPUT`, to store the output and the exit code.
+- `CTCACHE_HASH_INCLUDED_FILES`, so that a change in a comment such as `NOLINT`
+  is noticed.
+- `CTCACHE_DIR` with one directory per clang-tidy version, because the key does
+  not include the version. The default is in `/tmp`.
+- `CTCACHE_STRIP` and `CTCACHE_STRIP_SRC` with the workspace root, to share
+  results between worktrees.
+- Paths in the stored output that do not depend on the worktree. Otherwise a hit
+  shows the paths of the worktree that filled the cache.
+
+### sacrist-fmt
+
+`sacrist fmt` runs clang-format on the project's sources, as `cargo fmt` does for
+Rust. It is a plugin separate from `sacrist-tidy` and needs no cache.
+
 ## Installation
 
 sacrist and `sacrist-fuzz` are Python packages, installed with `uv tool install`
@@ -296,13 +341,14 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | --- | --- | --- |
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `dev`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
-| 0.2 Dependencies | git, lockfile, cache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache |
+| 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
 | 0.3 Tests | `[dev-dependencies]`, `test`, `bench`, `examples/` | The project created by `new` comes with a test and a benchmark that run |
 | 0.4 Transitive | provider, `deps`, `provides`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
 | 0.7 Fuzz | `sacrist-fuzz` | A target finds a planted bug |
 | 0.8 Migration | A small project, with two packages and a system dependency | It builds and tests with sacrist alone |
+| 0.9 Lint and format | `sacrist-tidy`, `sacrist-fmt` | A second worktree repeats the clang-tidy findings from the cache, with its own paths |
 
 ## Out of scope
 
@@ -312,7 +358,8 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 - Cross-compilation.
 - Cargo features in sacrist packages.
 - A cache shared between machines.
-- Equivalents of `cargo fmt`, `cargo clippy` and `cargo doc`.
+- An equivalent of `cargo doc`. Those of `cargo clippy` and `cargo fmt` are
+  plugins, not part of the core.
 
 ## Open questions
 
@@ -326,3 +373,9 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 5. The exact specification of `sacrist.toml` and `sacrist.lock`.
 6. Which project to migrate in 0.8.
 7. Which version `sacrist install` belongs to.
+8. ccache between worktrees has not been tested. Before that part of 0.2, a
+   prototype with two worktrees should confirm the hits in `dev`, that Ninja
+   still notices changed headers when ccache rewrites paths, and that lldb finds
+   the sources through relative paths.
+9. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
+   ctcache stores any result, crashes included.
