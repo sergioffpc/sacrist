@@ -5,6 +5,11 @@ __pycache__/
 .venv/
 dist/
 
+# Caches of pytest, mypy and ruff
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
 # sacrist builds
 build/
 compile_commands.json
