@@ -1,5 +1,7 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
+import enum
+import os
 import pathlib
 import shutil
 import subprocess
@@ -9,7 +11,25 @@ from sacrist import cmake, errors, library
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
 
-_PROFILE = "dev"
+
+class Profile(enum.Enum):
+    """A built-in profile. The value names its directory below `build/`."""
+
+    DEV = "dev"
+    RELEASE = "release"
+
+
+# The compiler flags of each profile.
+_PROFILE_FLAGS = {
+    Profile.DEV: "-O0 -g",
+    Profile.RELEASE: "-O3 -DNDEBUG",
+}
+
+# The directory in the package root that holds everything sacrist builds.
+_BUILD_DIR = "build"
+
+# The link in the package root that clangd reads.
+_COMPILE_COMMANDS = "compile_commands.json"
 
 # sacrist sets every flag itself: CMake's build types and the CXXFLAGS and
 # LDFLAGS of the environment play no part.
@@ -22,12 +42,17 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
 project(sacrist LANGUAGES CXX)
 
 set(CMAKE_BUILD_TYPE "")
-set(CMAKE_CXX_FLAGS "-O0 -g")
+# The flags of the profile go to both languages. The standard library is
+# for C++ alone: CMake also gives the flags of C++ to the link of whatever
+# has C++ in it, a shared library included.
+set(CMAKE_C_FLAGS {c_flags})
+set(CMAKE_CXX_FLAGS {cxx_flags})
 set(CMAKE_EXE_LINKER_FLAGS "-fuse-ld=lld")
 set(CMAKE_SHARED_LINKER_FLAGS "-fuse-ld=lld")
 set(CMAKE_CXX_STANDARD {cxx})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
 {lints}"""
@@ -40,13 +65,18 @@ target_link_libraries({target} PRIVATE {library})
 """
 
 
-def build(package: package_lib.Package) -> pathlib.Path | None:
-    """Builds the library and the binary of a package in the dev profile.
+def build(
+    package: package_lib.Package, profile: Profile
+) -> pathlib.Path | None:
+    """Builds the library and the binary of a package in a profile.
 
-    The output of the compiler goes to stderr.
+    The output of the compiler goes to stderr. Each profile has a build
+    directory of its own, and `compile_commands.json` in the package root is
+    left as a link to that of the profile built.
 
     Args:
         package: The package to build.
+        profile: The profile to build in.
 
     Returns:
         The path of the binary, or None if the package is a library alone.
@@ -68,7 +98,7 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
 
     # The binaries go to the output directory. What sacrist and CMake
     # generate stays in a directory that no package name can collide with.
-    output_dir = package.root / "build" / _PROFILE
+    output_dir = package.root / _BUILD_DIR / profile.value
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
     toolchain = toolchain_lib.check(
@@ -79,6 +109,10 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
+        c_flags=cmake.quoted(_PROFILE_FLAGS[profile]),
+        cxx_flags=cmake.quoted(
+            f"{_PROFILE_FLAGS[profile]} -stdlib={package.stdlib}"
+        ),
         cxx=package.cxx,
         output_dir=cmake.quoted(output_dir.as_posix()),
         path_flags=" ".join(
@@ -123,6 +157,10 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
             sys.stderr.write(configure.stdout)
             raise errors.SacristError("CMake could not configure the project")
 
+    # Linked before the build, so that clangd works on code that does not
+    # compile yet.
+    _link_compile_commands(package.root, build_dir / _COMPILE_COMMANDS)
+
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
     compile_and_link = subprocess.run(
@@ -165,6 +203,44 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
         f"-fmacro-prefix-map={root.as_posix()}/=",
         f"-fmacro-prefix-map={build_dir.as_posix()}/=",
     ]
+
+
+def _link_compile_commands(root: pathlib.Path, target: pathlib.Path) -> None:
+    """Points the `compile_commands.json` of a package root to a build.
+
+    The link is relative, so that it survives a move of the package. Only a
+    link that sacrist made is replaced: one that points into the build
+    directory of the package, whether its target still exists or not. Anything
+    else belongs to the user and is left alone, with a warning.
+
+    Args:
+        root: The package root.
+        target: The `compile_commands.json` that CMake wrote, below the root.
+    """
+    link = root / _COMPILE_COMMANDS
+    relative = target.relative_to(root)
+    if link.is_symlink():
+        current = pathlib.Path(os.readlink(link))
+        if current == relative:
+            return
+        # Compared as text, with no access to the file system: the target of
+        # a link of sacrist may be gone, after the build directory is deleted.
+        pointed = pathlib.Path(os.path.normpath(root / current))
+        made_by_sacrist = pointed.is_relative_to(root / _BUILD_DIR)
+    else:
+        made_by_sacrist = not link.exists()
+    if not made_by_sacrist:
+        print(
+            f"warning: {link} is not a link made by sacrist and was left "
+            "alone: clangd will not see the flags of this build",
+            file=sys.stderr,
+        )
+        return
+    # Replaced in one step: clangd may read the link at any moment.
+    temporary = root / f".{_COMPILE_COMMANDS}.{os.getpid()}"
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(relative)
+    temporary.replace(link)
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:

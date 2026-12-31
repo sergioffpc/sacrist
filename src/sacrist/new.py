@@ -24,6 +24,7 @@ int main() {
 
 _GITIGNORE = """\
 /build/
+/compile_commands.json
 """
 
 
