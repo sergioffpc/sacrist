@@ -56,6 +56,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
+{launcher}
 {lints}"""
 
 # The file that lists what the last build wrote to the output directory of
@@ -122,6 +123,9 @@ def build(
         output_dir=cmake.quoted(output_dir.as_posix()),
         path_flags=" ".join(
             cmake.quoted(flag) for flag in _path_flags(package.root, build_dir)
+        ),
+        launcher=_launcher_command(
+            _compiler_launcher(package.root, toolchain.ccache)
         ),
         lints=_compile_options(package.lints.flags),
     )
@@ -234,6 +238,64 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
         f"-fmacro-prefix-map={root.as_posix()}/=",
         f"-fmacro-prefix-map={build_dir.as_posix()}/=",
     ]
+
+
+def _compiler_launcher(
+    root: pathlib.Path, ccache: pathlib.Path | None
+) -> list[str] | None:
+    """Decides whether ccache runs the compiler, and with which settings.
+
+    ccache gets its settings as arguments, which count for that run only: the
+    directory, the configuration and the size limit of the cache stay those
+    of the user, and nothing is written to that configuration.
+
+    Args:
+        root: The root of the package.
+        ccache: The path of a ccache that can be used, or None without one.
+
+    Returns:
+        The command that goes before that of the compiler, or None if there
+        is no ccache or it cannot work in this root.
+    """
+    # ccache takes `:` in a path for the end of that path, in its settings
+    # and in the dependencies that the compiler lists.
+    if ccache is None or os.pathsep in root.as_posix():
+        return None
+    return [
+        ccache.as_posix(),
+        # Another checkout of the package gets the same results. ccache
+        # reads `$name` in a setting as an environment variable.
+        f"base_dir={root.as_posix().replace('$', '$$')}",
+        # Otherwise a change in a comment gets the object of the old source,
+        # whose debug information has the checksum of that source.
+        "depend_mode=true",
+        # A warning repeated from the cache names the file in this checkout.
+        "absolute_paths_in_stderr=true",
+    ]
+
+
+def _launcher_command(launcher: list[str] | None) -> str:
+    """Returns the CMake commands that set the launcher of the compilers.
+
+    The commands are part of the generated project, so a change of launcher
+    changes the project, and Ninja runs CMake again by itself. They cover
+    C++ and C, whether the package has C sources or not, and must come
+    before the targets.
+
+    Args:
+        launcher: The command that goes before that of a compiler, or None
+            for compilers that are run directly.
+
+    Returns:
+        The commands, or nothing without a launcher.
+    """
+    if launcher is None:
+        return ""
+    arguments = " ".join(cmake.quoted(argument) for argument in launcher)
+    return (
+        f"set(CMAKE_CXX_COMPILER_LAUNCHER {arguments})\n"
+        f"set(CMAKE_C_COMPILER_LAUNCHER {arguments})"
+    )
 
 
 def _link_compile_commands(root: pathlib.Path, target: pathlib.Path) -> None:
