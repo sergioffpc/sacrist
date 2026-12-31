@@ -16,8 +16,9 @@ rm -rf "$work"
 mkdir -p "$work"
 "${cmake[@]}" --version | head -1
 
-# What fuzztest_setup_fuzzing_flags sets in FuzzTest's own CMake, but here it
-# comes from the profile and reaches every library.
+# Based on fuzztest_setup_fuzzing_flags in FuzzTest's own CMake, but here the flags
+# come from the profile and reach every library. -O2 and the smaller debug
+# information are choices of this prototype.
 fuzz_flags="-O2 -gline-tables-only -fno-omit-frame-pointer -UNDEBUG"
 fuzz_flags+=" -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -DADDRESS_SANITIZER"
 fuzz_flags+=" -fsanitize=address -fsanitize-coverage=inline-8bit-counters"
@@ -115,6 +116,13 @@ wait
 instrumented() { # name
   local total asan coverage
   read -r total asan coverage < "$work/fuzz/$1.count"
+  # Every source is compiled with assertions and all the flags.
+  local flag commands=$work/fuzz/$1/compile_commands.json sources
+  sources=$(grep -c '"command":' "$commands")
+  ! grep -q -- '-DNDEBUG' "$commands" || return
+  for flag in $fuzz_flags; do
+    (($(grep '"command":' "$commands" | grep -c -- " $flag ") == sources)) || return
+  done
   # FuzzTest turns coverage off for its own code.
   ((total > 0 && asan == total && coverage > 0)) || [[ $1 == fuzztest && $asan == "$total" ]]
 }
@@ -126,13 +134,21 @@ uninstrumented() { # name
 echo; echo "== Instrumentation (objects, with ASan, with coverage)"
 for name in "${names[@]}"; do
   echo "        $name: plain $(< "$work/plain/$name.count"), fuzz $(< "$work/fuzz/$name.count")"
-  check "$name: every fuzz object has ASan" instrumented "$name"
+  check "$name: every fuzz object has ASan and all the flags" instrumented "$name"
   check "$name: no plain object is instrumented" uninstrumented "$name"
 done
 own_archives() { # profile
-  grep -oE '/[^ ():]+\.a' "$work/$1/target/fuzz_target.map" | sort -u | xargs realpath | sort -u \
-    | grep "^$out/" > "$work/$1/archives.txt"
-  ! grep -v "^$work/$1/" "$work/$1/archives.txt"
+  # The target's own archive has a path relative to its build directory.
+  (cd "$work/$1/target" \
+    && grep -oE '[^ ():]+\.a' fuzz_target.map | sort -u | xargs realpath | sort -u) \
+    > "$work/$1/archives.txt"
+  local library
+  # Not RE2: the linker takes nothing from it, because the target has no InRegexp.
+  for library in absl gtest fuzztest message; do
+    grep -q "^$work/$1/.*/lib$library" "$work/$1/archives.txt" || return
+  done
+  # What is left are the toolchain's own archives.
+  ! grep -v "^$work/$1/" "$work/$1/archives.txt" | grep -vE '/(libclang_rt\.[^/]*|libc_nonshared|libgcc[^/]*)\.a$'
 }
 check "the plain target only links plain archives" own_archives plain
 check "the fuzz target only links instrumented archives" own_archives fuzz
