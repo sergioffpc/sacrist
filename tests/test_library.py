@@ -701,3 +701,46 @@ def test_whole_archive_changes_nothing_in_a_header_only_library(
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout == "Hello, world!\n"
+
+
+def test_the_lints_apply_to_the_sources_of_the_library(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    # The unused variable is reported by the `all` warnings, and the unused
+    # parameter by the `extra` ones. Clang reports neither by default.
+    _write(
+        package,
+        "src/twice.cpp",
+        "int Twice(int value, int unused_parameter) {\n"
+        "  int unused_variable = 0;\n"
+        "  return 2 * value;\n"
+        "}\n",
+    )
+    _write(
+        package,
+        "src/thrice.c",
+        "int Thrice(int value) {\n"
+        "  int unused_variable = 0;\n"
+        "  return 3 * value;\n"
+        "}\n",
+    )
+
+    warned = helpers.sacrist("build", cwd=package)
+
+    assert warned.returncode == 0, warned.stderr
+    assert "twice.cpp:1" in warned.stderr
+    assert "[-Wunused-parameter]" in warned.stderr
+    assert "twice.cpp:2" in warned.stderr
+    assert "thrice.c:2" in warned.stderr
+    assert warned.stderr.count("[-Wunused-variable]") == 2
+
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write("\n[lints]\ndeny = true\n")
+    (package / "src" / "thrice.c").unlink()
+
+    denied = helpers.sacrist("build", cwd=package)
+
+    assert denied.returncode != 0
+    assert "twice.cpp:2" in denied.stderr
+    assert "[-Werror,-Wunused-variable]" in denied.stderr
