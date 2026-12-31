@@ -12,7 +12,7 @@ from sacrist import manifest as manifest_lib
 MANIFEST_NAME = "sacrist.toml"
 
 # The standard of a package whose manifest does not set one.
-DEFAULT_CXX = 20
+DEFAULT_CXX = 23
 
 # The standards that `cxx` accepts: those that CMake 3.25 knows.
 CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
@@ -80,7 +80,7 @@ class Package:
         name: The name of the package, of its library and of the binary
             that `src/main.cpp` is built as.
         edition: The edition, which decides what the presets mean.
-        cxx: The C++ standard, such as 20.
+        cxx: The C++ standard, such as 23.
         stdlib: The C++ standard library, "libstdc++" or "libc++".
         lints: The compiler warnings of the package's own code.
         lib_type: The type of the library, "static" or "shared".
