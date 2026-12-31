@@ -324,8 +324,8 @@ def _examine(
         if len(chosen.split()) > 1:
             return (
                 (
-                    f"{tool.variable} is set to `{chosen}`: it must be a single "
-                    f"program, without arguments. {tool.needed}"
+                    f"{tool.variable} is set to `{chosen}`: it must be a "
+                    f"single program, without arguments. {tool.needed}"
                 ),
                 None,
             )

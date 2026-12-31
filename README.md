@@ -200,7 +200,8 @@ before the program runs:
 ### Compiler cache
 
 When [ccache](https://ccache.dev) is in `PATH`, `sacrist build` and
-`sacrist run` compile through it, with nothing to configure. A build then takes
+`sacrist run` compile through it, with nothing to configure: C++ and C
+sources, in the `dev` and the `release` profile. A build then takes
 from the cache the objects that were already compiled from the same sources:
 after the `build` directory was deleted, or in another clone or worktree of the
 same package. Without ccache, the build is the same, only slower, and the
