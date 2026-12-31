@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+project(fetchcontent_find_args C CXX)
+include(FetchContent)
+FetchContent_Declare(fmt GIT_REPOSITORY https://github.com/fmtlib/fmt GIT_TAG 11.0.2 FIND_PACKAGE_ARGS)
+FetchContent_MakeAvailable(fmt)
