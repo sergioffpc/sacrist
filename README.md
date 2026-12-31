@@ -5,30 +5,61 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sergioffpc/sacrist/badge)](https://scorecard.dev/viewer/?uri=github.com/sergioffpc/sacrist)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-sacrist is a command-line build tool and package manager for C++ projects: a
-manifest, commands to build, test and benchmark, and git dependencies, without
-writing CMake by hand.
+sacrist is a command-line build tool and package manager for C++ projects.
+You write a short manifest and put your sources where sacrist expects them;
+it builds, runs and, as it grows, tests your code and fetches its
+dependencies, without a line of CMake written by hand.
 
-sacrist compiles nothing itself. It fetches the dependencies, generates a CMake
-project and has CMake build it, with Ninja and Clang.
+- [Why sacrist](#why-sacrist)
+- [Installation](#installation): [requirements](#requirements),
+  [installing](#installing), [updating](#updating),
+  [uninstalling](#uninstalling)
+- [Usage](#usage): [a first package](#a-first-package),
+  [commands](#commands), and one section for each thing sacrist does
+- [Contributing](#contributing), [Security](#security), [License](#license)
 
-**Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
-work for a package with a library, one or more binaries or both, in the `dev`
-and `release` profiles.
+## Why sacrist
 
-The design and the release plan are in [docs/design.md](docs/design.md).
+Starting a C++ project means writing a build before writing any code: which
+generator, which flags, where the outputs go, how the editor finds the
+compile commands, how a dependency is fetched and built. Every project
+answers these again, each a little differently, and none of the answers is
+what the project is about.
+
+sacrist answers them once:
+
+- **Convention instead of configuration.** `src/main.cpp` is the binary,
+  the rest of `src/` is the library, `include/<package>/` holds the public
+  headers. A source that is added is built; nothing is declared.
+- **One small manifest.** `sacrist.toml` says the name of the package, the
+  C++ standard and what differs from the defaults. A mistake in it is
+  reported with what is accepted, all mistakes at once.
+- **The same build everywhere.** sacrist sets every flag itself, ignores
+  `CXXFLAGS` and `LDFLAGS`, and makes the paths in the objects relative to the
+  package: two checkouts of a package produce the same objects, and share them
+  through ccache.
+- **One toolchain, checked.** Clang, lld, CMake and Ninja, tested before every
+  build that could be affected, with one message that names everything that
+  is missing or too old.
+
+sacrist compiles nothing itself. It generates a CMake project in `build/` and
+has CMake build it, with Ninja and Clang. It runs on Linux, on x86-64 and
+arm64; macOS is untested.
+
+**Status:** early development, not yet released. `sacrist new`,
+`sacrist build` and `sacrist run` work for a package with a library, one or
+more binaries or both, in the `dev` and `release` profiles. Dependencies,
+tests, workspaces and plugins are planned: the design and the release plan are
+in [docs/design.md](docs/design.md), and what changed is in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
-sacrist needs Python 3.11 or later. Install it from a clone of this repository,
-with [uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
+### Requirements
 
-```sh
-uv tool install .
-pipx install .
-```
-
-To build projects, it needs these tools:
+sacrist itself needs Python 3.11 or later, and one of
+[pipx](https://pipx.pypa.io) and [uv](https://docs.astral.sh/uv/) to install
+it. To build projects, it needs these tools:
 
 | Tool | Version | Where sacrist looks for it |
 | --- | --- | --- |
@@ -46,21 +77,130 @@ and `PATH` changes.
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
-## Usage
+On Debian and Ubuntu, the packages are `clang`, `lld`, `cmake` and
+`ninja-build`, with `libc++-dev` and `libc++abi-dev` for
+`stdlib = "libc++"`, and `ccache`. The `.devcontainer/` of this repository
+is a working environment with all of them.
+
+### Installing
+
+sacrist is not on PyPI yet: it is installed from this repository. Both ways
+below put a `sacrist` command in your `PATH` and keep sacrist in an
+environment of its own, apart from the Python packages of the system.
+
+With pipx, straight from GitHub:
 
 ```sh
-sacrist new hello     # creates hello/ with sacrist.toml, src/main.cpp and .gitignore
-cd hello
-sacrist build         # builds the binary in build/dev/
-sacrist run           # builds, then runs the binary
-sacrist run -- a b    # whatever follows -- goes to the program
-sacrist build --release   # builds the binary in build/release/
-sacrist run --release     # builds in release, then runs the binary
-sacrist run --bin tool    # runs one binary of a package that has several
+pipx install git+https://github.com/sergioffpc/sacrist
 ```
 
+With uv, from a clone:
+
+```sh
+git clone https://github.com/sergioffpc/sacrist
+uv tool install ./sacrist
+```
+
+uv cannot install from the URL: the repository uses SHA-256 object names,
+which the git cache of uv does not handle, and `uv tool install git+https://...`
+fails with "mismatched algorithms". pipx from a clone works too:
+`pipx install ./sacrist`.
+
+Check that it works:
+
+```sh
+sacrist --help
+```
+
+If the shell does not find `sacrist`, the directory of the tools is not in
+`PATH`: run `pipx ensurepath` or `uv tool update-shell`, and open a new shell.
+
+### Updating
+
+With pipx, when it was installed from GitHub:
+
+```sh
+pipx upgrade sacrist
+```
+
+From a clone, bring the clone up to date and install again:
+
+```sh
+git -C sacrist pull
+uv tool install --reinstall ./sacrist    # or: pipx install --force ./sacrist
+```
+
+An update may change the flags of a build, and then the next `sacrist build`
+of a package recompiles it. While the version is `0.X.Y`, an update may also
+refuse a manifest that the version before accepted:
+[CHANGELOG.md](CHANGELOG.md) says what changed.
+
+### Uninstalling
+
+```sh
+pipx uninstall sacrist      # if it was installed with pipx
+uv tool uninstall sacrist   # if it was installed with uv
+```
+
+That removes the command and its environment. sacrist keeps nothing else on
+the machine: no configuration and no cache of its own. What is left is in the
+packages it built, and is safe to delete:
+
+- the `build/` directory of each package;
+- the `compile_commands.json` link in the root of each package.
+
+The objects that ccache stored belong to ccache: `ccache --clear` empties its
+cache. The clone, if there is one, is an ordinary directory.
+
+## Usage
+
+### A first package
+
+```sh
+sacrist new hello
+cd hello
+sacrist run
+```
+
+`sacrist new hello` creates the directory `hello/` with a manifest, a source
+and a `.gitignore`:
+
+```
+hello/
+├── .gitignore
+├── sacrist.toml
+└── src/
+    └── main.cpp
+```
+
+`sacrist run` builds the package and runs its binary, which prints
+`Hello, world!`. The binary is `build/dev/hello`. From here, edit
+`src/main.cpp`, add sources beside it, and run again: only what changed is
+compiled.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `sacrist new <name>` | Creates the package `<name>` in a new directory of that name |
+| `sacrist build` | Builds the library and every binary of the package, in `build/dev/` |
+| `sacrist build --release` | Builds them optimized, in `build/release/` |
+| `sacrist run` | Builds, then runs the binary of the package |
+| `sacrist run -- a b` | Passes whatever follows `--` to the program |
+| `sacrist run --release` | Builds in release, then runs the binary |
+| `sacrist run --bin <name>` | Runs one binary of a package that has several |
+| `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
+
 `build` and `run` work from the package root and from any directory below it.
-`run` returns the exit code of the program.
+`run` returns the exit code of the program. A command that fails prints lines
+that start with `error:` and returns a status that is not zero.
+
+The sections below describe one thing each: [profiles](#profiles),
+[the standard and its library](#standard-and-standard-library),
+[the editor](#editor), [the library](#library), [binaries](#binaries),
+[the environment](#environment), [warnings](#warnings),
+[the manifest](#manifest), [debugging](#debugging) and
+[the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):
 its build fails on any compiler warning of a long list.
@@ -434,96 +574,10 @@ and the environment:
 
 `ccache --show-stats` shows the hits and `ccache --clear` empties the cache.
 
-## Development
+## Contributing
 
-The devcontainer has every tool. Run the tests, the type checker and the linter
-with uv, which creates the virtual environment on first use:
-
-```sh
-uv run pytest
-uv run mypy
-uv run ruff check
-uv run ruff format --check
-```
-
-The tests are end-to-end: they run the `sacrist` command line on packages
-created in temporary directories, and build them with the real toolchain.
-
-Enable the git hooks once per clone:
-
-```sh
-git config core.hooksPath .githooks
-```
-
-They require [Conventional Commits](https://www.conventionalcommits.org)
-messages and git flow: work happens in `feature/*`, `release/*` and `hotfix/*`,
-and `main` and `develop` only receive merge commits. The devcontainer enables
-them by itself.
-
-### Pull requests
-
-`main` and `develop` only change through pull requests. A ruleset on GitHub
-refuses a direct push to them, their deletion and a rewrite of their history,
-and only allows merge commits.
-
-1. Push the branch and open a pull request against `develop`.
-2. Have it reviewed, and resolve every review thread: GitHub does not merge a
-   pull request with an open one.
-3. Merge it with a merge commit, on GitHub or with `gh pr merge <number> --merge`.
-   Give the pull request a Conventional Commits title: GitHub uses it, followed
-   by the number of the pull request, as the message of the merge commit.
-
-### Conventions
-
-- Python code follows the
-  [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
-  ruff checks the part of it that a tool can check.
-- C++ code, including what `sacrist new` writes, follows the
-  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
-  with one exception: a header starts with `#pragma once` and has no include
-  guard. A guard's name is one more thing to invent, keep unique and rename
-  when the file moves.
-- Commit messages follow
-  [Conventional Commits](https://www.conventionalcommits.org).
-- Versions follow [Semantic Versioning](https://semver.org). While the version
-  is `0.X.Y`, any release may break compatibility, and a breaking change raises
-  the minor version. From `1.0.0` on, minor and patch versions keep
-  compatibility: `1.3.0` is compatible with `1.2.0`, and only a new major
-  version may break it. A breaking change is marked with `!` after the type of
-  its commit, as in `feat!:`.
-- [commitizen](https://commitizen-tools.github.io/commitizen/) writes
-  `CHANGELOG.md` and sets the version at each release, from the commit messages
-  since the last one. `feat` raises the minor version and is listed under
-  Added; `fix`, `perf` and `revert` raise the patch version and are listed
-  under Fixed, Changed and Removed. The other types are for changes that a user
-  cannot notice, and are left out, as are the merge commits: those that say
-  "merge", and those of GitHub, which end with the number of a pull request.
-  The description of a listed commit is the changelog entry, so write it for
-  the user.
-- Between releases, `CHANGELOG.md` has an "Unreleased" section. Nobody edits
-  the file: `uv run cz changelog` rewrites it from the commits, a release does
-  the same, and the "Changelog" job of CI shows the section as it stands on
-  `develop` after every merge.
-
-### Releases
-
-Releases follow git flow:
-
-1. See what the release would hold, and its version `X.Y.Z`:
-   `uv run cz bump --dry-run --yes`.
-2. Create `release/X.Y.Z` from `develop`.
-3. Run `uv run cz bump --yes`. It sets the version in `pyproject.toml` and
-   `uv.lock`, writes `CHANGELOG.md`, commits as `chore(release): X.Y.Z` and
-   tags that commit `vX.Y.Z`.
-4. Push the branch and the tag, and open two pull requests from the branch:
-   one against `main` and one against `develop`.
-5. Merge both, as in "Pull requests", and delete the branch.
-
-The tag is on the release commit, not on the merge into `main`, so that it is
-in the history of `develop` too: commitizen finds the last release through it.
-
-A fix to a released version goes the same way, in a `hotfix/X.Y.Z` branch
-created from `main`, with `uv run cz bump --yes --increment PATCH`.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to report a bug, how to set up a
+development environment, and the conventions that a change follows.
 
 ## Security
 

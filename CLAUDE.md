@@ -39,7 +39,7 @@ the release plan are in `docs/design.md`.
 - Do not edit `CHANGELOG.md` or the version by hand: commitizen writes both at
   a release, and `uv run cz changelog` rewrites the "Unreleased" section in
   between.
-- Releases follow the steps in the README, under "Releases".
+- Releases follow the steps in `CONTRIBUTING.md`, under "Releases".
 
 ## Agent skills
 
