@@ -14,16 +14,30 @@ The design and the release plan are in [docs/design.md](docs/design.md).
 
 ## Installation
 
-sacrist needs Python 3.11 or later and, to build projects, Clang, lld, CMake 3.25
-or later and Ninja. [ccache](https://ccache.dev) is optional: see
-[Compiler cache](#compiler-cache). Install sacrist from a clone of this
-repository, with [uv](https://docs.astral.sh/uv/) or with
-[pipx](https://pipx.pypa.io):
+sacrist needs Python 3.11 or later. Install it from a clone of this repository,
+with [uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
 
 ```sh
 uv tool install .
 pipx install .
 ```
+
+To build projects, it needs these tools:
+
+| Tool | Version | Where sacrist looks for it |
+| --- | --- | --- |
+| Clang | 19 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
+| lld | 19 or later | `ld.lld` beside Clang, or in `PATH` |
+| CMake | 3.25 or later | `cmake` in `PATH` |
+| Ninja | 1.11 or later | `ninja` in `PATH` |
+
+`sacrist build` and `sacrist run` check them first, and report in one message
+every tool that is missing, too old or does not answer. A check that passed is
+remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
+and `PATH` changes.
+
+[ccache](https://ccache.dev) is optional: see
+[Compiler cache](#compiler-cache).
 
 ## Usage
 
@@ -37,6 +51,17 @@ sacrist run -- a b    # whatever follows -- goes to the program
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
+
+### Environment
+
+- `CXX` chooses the C++ compiler, by a name in `PATH` or by a path, which may be
+  relative to the directory sacrist is started in. It has to be a single
+  program, without arguments, and it has to be Clang: any other compiler is an
+  error. `CC` is held to the same rules, although sacrist compiles no C yet.
+- `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
+  itself and warns when one of them is set.
+- Building with another compiler, or with a compiler that was replaced at the
+  same path, rebuilds the package from scratch.
 
 ### Warnings
 
@@ -132,8 +157,21 @@ git config core.hooksPath .githooks
 
 They require [Conventional Commits](https://www.conventionalcommits.org)
 messages and git flow: work happens in `feature/*`, `release/*` and `hotfix/*`,
-and `main` and `develop` only receive merge commits (`git merge --no-ff`). The
-devcontainer enables them by itself.
+and `main` and `develop` only receive merge commits. The devcontainer enables
+them by itself.
+
+### Pull requests
+
+`main` and `develop` only change through pull requests. A ruleset on GitHub
+refuses a direct push to them, their deletion and a rewrite of their history,
+and only allows merge commits.
+
+1. Push the branch and open a pull request against `develop`.
+2. Have it reviewed, and resolve every review thread: GitHub does not merge a
+   pull request with an open one.
+3. Merge it with a merge commit, on GitHub or with `gh pr merge <number> --merge`.
+   Give the pull request a Conventional Commits title: GitHub uses it, followed
+   by the number of the pull request, as the message of the merge commit.
 
 ### Conventions
 
@@ -155,8 +193,10 @@ devcontainer enables them by itself.
   since the last one. `feat` raises the minor version and is listed under
   Added; `fix`, `perf` and `revert` raise the patch version and are listed
   under Fixed, Changed and Removed. The other types are for changes that a user
-  cannot notice, and are left out, as are the merge commits. The description of
-  a listed commit is the changelog entry, so write it for the user.
+  cannot notice, and are left out, as are the merge commits: those that say
+  "merge", and those of GitHub, which end with the number of a pull request.
+  The description of a listed commit is the changelog entry, so write it for
+  the user.
 
 ### Releases
 
@@ -168,9 +208,9 @@ Releases follow git flow:
 3. Run `uv run cz bump --yes`. It sets the version in `pyproject.toml` and
    `uv.lock`, writes `CHANGELOG.md`, commits as `chore(release): X.Y.Z` and
    tags that commit `vX.Y.Z`.
-4. Merge the branch into `main` and into `develop`, each with
-   `git merge --no-ff`, and delete it.
-5. Push `main`, `develop` and the tag.
+4. Push the branch and the tag, and open two pull requests from the branch:
+   one against `main` and one against `develop`.
+5. Merge both, as in "Pull requests", and delete the branch.
 
 The tag is on the release commit, not on the merge into `main`, so that it is
 in the history of `develop` too: commitizen finds the last release through it.
