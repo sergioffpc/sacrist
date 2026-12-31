@@ -28,9 +28,6 @@
   "customizations": {
     "vscode": {
       "extensions": [
-        "anthropic.claude-code",
-        "llvm-vs-code-extensions.vscode-clangd",
-        "llvm-vs-code-extensions.lldb-dap",
         "ms-python.python",
         "tamasfe.even-better-toml"
       ]
