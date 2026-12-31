@@ -37,7 +37,8 @@ the release plan are in `docs/design.md`.
   major version may break it. Mark a breaking change with `!` after the type
   of the commit.
 - Do not edit `CHANGELOG.md` or the version by hand: commitizen writes both at
-  a release.
+  a release, and `uv run cz changelog` rewrites the "Unreleased" section in
+  between.
 - Releases follow the steps in the README, under "Releases".
 
 ## Agent skills
