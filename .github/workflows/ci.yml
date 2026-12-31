@@ -1,0 +1,50 @@
+# Runs the checks of the project on every pull request and on the two
+# long-lived branches.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Tests, types and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The image of the devcontainer, so that the tests meet the same Clang.
+    container:
+      image: docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      # The debugger needs ptrace and personality(2), as in the devcontainer.
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      # The toolchain that sacrist drives, as in .devcontainer/Dockerfile.
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            ca-certificates ccache clang clangd cmake curl git libc++-dev \
+            libc++abi-dev libclang-rt-dev lld lldb llvm ninja-build python3 \
+            python3-venv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the project
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check
+      - name: Format
+        run: uv run ruff format --check
+      - name: Types
+        run: uv run mypy
+      - name: Tests
+        run: uv run pytest
