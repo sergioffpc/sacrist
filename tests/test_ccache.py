@@ -33,8 +33,10 @@ int main() {
 }
 """
 
-# What the program prints after its greeting.
-_FILE_MACROS = "src/main.cpp\nsrc/greeting.h\n"
+# What the program prints: its greeting, and the `__FILE__` of its source and
+# of its header.
+_HELLO = "Hello\nsrc/main.cpp\nsrc/greeting.h\n"
+_GOODBYE = "Goodbye\nsrc/main.cpp\nsrc/greeting.h\n"
 
 
 @pytest.fixture(scope="module")
@@ -56,10 +58,8 @@ def path_with_ccache(
     tmp_path_factory: pytest.TempPathFactory, path_without_ccache: str
 ) -> str:
     """A `PATH` with ccache in it."""
-    ccache = shutil.which("ccache")
-    assert ccache, "these tests need ccache"
     programs = tmp_path_factory.mktemp("ccache-program")
-    (programs / "ccache").symlink_to(ccache)
+    (programs / "ccache").symlink_to(_real_ccache())
     return os.pathsep.join([str(programs), path_without_ccache])
 
 
@@ -121,6 +121,33 @@ def _objects(package: pathlib.Path) -> list[bytes]:
     return [file.read_bytes() for file in objects]
 
 
+def _real_ccache() -> str:
+    """Returns the path of the ccache of the machine that runs the tests."""
+    ccache = shutil.which("ccache")
+    assert ccache, "these tests need ccache"
+    return ccache
+
+
+def _ccache(option: str, env: dict[str, str] | None = None) -> str:
+    """Runs ccache with an option, and returns what it prints.
+
+    Args:
+        option: The option.
+        env: The environment that says where the cache is. Defaults to that
+            of the tests.
+
+    Returns:
+        The output of ccache.
+    """
+    return subprocess.run(
+        [_real_ccache(), option],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
 def _stats(env: dict[str, str] | None = None) -> dict[str, int]:
     """Returns the counters of ccache.
 
@@ -131,13 +158,7 @@ def _stats(env: dict[str, str] | None = None) -> dict[str, int]:
     Returns:
         The hits, whatever their kind, and the misses.
     """
-    printed = subprocess.run(
-        [shutil.which("ccache") or "ccache", "--print-stats"],
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    printed = _ccache("--print-stats", env)
     counters = {
         name: int(value)
         for name, value in (line.split("\t") for line in printed.splitlines())
@@ -151,11 +172,7 @@ def _stats(env: dict[str, str] | None = None) -> dict[str, int]:
 
 def _zero_stats() -> None:
     """Sets the counters of ccache back to zero, and keeps what it holds."""
-    subprocess.run(
-        [shutil.which("ccache") or "ccache", "--zero-stats"],
-        check=True,
-        capture_output=True,
-    )
+    _ccache("--zero-stats")
 
 
 def test_a_build_after_the_build_directory_is_deleted_comes_from_the_cache(
@@ -189,7 +206,7 @@ def test_a_second_worktree_gets_every_object_from_the_cache(
     printed = _run(second, env)
 
     assert _stats() == {"hits": len(objects), "misses": 0}
-    assert printed == "Hello\n" + _FILE_MACROS
+    assert printed == _HELLO
     # What came from the cache is what the second worktree would have built.
     from_the_cache = _objects(second)
     shutil.rmtree(second / "build")
@@ -207,7 +224,7 @@ def test_a_root_with_what_ccache_reads_as_a_variable_is_cached_all_the_same(
 
     shutil.rmtree(package / "build")
 
-    assert _run(package, env) == "Hello\n" + _FILE_MACROS
+    assert _run(package, env) == _HELLO
     assert _stats() == {"hits": 1, "misses": 1}
 
 
@@ -217,7 +234,7 @@ def test_a_root_with_the_separator_of_paths_is_built_without_ccache(
     env = _environment(path_with_ccache)
     package = _new_package(tmp_path / "a:b")
 
-    assert _run(package, env) == "Hello\n" + _FILE_MACROS
+    assert _run(package, env) == _HELLO
     assert _stats() == {"hits": 0, "misses": 0}
 
 
@@ -250,12 +267,12 @@ def test_a_changed_header_rebuilds_what_includes_it_after_a_cached_build(
     _build(package, env)
     shutil.rmtree(package / "build")
     _zero_stats()
-    assert _run(package, env) == "Hello\n" + _FILE_MACROS
+    assert _run(package, env) == _HELLO
     assert _stats() == {"hits": 1, "misses": 0}
 
     _write_greeting(package, "Goodbye")
 
-    assert _run(package, env) == "Goodbye\n" + _FILE_MACROS
+    assert _run(package, env) == _GOODBYE
     assert _stats() == {"hits": 1, "misses": 1}
 
 
@@ -287,7 +304,7 @@ def test_without_ccache_the_build_succeeds_and_says_nothing_about_it(
     printed = _build(package, env)
 
     assert "ccache" not in printed.replace(str(tmp_path), "").lower()
-    assert _run(package, env) == "Hello\n" + _FILE_MACROS
+    assert _run(package, env) == _HELLO
     assert _stats() == {"hits": 0, "misses": 0}
 
 
@@ -315,7 +332,7 @@ def test_ccache_disable_turns_the_cache_off(
 
     env = _environment(path_with_ccache, CCACHE_DISABLE="1")
 
-    assert _run(package, env) == "Hello\n" + _FILE_MACROS
+    assert _run(package, env) == _HELLO
     assert _stats() == {"hits": 0, "misses": 0}
 
 
@@ -342,7 +359,7 @@ def test_removing_ccache_takes_effect_on_the_next_build(
     _write_greeting(package, "Goodbye")
     env = _environment(path_without_ccache)
 
-    assert _run(package, env) == "Goodbye\n" + _FILE_MACROS
+    assert _run(package, env) == _GOODBYE
     assert _stats() == {"hits": 0, "misses": 0}
 
 
@@ -357,7 +374,7 @@ def test_the_cache_and_its_settings_are_those_of_the_user_configuration(
     recorder.write_text(
         "#!/bin/sh\n"
         f"printf '%s\\n' \"$@\" '' >> '{calls}'\n"
-        f"exec '{shutil.which('ccache')}' \"$@\"\n",
+        f"exec '{_real_ccache()}' \"$@\"\n",
         encoding="utf-8",
     )
     recorder.chmod(0o755)
