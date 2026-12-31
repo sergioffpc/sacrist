@@ -14,7 +14,9 @@ the release plan are in `docs/design.md`.
   they can.
 - C++ code, including what `sacrist new` writes and the sources in the tests,
   follows the
-  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
+  with one exception: a header starts with `#pragma once` and has no include
+  guard.
 - Tests are end-to-end: they run the `sacrist` command line on packages in
   temporary directories, with the real toolchain. Each feature has its own file
   in `tests/`, and `tests/helpers.py` holds what they share.
@@ -26,9 +28,9 @@ the release plan are in `docs/design.md`.
   `develop` with a merge commit. `main` only receives releases.
 - `main` and `develop` only change through pull requests: GitHub refuses a
   direct push. Push the branch, open a pull request, have it reviewed, resolve
-  every review thread, and merge it with
-  `gh pr merge <number> --merge --subject "<type>: merge <branch> into <base>"`.
-  Never merge into `main` or `develop` locally.
+  every review thread, and leave the merge to the maintainer. Give the pull
+  request a Conventional Commits title, which becomes the message of the merge
+  commit. Never merge into `main` or `develop` locally.
 - Versions follow [Semantic Versioning](https://semver.org). While the version
   is `0.X.Y`, any release may break compatibility. From `1.0.0` on, minor and
   patch versions keep it: `1.3.0` is compatible with `1.2.0`, and only a new

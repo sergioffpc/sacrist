@@ -65,6 +65,11 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
     return sources
 
 
+def has_c(sources: list[pathlib.Path]) -> bool:
+    """Returns whether any of the sources of a library is a C one."""
+    return any(source.suffix == ".c" for source in sources)
+
+
 def has_headers(package: package_lib.Package) -> bool:
     """Returns whether a package has a file in `include/` or below."""
     return any(p.is_file() for p in (package.root / "include").rglob("*"))
@@ -136,6 +141,7 @@ def cmake(
     package: package_lib.Package,
     sources: list[pathlib.Path],
     output_dir: pathlib.Path,
+    cc: pathlib.Path | None,
 ) -> str:
     """Returns the CMake code that defines the library of a package.
 
@@ -145,9 +151,13 @@ def cmake(
         package: The package.
         sources: The sources of the library.
         output_dir: The directory that the library is written to.
+        cc: The C compiler. It is only needed for a library with C sources.
 
     Returns:
         The CMake code.
+
+    Raises:
+        ValueError: The library has C sources and there is no C compiler.
     """
     name = _target(package)
     output = cmake_lib.quoted(output_dir.as_posix())
@@ -158,12 +168,10 @@ def cmake(
         lines.append(f"add_library({name} INTERFACE)")
         scope = "INTERFACE"
     else:
-        if any(source.suffix == ".c" for source in sources):
-            lines += cmake_lib.enable_c()
-        if package.lib_type == "shared":
-            lines.append(
-                'set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")'
-            )
+        if has_c(sources):
+            if cc is None:
+                raise ValueError("a library with C sources needs a C compiler")
+            lines += cmake_lib.enable_c(cc)
         lines.append(f"add_library({name} {package.lib_type.upper()}")
         lines += [
             f"  {cmake_lib.quoted(source.as_posix())}" for source in sources

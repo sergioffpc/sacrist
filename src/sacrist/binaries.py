@@ -150,7 +150,16 @@ def select(binaries: list[Binary], name: str | None) -> Binary:
     )
 
 
-def cmake(package: package_lib.Package, binaries: list[Binary]) -> str:
+def has_c(binaries: list[Binary]) -> bool:
+    """Returns whether any of the sources of the binaries is a C one."""
+    return any(library.has_c(list(binary.sources)) for binary in binaries)
+
+
+def cmake(
+    package: package_lib.Package,
+    binaries: list[Binary],
+    cc: pathlib.Path | None,
+) -> str:
     """Returns the CMake code that defines the binaries of a package.
 
     Each binary is linked to the library of the package, and includes its
@@ -159,14 +168,20 @@ def cmake(package: package_lib.Package, binaries: list[Binary]) -> str:
     Args:
         package: The package.
         binaries: The binaries.
+        cc: The C compiler. It is only needed for binaries with C sources.
 
     Returns:
         The CMake code.
+
+    Raises:
+        ValueError: A binary has C sources and there is no C compiler.
     """
     src = cmake_lib.quoted((package.root / "src").as_posix())
     lines = []
-    if any(s.suffix == ".c" for b in binaries for s in b.sources):
-        lines += ["", *cmake_lib.enable_c()]
+    if has_c(binaries):
+        if cc is None:
+            raise ValueError("a binary with C sources needs a C compiler")
+        lines += ["", *cmake_lib.enable_c(cc)]
     for binary in binaries:
         target = f"{package.name}.bin.{binary.name}"
         include = src

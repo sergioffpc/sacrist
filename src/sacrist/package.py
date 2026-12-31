@@ -14,6 +14,15 @@ MANIFEST_NAME = "sacrist.toml"
 # The standard of a package whose manifest does not set one.
 DEFAULT_CXX = 20
 
+# The standards that `cxx` accepts: those that CMake 3.25 knows.
+CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
+
+# The standard library of a package whose manifest does not set one.
+DEFAULT_STDLIB = "libstdc++"
+
+# The standard libraries that `stdlib` accepts.
+STDLIBS = (DEFAULT_STDLIB, "libc++")
+
 # The name ends up in file names and in CMake target names. No file that
 # sacrist or CMake generates has a name of this form with no extension.
 _PACKAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -41,6 +50,7 @@ class Package:
         name: The name of the package, of its library and of the binary
             that `src/main.cpp` is built as.
         cxx: The C++ standard, such as 20.
+        stdlib: The C++ standard library, "libstdc++" or "libc++".
         lints: The compiler warnings of the package's own code.
         lib_type: The type of the library, "static" or "shared".
         whole_archive: Whether each binary keeps every object of the static
@@ -51,6 +61,7 @@ class Package:
     root: pathlib.Path
     name: str
     cxx: int
+    stdlib: str
     lints: lints_lib.Lints
     lib_type: str = "static"
     whole_archive: bool = False
@@ -118,8 +129,18 @@ def load_package(start: pathlib.Path) -> Package:
     except errors.SacristError as error:
         raise errors.SacristError(f"{path}: {error}") from error
     cxx = package.get("cxx", DEFAULT_CXX)
-    if not isinstance(cxx, int) or isinstance(cxx, bool):
-        raise errors.SacristError(f"{path}: cxx must be a number, such as 20")
+    # A bool is an int, and 20.0 equals 20: neither is a standard.
+    if type(cxx) is not int or cxx not in CXX_STANDARDS:
+        raise errors.SacristError(
+            f"{path}: cxx is {cxx!r}, but must be one of "
+            f"{', '.join(map(str, CXX_STANDARDS))}"
+        )
+    stdlib = package.get("stdlib", DEFAULT_STDLIB)
+    if stdlib not in STDLIBS:
+        raise errors.SacristError(
+            f"{path}: stdlib is {stdlib!r}, but must be "
+            f"{' or '.join(map(repr, STDLIBS))}"
+        )
     try:
         lints = lints_lib.from_manifest(manifest.get("lints"))
     except errors.SacristError as error:
@@ -145,6 +166,7 @@ def load_package(start: pathlib.Path) -> Package:
         root=root,
         name=name,
         cxx=cxx,
+        stdlib=stdlib,
         lints=lints,
         lib_type=lib_type,
         whole_archive=whole_archive,
