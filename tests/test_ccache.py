@@ -153,16 +153,34 @@ def _new_package(parent: pathlib.Path) -> pathlib.Path:
     return package
 
 
-def _build(package: pathlib.Path, env: dict[str, str]) -> str:
-    """Builds a package, and returns what the build printed."""
-    built = helpers.sacrist("build", cwd=package, env=env)
+def _build(package: pathlib.Path, env: dict[str, str], *options: str) -> str:
+    """Builds a package, and returns what the build printed.
+
+    Args:
+        package: The root of the package.
+        env: The environment.
+        *options: Options of `sacrist build`, such as `--release`.
+
+    Returns:
+        The output of the build.
+    """
+    built = helpers.sacrist("build", *options, cwd=package, env=env)
     assert built.returncode == 0, built.stderr
     return built.stdout + built.stderr
 
 
-def _run(package: pathlib.Path, env: dict[str, str]) -> str:
-    """Builds and runs a package, and returns what the program printed."""
-    ran = helpers.sacrist("run", cwd=package, env=env)
+def _run(package: pathlib.Path, env: dict[str, str], *options: str) -> str:
+    """Builds and runs a package, and returns what the program printed.
+
+    Args:
+        package: The root of the package.
+        env: The environment.
+        *options: Options of `sacrist run`, such as `--release`.
+
+    Returns:
+        The output of the program.
+    """
+    ran = helpers.sacrist("run", *options, cwd=package, env=env)
     assert ran.returncode == 0, ran.stderr
     return ran.stdout
 
@@ -593,3 +611,164 @@ def test_a_setting_that_ccache_refuses_is_reported_by_ccache_itself(
     assert _warnings(built.stderr) == []
     _build(package, _environment(path_with_ccache))
     assert _stats() == {"hits": 0, "misses": 1}
+
+
+# A source in C alone: `new` is an identifier there, and a keyword in C++.
+_WORD_C = """\
+const char* Word(void) {
+  const char* new = "{word}";
+  return new;
+}
+"""
+
+_WORD_MAIN_CPP = """\
+#include <iostream>
+
+extern "C" const char* Word(void);
+
+int main() {
+  std::cout << Word() << "\\n";
+  return 0;
+}
+"""
+
+
+def _write_word(package: pathlib.Path, word: str) -> None:
+    """Writes the C source of a package, with the word that it returns."""
+    (package / "src" / "word.c").write_text(
+        _WORD_C.replace("{word}", word), encoding="utf-8"
+    )
+
+
+def _new_c_package(parent: pathlib.Path) -> pathlib.Path:
+    """Creates a package with a binary in C++ and a library source in C.
+
+    Args:
+        parent: The directory to create the package in.
+
+    Returns:
+        The root of the package.
+    """
+    package = _new_package(parent)
+    helpers.write_main(package, _WORD_MAIN_CPP)
+    _write_word(package, "one")
+    return package
+
+
+def test_a_c_source_comes_from_the_cache_too(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    package = _new_c_package(tmp_path)
+    assert _run(package, env) == "one\n"
+    # The source of the binary and that of the library.
+    assert _stats() == {"hits": 0, "misses": 2}
+
+    shutil.rmtree(package / "build")
+    _zero_stats()
+
+    assert _run(package, env) == "one\n"
+    assert _stats() == {"hits": 2, "misses": 0}
+
+
+def test_a_changed_c_source_is_compiled_again_after_a_cached_build(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    package = _new_c_package(tmp_path)
+    _build(package, env)
+    shutil.rmtree(package / "build")
+    _zero_stats()
+
+    _write_word(package, "two")
+
+    assert _run(package, env) == "two\n"
+    assert _stats() == {"hits": 1, "misses": 1}
+
+
+def test_a_release_build_in_a_second_checkout_comes_from_the_cache(
+    tmp_path: pathlib.Path, path_with_ccache: str, path_without_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    first = _new_package(tmp_path / "first")
+    second = _new_package(tmp_path / "some" / "where" / "second")
+    _build(first, env, "--release")
+    objects = _objects(first)
+    assert _stats() == {"hits": 0, "misses": len(objects)}
+
+    _zero_stats()
+    printed = _run(second, env, "--release")
+
+    assert _stats() == {"hits": len(objects), "misses": 0}
+    assert printed == _HELLO
+    assert not (second / "build" / "dev").exists()
+    # What came from the cache is what the second checkout would have built.
+    from_the_cache = _objects(second)
+    shutil.rmtree(second / "build")
+    _build(second, _environment(path_without_ccache), "--release")
+    assert from_the_cache == _objects(second)
+
+
+def test_the_profiles_do_not_get_the_objects_of_each_other(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    package = _new_package(tmp_path)
+    # `release` defines NDEBUG and `dev` does not.
+    helpers.write_main(
+        package,
+        "#include <iostream>\n"
+        "\n"
+        "int main() {\n"
+        "#ifndef NDEBUG\n"
+        '  std::cout << "dev\\n";\n'
+        "#else\n"
+        '  std::cout << "release\\n";\n'
+        "#endif\n"
+        "  return 0;\n"
+        "}\n",
+    )
+
+    assert _run(package, env) == "dev\n"
+    assert _run(package, env, "--release") == "release\n"
+    assert _stats() == {"hits": 0, "misses": 2}
+
+    shutil.rmtree(package / "build")
+    _zero_stats()
+
+    assert _run(package, env, "--release") == "release\n"
+    assert _run(package, env) == "dev\n"
+    assert _stats() == {"hits": 2, "misses": 0}
+
+
+def test_no_tool_is_asked_again_with_a_c_compiler_and_ccache_together(
+    tmp_path: pathlib.Path, path_without_ccache: str
+) -> None:
+    calls = tmp_path / "calls"
+    path = _path_with_a_ccache_that(
+        tmp_path, _recording(calls), path_without_ccache
+    )
+    # A C compiler that records what it is asked, then runs the real one.
+    asked = tmp_path / "asked"
+    cc = tmp_path / "clang"
+    cc.write_text(
+        "#!/bin/sh\n"
+        f"echo \"$1\" >> '{asked}'\n"
+        f"exec '{shutil.which('clang')}' \"$@\"\n",
+        encoding="utf-8",
+    )
+    cc.chmod(0o755)
+    env = _environment(path, CC=str(cc))
+    package = _new_c_package(tmp_path / "work")
+    assert _run(package, env) == "one\n"
+    assert _calls(calls).count(["--version"]) == 1
+    assert len(_compilations(calls)) == 2
+    questions = asked.read_text(encoding="utf-8").count("--version")
+    assert questions >= 1
+
+    _write_word(package, "two")
+
+    assert _run(package, env) == "two\n"
+    assert _calls(calls).count(["--version"]) == 1
+    assert len(_compilations(calls)) == 3
+    assert asked.read_text(encoding="utf-8").count("--version") == questions
