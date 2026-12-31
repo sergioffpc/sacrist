@@ -125,6 +125,13 @@ _CCACHE = _Tool(
 # None for a ccache that is not there or cannot be used.
 _CCACHE_VERSION = "ccache version"
 
+# The libraries of libc++, which a record keeps under these names. A record
+# without them is of a check that did not look for libc++.
+_LIBCXX_LIBRARIES = ("libc++.so", "libc++abi.so")
+
+# Builds only where the headers and the library of libc++ both are.
+_LIBCXX_PROGRAM = "#include <version>\nint main() { return 0; }\n"
+
 
 @dataclasses.dataclass(frozen=True)
 class Toolchain:
@@ -146,7 +153,10 @@ class Toolchain:
 
 
 def check(
-    record: pathlib.Path, build_dir: pathlib.Path, needs_c: bool
+    record: pathlib.Path,
+    build_dir: pathlib.Path,
+    needs_c: bool,
+    needs_libcxx: bool,
 ) -> Toolchain:
     """Checks that the tools sacrist builds with are there and supported.
 
@@ -169,6 +179,8 @@ def check(
             is removed when a compiler is not the recorded one.
         needs_c: Whether the build has C to compile. Without it, the C
             compiler is only checked when `CC` chooses one.
+        needs_libcxx: Whether the package has the strict preset and C++ to
+            compile with libc++. Without it, libc++ is not looked for.
 
     Returns:
         The tools to build with.
@@ -177,6 +189,8 @@ def check(
         errors.SacristError: A tool is missing, of a version that is not
             supported, does not answer or, for a compiler, is not Clang. The
             message lists every such tool.
+            So it is when `needs_libcxx` is set and Clang cannot build with
+            libc++.
     """
     paths = {tool: _locate(tool) for tool in (_CXX, _CMAKE, _NINJA)}
     cxx = paths[_CXX]
@@ -190,22 +204,38 @@ def check(
     # The compiler is what looks up the linker, and that takes running it.
     # As long as nothing else has changed, the linker is where it was.
     remembered = paths | {
-        _LLD: _recorded_path(recorded, _LLD),
+        _LLD: _recorded_path(recorded, _LLD.key),
         _CCACHE: ccache,
     }
-    if cxx is None or recorded != _identities(remembered):
+    expected = _identities(remembered)
+    if needs_libcxx:
+        for name in _LIBCXX_LIBRARIES:
+            expected[name] = _identity(_recorded_path(recorded, name))
+    if cxx is None or recorded != expected:
         problems = {tool: _problem(tool, path) for tool, path in paths.items()}
         if cxx is not None and problems[_CXX] is None:
-            paths[_LLD] = _linker_of(cxx)
+            # Clang looks beside itself and then in PATH, and that is how
+            # `-fuse-ld=lld` finds the linker.
+            paths[_LLD] = _answered_path(
+                cxx, f"-print-prog-name={_LLD.program}"
+            )
         else:
             paths[_LLD] = _locate(_LLD)
         problems[_LLD] = _problem(_LLD, paths[_LLD])
         found = [problem for problem in problems.values() if problem]
+        # Without a compiler and a linker, there is nothing to say of libc++.
+        if needs_libcxx and cxx and not (problems[_CXX] or problems[_LLD]):
+            found += filter(None, [_libcxx_problem(cxx)])
         if cxx is None or found:
             lines = "".join(f"\n  {problem}" for problem in found)
             raise errors.SacristError(f"the toolchain cannot build:{lines}")
         ccache_version = _usable_ccache_version(ccache)
         passed = _identities(paths | {_CCACHE: ccache})
+        if needs_libcxx:
+            for name in _LIBCXX_LIBRARIES:
+                passed[name] = _identity(
+                    _answered_path(cxx, f"-print-file-name={name}")
+                )
         compilers = [key for key in (_CXX.key, _CC.key) if key in passed]
         if recorded is None or any(
             recorded.get(key) != passed[key] for key in compilers
@@ -260,17 +290,47 @@ def _locate_cc(cxx: pathlib.Path | None) -> pathlib.Path | None:
     return _locate(_CC)
 
 
-def _linker_of(cxx: pathlib.Path) -> pathlib.Path | None:
-    """Returns the lld that a Clang links with, or None if it finds none.
+def _answered_path(cxx: pathlib.Path, question: str) -> pathlib.Path | None:
+    """Asks a Clang where it finds a program or a library.
 
-    Clang looks beside itself and then in `PATH`, and this asks it, because
-    that is how `-fuse-ld=lld` finds the linker.
+    Args:
+        cxx: The path of the C++ compiler.
+        question: The option that asks, such as `-print-prog-name=ld.lld`.
+
+    Returns:
+        The path that Clang answers with, or None if it finds none.
     """
-    answer = (
-        _output([str(cxx), f"-print-prog-name={_LLD.program}"]) or ""
-    ).strip()
-    # Clang answers with the bare name when it finds no such program.
+    answer = (_output([str(cxx), question]) or "").strip()
+    # Clang answers with the bare name when it finds nothing.
     return pathlib.Path(answer) if os.path.isabs(answer) else None
+
+
+def _libcxx_problem(cxx: pathlib.Path) -> str | None:
+    """Checks that a Clang can build with libc++.
+
+    Args:
+        cxx: The path of the C++ compiler, which passed the check, as its
+            linker did.
+
+    Returns:
+        What is wrong with libc++, for the user, or None if it can be used.
+    """
+    command = [str(cxx), "-stdlib=libc++", "-fuse-ld=lld", "-x", "c++", "-"]
+    built = _run([*command, "-o", os.devnull], _LIBCXX_PROGRAM)
+    if built is not None and built.returncode == 0:
+        return None
+    if built is None:
+        reason = f"`{cxx}` did not build with it in {_TIMEOUT} seconds"
+    else:
+        reason = f"`{cxx}` cannot build with it"
+        # The first mistake is the cause of the others.
+        if match := re.search(r"\berror: (.+)", built.stderr):
+            reason += f" ({match[1]})"
+    return (
+        f"libc++ is missing or incomplete: {reason}. The strict preset uses "
+        'libc++ unless [package] has `stdlib = "libstdc++"`. On Ubuntu 26.04, '
+        "the packages are `libc++-22-dev` and `libc++abi-22-dev`"
+    )
 
 
 def _usable_ccache_version(path: pathlib.Path | None) -> str | None:
@@ -381,10 +441,6 @@ def _examine(
 def _output(command: list[str]) -> str | None:
     """Runs a command that asks a tool about itself.
 
-    The command runs without the settings of ccache: ccache reads them
-    whatever it is asked, and refuses to answer when one is wrong. A check
-    is about the program, and ccache reports a wrong setting at each build.
-
     Args:
         command: The command.
 
@@ -392,14 +448,34 @@ def _output(command: list[str]) -> str | None:
         What the command prints, which is nothing if it cannot be run, or
         None if it does not finish in time.
     """
+    finished = _run(command)
+    return None if finished is None else finished.stdout
+
+
+def _run(
+    command: list[str], text: str = ""
+) -> subprocess.CompletedProcess[str] | None:
+    """Runs a command of a check.
+
+    The command runs without the settings of ccache: ccache reads them
+    whatever it is asked, and refuses to answer when one is wrong. A check
+    is about the program, and ccache reports a wrong setting at each build.
+
+    Args:
+        command: The command.
+        text: What the command reads from its standard input.
+
+    Returns:
+        The finished command, which printed nothing and failed if it cannot
+        be run, or None if it does not finish in time.
+    """
     try:
-        finished = subprocess.run(
+        return subprocess.run(
             command,
             check=False,
             env=_without_ccache_settings(os.environ),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            input=text,
+            capture_output=True,
             text=True,
             errors="replace",
             timeout=_TIMEOUT,
@@ -407,8 +483,7 @@ def _output(command: list[str]) -> str | None:
     except subprocess.TimeoutExpired:
         return None
     except OSError:
-        return ""
-    return finished.stdout
+        return subprocess.CompletedProcess(command, 127, "", "")
 
 
 def _without_ccache_settings(environment: os._Environ[str]) -> dict[str, str]:
@@ -443,19 +518,23 @@ def _identities(paths: dict[_Tool, pathlib.Path | None]) -> dict[str, Any]:
         "environment": {v: os.environ.get(v) for v in _READ_VARIABLES}
     }
     for tool, path in paths.items():
-        try:
-            if path is None:
-                raise FileNotFoundError
-            status = path.stat()
-            file = [str(path.resolve()), status.st_size, status.st_mtime_ns]
-        except OSError:
-            file = None
         identities[tool.key] = {
-            "path": None if path is None else str(path),
-            "file": file,
+            **_identity(path),
             "minimum": _dotted(tool.minimum),
         }
     return identities
+
+
+def _identity(path: pathlib.Path | None) -> dict[str, Any]:
+    """Returns what a record keeps of a file, or of None for no file."""
+    try:
+        if path is None:
+            raise FileNotFoundError
+        status = path.stat()
+        file = [str(path.resolve()), status.st_size, status.st_mtime_ns]
+    except OSError:
+        file = None
+    return {"path": None if path is None else str(path), "file": file}
 
 
 def _read(record: pathlib.Path) -> dict[str, Any] | None:
@@ -468,10 +547,10 @@ def _read(record: pathlib.Path) -> dict[str, Any] | None:
 
 
 def _recorded_path(
-    recorded: dict[str, Any] | None, tool: _Tool
+    recorded: dict[str, Any] | None, key: str
 ) -> pathlib.Path | None:
-    """Returns the path of a tool in a record, or None if it has none."""
-    entry = (recorded or {}).get(tool.key)
+    """Returns the path under a key of a record, or None if it has none."""
+    entry = (recorded or {}).get(key)
     path = entry.get("path") if isinstance(entry, dict) else None
     return pathlib.Path(path) if isinstance(path, str) else None
 

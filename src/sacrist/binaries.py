@@ -200,6 +200,11 @@ def has_c(binaries: list[Binary]) -> bool:
     return any(library.has_c(list(binary.sources)) for binary in binaries)
 
 
+def has_cxx(binaries: list[Binary]) -> bool:
+    """Returns whether any of the sources of the binaries is a C++ one."""
+    return any(library.has_cxx(list(binary.sources)) for binary in binaries)
+
+
 def cmake(
     package: package_lib.Package,
     binaries: list[Binary],
