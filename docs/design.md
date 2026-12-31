@@ -152,7 +152,7 @@ isolated build of each third-party library, in graph order
 CMake project generated in build/, with the sacrist packages only
         |
         v
-CMake + Ninja -> lib, bin, example, test, bench
+CMake + Ninja -> lib, bin, test, bench
 ```
 
 Third-party libraries are built in isolation and consumed with `find_package`.
@@ -172,13 +172,12 @@ my-project/
 │   └── bin/               # more binaries
 ├── tests/                 # integration tests
 ├── bench/
-├── examples/
 ├── cmake/                 # recipes: <dependency>.cmake
 └── build/                 # generated, not in git
 ```
 
-- In `tests/`, `bench/`, `examples/` and `src/bin/`, each file is a binary, and
-  so is each directory with a `main.cpp`.
+- In `tests/`, `bench/` and `src/bin/`, each file is a binary, and so is each
+  directory with a `main.cpp`.
 - Sources are `.cpp`, `.cc`, `.cxx` and `.c`. A `.cppm` is an error.
 - A public header outside `include/<package>/` is a warning. A hyphen in the
   package name becomes `_` in the directory.
@@ -659,7 +658,7 @@ before C++20 does not have.
 
 - GoogleTest and Google Benchmark are ordinary `[dev-dependencies]`, written by
   `sacrist new`. Nothing is bundled with the tool.
-- `for` limits a dev-dependency to `test`, `bench` or `example`.
+- `for` limits a dev-dependency to `test` or `bench`.
 - All `src/**/*_test.cpp` form one binary per package, with access to the private
   headers. The tests in `tests/` only see `include/`.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
@@ -737,7 +736,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `dev`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
-| 0.3 Tests | `[dev-dependencies]`, `test`, `bench`, `examples/` | The project created by `new` comes with a test and a benchmark that run |
+| 0.3 Tests | `[dev-dependencies]`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
 | 0.4 Transitive | provider, `deps`, `provides`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
