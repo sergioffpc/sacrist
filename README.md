@@ -67,25 +67,36 @@ devcontainer enables them by itself.
 - Python code follows the
   [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
   ruff checks the part of it that a tool can check.
+- C++ code, including what `sacrist new` writes, follows the
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
 - Commit messages follow
   [Conventional Commits](https://www.conventionalcommits.org).
 - Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a
-  minor version may break compatibility.
-- Every change that a user can notice goes into
-  [CHANGELOG.md](CHANGELOG.md), under `Unreleased`, in the branch that makes
-  the change.
+  breaking change raises the minor version.
+- [commitizen](https://commitizen-tools.github.io/commitizen/) writes
+  `CHANGELOG.md` and sets the version at each release, from the commit messages
+  since the last one. `feat` raises the minor version and is listed under
+  Added; `fix`, `perf` and `revert` raise the patch version and are listed
+  under Fixed, Changed and Removed. The other types are for changes that a user
+  cannot notice, and are left out, as are the merge commits. The description of
+  a listed commit is the changelog entry, so write it for the user.
 
 ### Releases
 
-Releases follow git flow. For a version `X.Y.Z`:
+Releases follow git flow:
 
-1. Create `release/X.Y.Z` from `develop`.
-2. Set the version in `pyproject.toml`, run `uv lock`, and in `CHANGELOG.md`
-   rename `Unreleased` to `[X.Y.Z] - <date>` and add an empty `Unreleased`
-   above it. Commit as `chore(release): X.Y.Z`.
-3. Merge the branch into `main` with `git merge --no-ff` and tag the merge
-   commit `vX.Y.Z`.
-4. Merge the branch into `develop` with `git merge --no-ff` and delete it.
+1. See what the release would hold, and its version `X.Y.Z`:
+   `uv run cz bump --dry-run --yes`.
+2. Create `release/X.Y.Z` from `develop`.
+3. Run `uv run cz bump --yes`. It sets the version in `pyproject.toml` and
+   `uv.lock`, writes `CHANGELOG.md`, commits as `chore(release): X.Y.Z` and
+   tags that commit `vX.Y.Z`.
+4. Merge the branch into `main` and into `develop`, each with
+   `git merge --no-ff`, and delete it.
+5. Push `main`, `develop` and the tag.
+
+The tag is on the release commit, not on the merge into `main`, so that it is
+in the history of `develop` too: commitizen finds the last release through it.
 
 A fix to a released version goes the same way, in a `hotfix/X.Y.Z` branch
-created from `main`.
+created from `main`, with `uv run cz bump --yes --increment PATCH`.

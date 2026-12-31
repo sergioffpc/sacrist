@@ -12,13 +12,19 @@ the release plan are in `docs/design.md`.
   `from sacrist import errors`), and docstrings with `Args:`, `Returns:` and
   `Raises:`. `uv run ruff check` and `uv run ruff format --check` enforce what
   they can.
-- Use Conventional Commits for commit messages.
+- C++ code, including what `sacrist new` writes and the sources in the tests,
+  follows the
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+- Use Conventional Commits for commit messages. The changelog is written from
+  them: `feat`, `fix`, `perf` and `revert` are the types that a user can
+  notice, and their description is the changelog entry, so write it for the
+  user. Give any other change another type.
 - Follow git flow: branch `feature/*` from `develop` and merge it back into
   `develop` with a merge commit. `main` only receives releases.
 - Versions follow [Semantic Versioning](https://semver.org). The version is in
   `pyproject.toml`.
-- Record every change that a user can notice in `CHANGELOG.md`, under
-  `Unreleased`, in the same branch as the change.
+- Do not edit `CHANGELOG.md` or the version by hand: commitizen writes both at
+  a release.
 - Releases follow the steps in the README, under "Releases".
 
 ## Agent skills

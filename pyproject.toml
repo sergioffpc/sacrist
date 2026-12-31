@@ -1,6 +1,6 @@
 [project]
 name = "sacrist"
-version = "0.1.0"
+version = "0.0.0"
 description = "A build tool and package manager for C++ projects"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,7 +14,12 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["mypy>=1.14", "pytest>=8", "ruff>=0.9"]
+dev = [
+    "commitizen>=4.21.3",
+    "mypy>=1.14",
+    "pytest>=8",
+    "ruff>=0.9",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -45,3 +50,33 @@ force-sort-within-sections = true
 [tool.ruff.lint.per-file-ignores]
 # Test functions are named after the behaviour they check.
 "tests/*" = ["D103"]
+
+# commitizen sets the version of a release from the commit messages since the
+# last one, and writes CHANGELOG.md from them.
+[tool.commitizen]
+name = "cz_customize"
+version_provider = "uv"
+tag_format = "v$version"
+annotated_tag = true
+major_version_zero = true
+update_changelog_on_bump = true
+bump_message = "chore(release): $new_version"
+
+[tool.commitizen.customize]
+# Only what a user can notice is listed. A git flow merge carries the type of
+# the branch it brings in, and is left out.
+changelog_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?!?: (?!merge )'
+commit_parser = '^(?P<change_type>feat|fix|perf|revert)(?:\((?P<scope>[^()]+)\))?(?P<breaking>!)?: (?P<message>.*)'
+change_type_order = ["Added", "Changed", "Removed", "Fixed"]
+bump_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?(!)?: (?!merge )'
+
+[tool.commitizen.customize.change_type_map]
+feat = "Added"
+perf = "Changed"
+revert = "Removed"
+fix = "Fixed"
+
+[tool.commitizen.customize.bump_map]
+'^\w+(\([^()]+\))?!:' = "MAJOR"
+"^feat" = "MINOR"
+"^(fix|perf|revert)" = "PATCH"
