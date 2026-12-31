@@ -229,8 +229,42 @@ helps when objects are gone or out of date: after a change of branch, after
 - Sharing between worktrees covers what is inside the workspace root. A `path`
   dependency outside it is cached too, but without guaranteed hits in another
   worktree.
-- Debug information has paths relative to the workspace root, with or without
-  ccache, so that installing ccache does not change the binaries.
+- Installing ccache does not change the binaries: the objects are identical with
+  and without it, and no path in them depends on the worktree.
+- To debug, lldb has to start in the workspace root, because the paths in the
+  debug information are relative. From elsewhere it needs
+  `settings set target.source-map . <root>`. Without it, lldb may show the source
+  of another worktree.
+- `__FILE__`, and with it the path in a GoogleTest failure, is relative to the
+  workspace root. For a file generated in the build directory, it is relative to
+  that directory.
+
+A prototype with two worktrees confirmed this with ccache 4.12.3 and Clang 21.
+ccache gets its settings on the command line of the launcher, so the user's
+configuration is not changed:
+
+- `base_dir=<root>`, to share results between worktrees.
+- `depend_mode=true`. By default, a change in a comment gets the old object, with
+  the checksum of the old source, and lldb warns about it.
+- `absolute_paths_in_stderr=true`, so that a warning repeated from the cache has
+  the full path in the current worktree.
+
+The compiler gets these flags in this order, with or without ccache. With
+`base_dir`, ccache turns CMake's absolute paths into paths relative to the build
+directory, and the flags map both forms to the same text. This is for a build
+directory in `<root>/build`; in a deeper one, `build` and `..` change to match:
+
+```
+-fdebug-compilation-dir=build
+-fdebug-prefix-map=<root>=..
+-fdebug-prefix-map=<root>/build/=
+-fmacro-prefix-map=../=
+-fmacro-prefix-map=<root>/=
+-fmacro-prefix-map=<root>/build/=
+```
+
+The build directory itself cannot be an include directory, or the objects differ
+without ccache. Generated headers go in a subdirectory.
 
 ## Packages and workspaces
 
@@ -373,9 +407,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 5. The exact specification of `sacrist.toml` and `sacrist.lock`.
 6. Which project to migrate in 0.8.
 7. Which version `sacrist install` belongs to.
-8. ccache between worktrees has not been tested. Before that part of 0.2, a
-   prototype with two worktrees should confirm the hits in `dev`, that Ninja
-   still notices changed headers when ccache rewrites paths, and that lldb finds
-   the sources through relative paths.
+8. The minimum version of ccache. Only 4.12.3 was tested, and support for
+   `-fdebug-compilation-dir` came in 4.11.
 9. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
    ctcache stores any result, crashes included.
