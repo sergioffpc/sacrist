@@ -14,14 +14,25 @@ The design and the release plan are in [docs/design.md](docs/design.md).
 
 ## Installation
 
-sacrist needs Python 3.11 or later and, to build projects, Clang, lld, CMake 3.25
-or later and Ninja. Install it from a clone of this repository, with
-[uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
+sacrist needs Python 3.11 or later. Install it from a clone of this repository,
+with [uv](https://docs.astral.sh/uv/) or with [pipx](https://pipx.pypa.io):
 
 ```sh
 uv tool install .
 pipx install .
 ```
+
+To build projects, it needs these tools:
+
+| Tool | Version | Where sacrist looks for it |
+| --- | --- | --- |
+| Clang | 19 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
+| lld | 19 or later | `ld.lld` beside Clang, or in `PATH` |
+| CMake | 3.25 or later | `cmake` in `PATH` |
+| Ninja | 1.11 or later | `ninja` in `PATH` |
+
+`sacrist build` and `sacrist run` check them first, and report in one message
+every tool that is missing or too old.
 
 ## Usage
 
@@ -35,6 +46,15 @@ sacrist run -- a b    # whatever follows -- goes to the program
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
+
+### Environment
+
+- `CXX` chooses the C++ compiler, by path or by a name in `PATH`. It has to be
+  Clang: any other compiler is an error. `CC` is held to the same rule, although
+  sacrist compiles no C yet.
+- `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
+  itself and warns when one of them is set.
+- Building with another compiler rebuilds the package from scratch.
 
 ## Development
 
