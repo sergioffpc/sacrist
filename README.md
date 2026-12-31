@@ -205,7 +205,10 @@ and only allows merge commits.
   [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
   ruff checks the part of it that a tool can check.
 - C++ code, including what `sacrist new` writes, follows the
-  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
+  with one exception: a header starts with `#pragma once` and has no include
+  guard. A guard's name is one more thing to invent, keep unique and rename
+  when the file moves.
 - Commit messages follow
   [Conventional Commits](https://www.conventionalcommits.org).
 - Versions follow [Semantic Versioning](https://semver.org). While the version

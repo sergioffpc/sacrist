@@ -8,8 +8,7 @@ import subprocess
 import helpers
 
 _GREETING_H = """\
-#ifndef HELLO_INCLUDE_HELLO_GREETING_H_
-#define HELLO_INCLUDE_HELLO_GREETING_H_
+#pragma once
 
 #include <string>
 
@@ -19,7 +18,6 @@ std::string Greeting();
 
 }  // namespace hello
 
-#endif  // HELLO_INCLUDE_HELLO_GREETING_H_
 """
 
 _GREETING_CC = """\
@@ -45,8 +43,7 @@ int main() {
 
 # A registry of names, and a main that prints whatever is in it.
 _REGISTRY_H = """\
-#ifndef HELLO_INCLUDE_HELLO_REGISTRY_H_
-#define HELLO_INCLUDE_HELLO_REGISTRY_H_
+#pragma once
 
 #include <string>
 #include <vector>
@@ -61,7 +58,6 @@ struct Registration {
 
 }  // namespace hello
 
-#endif  // HELLO_INCLUDE_HELLO_REGISTRY_H_
 """
 
 _REGISTRY_CC = """\
@@ -145,12 +141,7 @@ def test_sources_in_subdirectories_use_the_private_headers_in_src(
     _write(
         package,
         "src/words.h",
-        "#ifndef HELLO_SRC_WORDS_H_\n"
-        "#define HELLO_SRC_WORDS_H_\n"
-        "\n"
-        'inline constexpr char kWord[] = "private";\n'
-        "\n"
-        "#endif  // HELLO_SRC_WORDS_H_\n",
+        '#pragma once\n\ninline constexpr char kWord[] = "private";\n',
     )
     _write(
         package,
@@ -254,17 +245,14 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
     _write(
         package,
         "include/hello/answer.h",
-        "#ifndef HELLO_INCLUDE_HELLO_ANSWER_H_\n"
-        "#define HELLO_INCLUDE_HELLO_ANSWER_H_\n"
+        "#pragma once\n"
         "\n"
         "namespace hello {\n"
         "\n"
         "inline int Answer() { return 42; }\n"
         "int Question();\n"
         "\n"
-        "}  // namespace hello\n"
-        "\n"
-        "#endif  // HELLO_INCLUDE_HELLO_ANSWER_H_\n",
+        "}  // namespace hello\n",
     )
     helpers.write_main(
         package,
@@ -501,26 +489,18 @@ def test_main_uses_a_private_header_that_includes_another_from_src(
     _write(
         package,
         "src/numbers/seven.h",
-        "#ifndef HELLO_SRC_NUMBERS_SEVEN_H_\n"
-        "#define HELLO_SRC_NUMBERS_SEVEN_H_\n"
-        "\n"
-        "inline constexpr int kSeven = 7;\n"
-        "\n"
-        "#endif  // HELLO_SRC_NUMBERS_SEVEN_H_\n",
+        "#pragma once\n\ninline constexpr int kSeven = 7;\n",
     )
     # A header only finds this path if `src/` is searched: it is not next to
     # the header itself.
     _write(
         package,
         "src/sums/fourteen.h",
-        "#ifndef HELLO_SRC_SUMS_FOURTEEN_H_\n"
-        "#define HELLO_SRC_SUMS_FOURTEEN_H_\n"
+        "#pragma once\n"
         "\n"
         '#include "numbers/seven.h"\n'
         "\n"
-        "inline constexpr int kFourteen = kSeven + kSeven;\n"
-        "\n"
-        "#endif  // HELLO_SRC_SUMS_FOURTEEN_H_\n",
+        "inline constexpr int kFourteen = kSeven + kSeven;\n",
     )
     helpers.write_main(
         package,
