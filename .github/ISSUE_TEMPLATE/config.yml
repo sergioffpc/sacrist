@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/sergioffpc/sacrist/security/advisories/new
+    about: In private. Do not open a public issue for a vulnerability.
