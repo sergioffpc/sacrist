@@ -171,7 +171,6 @@ def cmake(
                 raise ValueError("a library with C sources needs a C compiler")
             lines += [
                 f"set(CMAKE_C_COMPILER {cmake_lib.quoted(cc.as_posix())})",
-                'set(CMAKE_C_FLAGS "${CMAKE_CXX_FLAGS}")',
                 "enable_language(C)",
             ]
         lines.append(f"add_library({name} {package.lib_type.upper()}")
