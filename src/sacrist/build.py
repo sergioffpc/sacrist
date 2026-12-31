@@ -116,10 +116,10 @@ def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
     Returns:
         The flags, in the order the compiler needs.
     """
-    down = build_dir.relative_to(root).as_posix()
-    up = "/".join(".." for _ in build_dir.relative_to(root).parts)
+    build = build_dir.relative_to(root)
+    up = "/".join(".." for _ in build.parts)
     return [
-        f"-fdebug-compilation-dir={down}",
+        f"-fdebug-compilation-dir={build.as_posix()}",
         f"-fdebug-prefix-map={root.as_posix()}={up}",
         f"-fdebug-prefix-map={build_dir.as_posix()}/=",
         f"-fmacro-prefix-map={up}/=",
