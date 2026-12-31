@@ -144,7 +144,9 @@ def load_package(start: pathlib.Path) -> Package:
             f"{' or '.join(map(repr, STDLIBS))}"
         )
     try:
-        edition = editions.check(package.get("edition", editions.DEFAULT))
+        edition = editions.check_edition(
+            package.get("edition", editions.DEFAULT)
+        )
         lints = lints_lib.from_manifest(manifest.get("lints"), edition)
     except errors.SacristError as error:
         raise errors.SacristError(f"{path}: {error}") from error

@@ -504,7 +504,9 @@ first build.
 - `deny` is true by default with a preset, and can be set to false.
 - `warnings` adds to the list: a name switches one more warning on, and a name
   that starts with `no-` switches one off. The compiler gets the names of the
-  manifest after those of the preset, and the later one wins.
+  manifest after those of the preset, and the later one wins. `everything`
+  and `no-everything` are refused beside a preset: they would replace the
+  fixed list by whatever the installed compiler has, or switch it all off.
 - A package without `[lints]`, or without `preset`, is built as before: `all`
   and `extra`, not as errors.
 - An unknown preset or edition is an error that lists the ones there are.
@@ -520,7 +522,7 @@ first build.
 | No use of uninitialized or dangling values | `uninitialized`, `sometimes-uninitialized`, `conditional-uninitialized`, `uninitialized-const-reference`, `dangling`, `dangling-gsl`, `dangling-capture`, `return-stack-address`, `null-dereference` |
 | `Option` instead of a null pointer | `nullability`, `nullability-completeness`, `nullable-to-nonnull-conversion` |
 | Bounds-checked access | `unsafe-buffer-usage`, `unsafe-buffer-usage-in-libc-call`, `array-bounds-pointer-arithmetic`, `vla`, `alloca` |
-| Data-race freedom | `thread-safety`, `thread-safety-beta`, `thread-safety-negative` |
+| Data-race freedom | `thread-safety`, `thread-safety-beta` |
 | `#[must_use]`, no shadowing surprises, no dead code | `unused-result`, `unused`, `shadow-all`, `unreachable-code-aggressive` |
 | No mutable global state at start-up or exit | `global-constructors`, `exit-time-destructors` |
 | Checked format strings | `format=2` |
@@ -585,7 +587,7 @@ with each Clang, and the list of an edition does not.
   default. The one group without a name is `-W` alone, an old spelling of
   `extra`.
 - A group is in the list when at least one of its warnings is not left out.
-  That is 1013 groups. `format=2` is one of them: to Clang it is a group that
+  That is 1011 groups. `format=2` is one of them: to Clang it is a group that
   holds `format`, `format-nonliteral` and `format-security`.
 - A group that is left out, but is inside a group of the list, is switched off
   after it, with its `no-` name. There are 16 of these.
@@ -599,14 +601,20 @@ with each Clang, and the list of an edition does not.
   project, and the compiler gets `@<file>`. The name of the file follows from
   what it holds, so that another list rebuilds the package. clangd reads
   response files too.
+- ccache reads the response file and takes its flags as if they were on the
+  command line. Tested with ccache 4.12.3: a file with the same name and
+  another list is compiled again, and a second checkout, where the file has
+  another path, gets its objects from the cache.
 
 The package that `sacrist new` writes builds without a warning under the list
 in every standard that `cxx` accepts.
 
 ### What is left out
 
-Only what contradicts another warning or a supported standard is left out, and
-what is not a warning at all. These are 109 groups:
+What contradicts another warning or a supported standard is left out, and so
+is what is not a warning at all. The last two rows are a decision of the
+maintainer, about warnings that a package cannot always satisfy. These are 111
+groups:
 
 | Left out | Why |
 | --- | --- |
@@ -621,16 +629,15 @@ what is not a warning at all. These are 109 groups:
 | `frame-larger-than`, `frame-larger-than=`, `large-by-value-copy` | They are settings, not warnings: each one takes a size, and `-Weverything` gives them none. The first two are an error without it, and the third stands for a limit of 64 bytes |
 | `module-build`, `module-import`, `module-include-translation`, `module-lock`, `module-map`, `module-validation`, `pass`, `pass-analysis`, `pass-missed`, `remark-backend-plugin`, `round-trip-cc1-args`, `sanitize-address`, `search-path-usage`, `sloc-usage` | They hold remarks, not warnings. Clang does not know them as `-W` flags, and `-Weverything` does not turn them on |
 | `abi`, `aggregate-return`, `at-protocol`, `auto-import`, `char-align`, `ctor-dtor-privacy`, `disabled-optimization`, `discard-qual`, `export-unnamed`, `format-y2k`, `future-compat`, `gnu-binary-literal`, `gnu-empty-initializer`, `gnu-offsetof-extensions`, `ignored-pragma-optimize`, `import`, `init-self`, `inline`, `invalid-pch`, `liblto`, `missing-format-attribute`, `nested-externs`, `nonportable-cfstrings`, `old-style-definition`, `overflow`, `preferred-type-bitfield-width`, `redundant-decls`, `return-std-move`, `sign-promo`, `strict-aliasing`, `strict-aliasing=0`, `strict-aliasing=1`, `strict-aliasing=2`, `strict-overflow`, `strict-overflow=0`, `strict-overflow=1`, `strict-overflow=2`, `strict-overflow=3`, `strict-overflow=4`, `strict-overflow=5`, `synth`, `unused-argument`, `volatile-register-var` | They hold nothing: Clang accepts the names, most of them for GCC's sake, and does nothing |
+| `weak-vtables` | It cannot be satisfied in header-only code, where a class with virtual functions has no source file to hold its key function |
+| `thread-safety-negative` | It asks for a negative capability on every function that takes a lock, which reaches every caller of that function |
+
+Either one can be switched on in a package, by its name in `warnings`.
 
 Nothing else was judged. Some of what is in the list is hard to satisfy and
 may have to be switched off in a package, with its `no-` name:
-
-- `weak-vtables` cannot be satisfied by a class with virtual functions in a
-  header-only library.
-- `unsafe-buffer-usage` suggests `std::span`, which a package in a standard
-  before C++20 does not have.
-- `thread-safety-negative` asks every function that takes a lock to say that
-  its caller does not hold it.
+`unsafe-buffer-usage` suggests `std::span`, which a package in a standard
+before C++20 does not have.
 
 ## Tests and benchmarks
 

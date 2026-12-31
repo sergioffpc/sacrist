@@ -55,7 +55,7 @@ def new_package(path: pathlib.Path) -> None:
             name=path.name,
             edition=editions.NEWEST,
             cxx=package_lib.DEFAULT_CXX,
-            preset=editions.PRESETS[0],
+            preset=editions.STRICT,
         ),
         encoding="utf-8",
     )

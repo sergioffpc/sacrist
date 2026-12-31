@@ -6,8 +6,11 @@ has comes with a new edition, and never changes an old one.
 
 from sacrist import errors
 
+# The preset that turns on nearly every warning of the compiler, as errors.
+STRICT = "strict"
+
 # The presets that `preset` in `[lints]` accepts.
-PRESETS = ("strict",)
+PRESETS = (STRICT,)
 
 # The strict list of the edition 2027: every warning group of Clang 21,
 # which is what `-Weverything` turns on there, except those that
@@ -335,7 +338,7 @@ _STRICT_2027_ON = """
     tcb-enforcement template-in-declaration-name tentative-definition-array
     tentative-definition-incomplete-type thread-safety
     thread-safety-analysis thread-safety-attributes thread-safety-beta
-    thread-safety-negative thread-safety-pointer thread-safety-precise
+    thread-safety-pointer thread-safety-precise
     thread-safety-reference thread-safety-reference-return
     thread-safety-verbose trigraphs type-limits type-safety
     typedef-redefinition typename-missing unable-to-open-stats-file
@@ -378,7 +381,7 @@ _STRICT_2027_ON = """
     vector-conversion vector-conversions vexing-parse visibility vla
     vla-cxx-extension vla-extension vla-extension-static-assert
     void-pointer-to-enum-cast void-pointer-to-int-cast void-ptr-dereference
-    wasm-exception-spec weak-template-vtables weak-vtables writable-strings
+    wasm-exception-spec weak-template-vtables writable-strings
     write-strings xor-used-as-pow zero-as-null-pointer-constant
     zero-length-array
 """
@@ -422,8 +425,8 @@ DEFAULT = EDITIONS[0]
 NEWEST = EDITIONS[-1]
 
 
-def check(edition: object) -> str:
-    """Checks the `edition` of a manifest.
+def check_edition(edition: object) -> str:
+    """Checks that the `edition` of a `[package]` table is an edition.
 
     Args:
         edition: The value in the manifest.
@@ -443,7 +446,7 @@ def check(edition: object) -> str:
 
 
 def check_preset(preset: object) -> str:
-    """Checks the `preset` of a `[lints]` table.
+    """Checks that the `preset` of a `[lints]` table is a preset.
 
     Args:
         preset: The value in the manifest.
@@ -474,7 +477,7 @@ def warnings(preset: str, edition: str) -> tuple[str, ...]:
         order the compiler needs: a name that starts with `no-` switches off
         part of what comes before it.
     """
-    return {"strict": _STRICT}[preset][edition]
+    return {STRICT: _STRICT}[preset][edition]
 
 
 def _listed(names: tuple[str, ...]) -> str:

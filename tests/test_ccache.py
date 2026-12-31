@@ -856,3 +856,84 @@ def test_the_sources_of_every_target_are_compiled_through_ccache(
         "src/bin/plain.c",
         "src/bin/third/main.cpp",
     }
+
+
+# Refused by `shorten-64-to-32` alone, of all the strict preset.
+_NARROWING_MAIN_CPP = """\
+namespace {
+
+int Narrow(long value) { return value; }
+
+}  // namespace
+
+int main() { return Narrow(0); }
+"""
+
+_STRICT_MANIFEST = (
+    '[package]\nname = "hello"\n\n[lints]\npreset = "strict"\ndeny = false\n'
+)
+
+
+def test_a_change_of_the_warnings_is_not_answered_from_the_cache(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    package = _new_package(tmp_path)
+    manifest = package / "sacrist.toml"
+    helpers.write_main(package, _NARROWING_MAIN_CPP)
+    manifest.write_text(_STRICT_MANIFEST, encoding="utf-8")
+    warned = _build(package, env)
+    assert "[-Wshorten-64-to-32]" in warned
+
+    # On top of the preset, in the manifest: another command line.
+    _zero_stats()
+    manifest.write_text(
+        _STRICT_MANIFEST + 'warnings = ["no-shorten-64-to-32"]\n',
+        encoding="utf-8",
+    )
+    switched_off = _build(package, env)
+
+    assert _stats() == {"hits": 0, "misses": 1}
+    assert "warning:" not in switched_off
+
+    # In the list of the preset itself, which the compiler reads from a
+    # file. sacrist names the file after what it holds, so here the file is
+    # changed behind its back, with the same name and the same source: only
+    # a ccache that reads the file can tell this from the first build.
+    manifest.write_text(_STRICT_MANIFEST, encoding="utf-8")
+    assert "[-Wshorten-64-to-32]" in _build(package, env)
+    (response,) = (package / "build").rglob("warnings-*.rsp")
+    with response.open("a", encoding="utf-8") as file:
+        # Not `no-shorten-64-to-32`: ccache puts what the file holds in
+        # place of it, and that would be the command of the build above.
+        file.write("-Wno-conversion\n")
+    (package / "src" / "main.cpp").touch()
+    _zero_stats()
+    compiled = subprocess.run(
+        ["ninja", "-C", package / "build" / "dev" / ".cmake" / "build"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    assert _stats() == {"hits": 0, "misses": 1}
+    assert "warning:" not in compiled.stdout + compiled.stderr
+
+
+def test_the_preset_comes_from_the_cache_in_a_second_checkout(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    first = _new_package(tmp_path / "first")
+    second = _new_package(tmp_path / "some" / "where" / "second")
+    for package in (first, second):
+        manifest = (package / "sacrist.toml").read_text(encoding="utf-8")
+        assert 'preset = "strict"' in manifest
+    _build(first, env)
+
+    _zero_stats()
+    _build(second, env)
+
+    assert _stats() == {"hits": 1, "misses": 0}

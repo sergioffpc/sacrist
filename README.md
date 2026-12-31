@@ -269,8 +269,14 @@ preset = "strict"
   warnings = ["no-global-constructors"]
   ```
 
+  Beside a preset, `warnings` refuses `everything` and `no-everything`: the
+  list of the preset is fixed, and what `-Weverything` means is not.
 - `deny = false` leaves the warnings of the preset as warnings. With a preset,
   the default is `true`.
+- Two warnings are left out of the list because a package cannot always
+  satisfy them, and can be switched on by name: `weak-vtables`, which
+  header-only code cannot pass, and `thread-safety-negative`, which reaches
+  every caller of a function that takes a lock.
 
 The preset is strict on purpose, and some ordinary code does not pass it. To
 read the arguments of the program, mark the one place that touches the raw

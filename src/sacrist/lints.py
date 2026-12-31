@@ -14,6 +14,10 @@ _WARNING_NAME = re.compile(r"[A-Za-z0-9#][A-Za-z0-9#+=._-]*")
 # Only `deny` decides that.
 _ERROR_SWITCH = re.compile(r"(no-)?error(=.*)?")
 
+# The names that switch every warning of the compiler on or off at once,
+# and with that the whole list of a preset.
+_EVERYTHING = re.compile(r"(no-)?everything")
+
 
 # The keys of the `[lints]` table.
 _KEYS = ("preset", "warnings", "deny")
@@ -27,21 +31,22 @@ class Lints:
     """The compiler warnings of a package.
 
     Attributes:
-        preset: The warnings of the preset of the package, in the order the
-            compiler needs. Empty without a preset.
+        preset_warnings: The names of the warnings that the preset of the
+            package turns on, in the order the compiler needs. Empty
+            without a preset.
         warnings: The names of the warnings of the manifest, without the
             `-W` of the flag. They come after those of the preset.
         deny: Whether a warning is an error.
     """
 
-    preset: tuple[str, ...] = ()
+    preset_warnings: tuple[str, ...] = ()
     warnings: tuple[str, ...] = _DEFAULT_WARNINGS
     deny: bool = False
 
     @property
     def preset_flags(self) -> tuple[str, ...]:
         """The flags of the preset, which the compiler gets first."""
-        return tuple(f"-W{name}" for name in self.preset)
+        return tuple(f"-W{name}" for name in self.preset_warnings)
 
     @property
     def flags(self) -> tuple[str, ...]:
@@ -82,10 +87,11 @@ def from_manifest(table: Any, edition: str) -> Lints:
                 + f" and '{_KEYS[-1]}'"
             )
 
-    preset: tuple[str, ...] = ()
+    preset = None
+    preset_warnings: tuple[str, ...] = ()
     if "preset" in table:
-        name = editions.check_preset(table["preset"])
-        preset = editions.warnings(name, edition)
+        preset = editions.check_preset(table["preset"])
+        preset_warnings = editions.warnings(preset, edition)
     default = () if preset else _DEFAULT_WARNINGS
     warnings = table.get("warnings", list(default))
     if not isinstance(warnings, list) or not all(
@@ -105,7 +111,16 @@ def from_manifest(table: Any, edition: str) -> Lints:
                 f"{name!r} cannot be in the warnings of [lints]: "
                 "deny decides whether the warnings are errors"
             )
-    deny = table.get("deny", bool(preset))
+        if preset and _EVERYTHING.fullmatch(name):
+            raise errors.SacristError(
+                f"{name!r} cannot be in the warnings of [lints] beside a "
+                f"preset: it would replace the list of {preset!r}, which is "
+                "fixed, by whatever the installed compiler has. Name the "
+                "warnings to switch on or off, or leave the preset out"
+            )
+    deny = table.get("deny", preset is not None)
     if not isinstance(deny, bool):
         raise errors.SacristError("deny in [lints] must be true or false")
-    return Lints(preset=preset, warnings=tuple(warnings), deny=deny)
+    return Lints(
+        preset_warnings=preset_warnings, warnings=tuple(warnings), deny=deny
+    )
