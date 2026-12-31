@@ -1,0 +1,540 @@
+"""End-to-end tests of a package with several binaries."""
+
+import pathlib
+import subprocess
+
+import helpers
+
+_GREETING_H = """\
+#ifndef HELLO_INCLUDE_HELLO_GREETING_H_
+#define HELLO_INCLUDE_HELLO_GREETING_H_
+
+#include <string>
+
+namespace hello {
+
+std::string Greeting();
+
+}  // namespace hello
+
+#endif  // HELLO_INCLUDE_HELLO_GREETING_H_
+"""
+
+_GREETING_CC = """\
+#include "hello/greeting.h"
+
+namespace hello {
+
+std::string Greeting() { return "Hello from the library!"; }
+
+}  // namespace hello
+"""
+
+# The main of a binary that says its name and what the library gives it.
+_LIBRARY_MAIN = """\
+#include <iostream>
+
+#include "hello/greeting.h"
+
+int main() {{
+  std::cout << "{name}: " << hello::Greeting() << "\\n";
+  return 0;
+}}
+"""
+
+# The main of a binary in a directory, with a source and a header of its own.
+_SERVER_MAIN = """\
+#include <iostream>
+
+#include "port.h"
+
+int main() {
+  std::cout << "server on port " << server::Port() << "\\n";
+  return 0;
+}
+"""
+
+_SERVER_PORT_H = """\
+#ifndef HELLO_SRC_BIN_SERVER_PORT_H_
+#define HELLO_SRC_BIN_SERVER_PORT_H_
+
+namespace server {
+
+int Port();
+
+}  // namespace server
+
+#endif  // HELLO_SRC_BIN_SERVER_PORT_H_
+"""
+
+_SERVER_PORT_CC = """\
+#include "port.h"
+
+namespace server {
+
+int Port() { return 8080; }
+
+}  // namespace server
+"""
+
+
+def _new_package(tmp_path: pathlib.Path, name: str = "hello") -> pathlib.Path:
+    """Creates a package with `sacrist new` and returns its root."""
+    created = helpers.sacrist("new", name, cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    return tmp_path / name
+
+
+def _write(package: pathlib.Path, path: str, content: str) -> None:
+    """Writes a file of a package, given its path from the root."""
+    file = package / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+
+
+def _main(text: str) -> str:
+    """Returns the main of a binary that prints a line of text."""
+    return (
+        "#include <iostream>\n"
+        "\n"
+        "int main() {\n"
+        f'  std::cout << "{text}\\n";\n'
+        "  return 0;\n"
+        "}\n"
+    )
+
+
+def _add_to_manifest(package: pathlib.Path, text: str) -> None:
+    """Adds text to the end of the manifest of a package."""
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(text)
+
+
+def _output(binary: pathlib.Path) -> str:
+    """Runs a built binary and returns what it prints."""
+    return subprocess.run(
+        [binary], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_each_file_in_src_bin_becomes_a_binary_with_its_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/admin-tool.cc", _main("I am the admin tool"))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "client") == "I am the client\n"
+    assert _output(dev / "admin-tool") == "I am the admin tool\n"
+    assert _output(dev / "hello") == "Hello, world!\n"
+
+
+def test_each_directory_in_src_bin_with_a_main_becomes_a_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/server/main.cpp", _SERVER_MAIN)
+    _write(package, "src/bin/server/port.h", _SERVER_PORT_H)
+    _write(package, "src/bin/server/port.cpp", _SERVER_PORT_CC)
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "server") == "server on port 8080\n"
+    # The other sources of the directory are part of that binary, and are
+    # not binaries themselves.
+    assert not (dev / "port").exists()
+    assert not (dev / "main").exists()
+
+
+def test_a_directory_in_src_bin_with_no_main_is_not_a_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/notes/draft.cpp", "this is not C++\n")
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert not (dev / "notes").exists()
+    assert not (dev / "draft").exists()
+
+
+def test_every_binary_is_linked_to_the_library_of_the_package(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "include/hello/greeting.h", _GREETING_H)
+    _write(package, "src/greeting.cpp", _GREETING_CC)
+    helpers.write_main(package, _LIBRARY_MAIN.format(name="main"))
+    _write(package, "src/bin/file.cpp", _LIBRARY_MAIN.format(name="file"))
+    _write(
+        package,
+        "src/bin/directory/main.cpp",
+        _LIBRARY_MAIN.format(name="directory"),
+    )
+    _write(package, "tools/declared.cpp", _LIBRARY_MAIN.format(name="declared"))
+    _add_to_manifest(
+        package, '\n[[bin]]\nname = "declared"\npath = "tools/declared.cpp"\n'
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "hello") == "main: Hello from the library!\n"
+    assert _output(dev / "file") == "file: Hello from the library!\n"
+    assert _output(dev / "directory") == "directory: Hello from the library!\n"
+    assert _output(dev / "declared") == "declared: Hello from the library!\n"
+
+
+def test_a_bin_table_declares_a_binary_outside_the_convention(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "tools/report.cpp", _main("I am the report"))
+    _add_to_manifest(
+        package, '\n[[bin]]\nname = "report"\npath = "tools/report.cpp"\n'
+    )
+
+    ran = helpers.sacrist("run", "--bin", "report", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am the report\n"
+    assert (package / "build" / "dev" / "report").is_file()
+
+
+def test_a_declared_binary_in_src_is_not_a_source_of_the_library(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/report.cpp", _main("I am the report"))
+    _add_to_manifest(
+        package, '\n[[bin]]\nname = "report"\npath = "src/report.cpp"\n'
+    )
+
+    # With the main of report in the library, hello would have two mains.
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "report") == "I am the report\n"
+    assert _output(dev / "hello") == "Hello, world!\n"
+    assert not (dev / "libhello.a").exists()
+
+
+def test_run_with_bin_runs_that_binary(tmp_path: pathlib.Path) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/server/main.cpp", _main("I am the server"))
+
+    client = helpers.sacrist("run", "--bin", "client", cwd=package)
+    server = helpers.sacrist("run", "--bin", "server", cwd=package)
+    hello = helpers.sacrist("run", "--bin", "hello", cwd=package)
+
+    assert client.returncode == 0, client.stderr
+    assert client.stdout == "I am the client\n"
+    assert server.returncode == 0, server.stderr
+    assert server.stdout == "I am the server\n"
+    assert hello.returncode == 0, hello.stderr
+    assert hello.stdout == "Hello, world!\n"
+
+
+def test_run_with_bin_gives_the_program_its_arguments_and_exit_code(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(
+        package,
+        "src/bin/echo.cpp",
+        "#include <iostream>\n"
+        "\n"
+        "int main(int argc, char** argv) {\n"
+        "  for (int i = 1; i < argc; ++i) {\n"
+        '    std::cout << argv[i] << "\\n";\n'
+        "  }\n"
+        "  return 3;\n"
+        "}\n",
+    )
+
+    ran = helpers.sacrist(
+        "run", "--bin", "echo", "--", "--bin", "x", cwd=package
+    )
+
+    assert ran.returncode == 3, ran.stderr
+    assert ran.stdout == "--bin\nx\n"
+
+
+def test_run_with_an_unknown_bin_fails_and_lists_the_binaries(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/server/main.cpp", _main("I am the server"))
+
+    ran = helpers.sacrist("run", "--bin", "cilent", cwd=package)
+
+    assert ran.returncode != 0
+    assert ran.stdout == ""
+    assert "Traceback" not in ran.stderr
+    error = ran.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "cilent" in error
+    assert "client, hello, server" in error
+
+
+def test_run_with_several_binaries_and_no_bin_fails_and_lists_them(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/server/main.cpp", _main("I am the server"))
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode != 0
+    assert ran.stdout == ""
+    assert "Traceback" not in ran.stderr
+    error = ran.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "--bin" in error
+    assert "client, hello, server" in error
+
+
+def test_run_with_one_binary_runs_it_whatever_its_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am the client\n"
+
+
+def test_two_binaries_with_the_same_name_are_an_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the file"))
+    _write(package, "src/bin/client/main.cpp", _main("I am the directory"))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    assert "Traceback" not in built.stderr
+    error = built.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "client" in error
+    assert "src/bin/client.cpp" in error
+    assert "src/bin/client/main.cpp" in error
+    assert not (package / "build" / "dev" / "client").exists()
+
+
+def test_a_binary_in_src_bin_named_as_the_package_clashes_with_main(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/hello.cpp", _main("I am another hello"))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    error = built.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "src/main.cpp" in error
+    assert "src/bin/hello.cpp" in error
+
+
+def test_a_declared_binary_named_as_another_is_an_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "tools/client.cpp", _main("I am the other client"))
+    _add_to_manifest(
+        package, '\n[[bin]]\nname = "client"\npath = "tools/client.cpp"\n'
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    error = built.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "src/bin/client.cpp" in error
+    assert "tools/client.cpp" in error
+
+
+def test_a_binary_does_not_stay_after_its_source_is_removed(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    dev = package / "build" / "dev"
+    assert (dev / "client").is_file()
+    (package / "src" / "bin" / "client.cpp").unlink()
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert not (dev / "client").exists()
+    assert (dev / "hello").is_file()
+
+
+def test_a_mistake_in_a_bin_table_is_refused(tmp_path: pathlib.Path) -> None:
+    mistakes = {
+        'bin = "tools/report.cpp"\n': "bin",
+        '[[bin]]\npath = "tools/report.cpp"\n': "name",
+        '[[bin]]\nname = "report"\n': "path",
+        '[[bin]]\nname = "my report"\npath = "tools/report.cpp"\n': "my report",
+        '[[bin]]\nname = "report"\npath = "tools/missing.cpp"\n': (
+            "tools/missing.cpp"
+        ),
+        '[[bin]]\nname = "report"\npath = "tools/a;b.cpp"\n': "';'",
+    }
+    for index, (text, mention) in enumerate(mistakes.items()):
+        package = _new_package(tmp_path, f"hello{index}")
+        _write(package, "tools/report.cpp", _main("I am the report"))
+        _write(package, "tools/a;b.cpp", _main("I am the report"))
+        (package / "sacrist.toml").write_text(
+            f'{text}\n[package]\nname = "hello{index}"\n', encoding="utf-8"
+        )
+
+        built = helpers.sacrist("build", cwd=package)
+
+        assert built.returncode != 0, text
+        assert "Traceback" not in built.stderr, text
+        error = built.stderr.strip().splitlines()
+        assert len(error) == 1, text
+        assert error[0].startswith("error: "), text
+        assert mention in error[0], text
+
+
+def test_a_file_in_src_bin_whose_name_cannot_name_a_binary_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/my tool.cpp", _main("I am the tool"))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    error = built.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "src/bin/my tool.cpp" in error
+
+
+def test_a_source_of_a_binary_with_a_path_cmake_cannot_carry_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/server/main.cpp", _main("I am the server"))
+    _write(package, "src/bin/server/a;b.cpp", "")
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode != 0
+    error = built.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "src/bin/server/a;b.cpp" in error
+    assert "';'" in error
+
+
+def test_a_package_with_binaries_in_src_bin_alone_builds(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "client") == "I am the client\n"
+    assert not (dev / "hello").exists()
+
+
+def test_a_bin_table_with_the_path_of_a_found_binary_gives_it_its_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/server/main.cpp", _SERVER_MAIN)
+    _write(package, "src/bin/server/port.h", _SERVER_PORT_H)
+    _write(package, "src/bin/server/port.cpp", _SERVER_PORT_CC)
+    _add_to_manifest(
+        package,
+        '\n[[bin]]\nname = "hello-cli"\npath = "src/main.cpp"\n'
+        '\n[[bin]]\nname = "hellod"\npath = "src/bin/server/main.cpp"\n',
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    dev = package / "build" / "dev"
+    assert _output(dev / "hello-cli") == "Hello, world!\n"
+    assert _output(dev / "hellod") == "server on port 8080\n"
+    assert not (dev / "hello").exists()
+    assert not (dev / "server").exists()
+
+
+def test_a_c_source_in_src_bin_becomes_a_binary(tmp_path: pathlib.Path) -> None:
+    package = _new_package(tmp_path)
+    _write(
+        package,
+        "src/bin/plain.c",
+        "#include <stdio.h>\n"
+        "\n"
+        "int main(void) {\n"
+        '  puts("I am written in C");\n'
+        "  return 0;\n"
+        "}\n",
+    )
+
+    ran = helpers.sacrist("run", "--bin", "plain", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am written in C\n"
+
+
+def test_tests_and_hidden_files_in_src_bin_are_not_binaries(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/client_test.cpp", "this is not C++\n")
+    _write(package, "src/bin/.draft.cpp", "this is not C++\n")
+    _write(package, "src/bin/notes.txt", "this is not C++\n")
+
+    ran = helpers.sacrist("run", "--bin", "cilent", cwd=package)
+
+    assert ran.returncode != 0
+    assert "(available: client, hello)" in ran.stderr
+
+
+def test_run_in_a_package_with_no_binary_says_where_binaries_go(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+    _write(package, "src/greeting.cpp", _GREETING_CC)
+    _write(package, "include/hello/greeting.h", _GREETING_H)
+
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert ran.returncode != 0
+    error = ran.stderr.strip().splitlines()[-1]
+    assert error.startswith("error: ")
+    assert "no binary" in error
+    assert "src/main.cpp" in error
+    assert "src/bin/" in error
+    assert "[[bin]]" in error

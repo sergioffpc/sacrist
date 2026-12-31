@@ -1,6 +1,7 @@
 """A sacrist package: its root directory and its manifest."""
 
 import dataclasses
+import os
 import pathlib
 import re
 import tomllib
@@ -19,6 +20,19 @@ _PACKAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 
 
 @dataclasses.dataclass(frozen=True)
+class DeclaredBinary:
+    """A binary that a `[[bin]]` table of the manifest declares.
+
+    Attributes:
+        name: The name of the binary.
+        path: The source with its `main`.
+    """
+
+    name: str
+    path: pathlib.Path
+
+
+@dataclasses.dataclass(frozen=True)
 class Package:
     """A package, as its manifest describes it.
 
@@ -30,6 +44,7 @@ class Package:
         lib_type: The type of the library, "static" or "shared".
         whole_archive: Whether the binary keeps every object of the static
             library, and not only those that something refers to.
+        bins: The binaries that the manifest declares.
     """
 
     root: pathlib.Path
@@ -38,6 +53,7 @@ class Package:
     lints: lints_lib.Lints
     lib_type: str = "static"
     whole_archive: bool = False
+    bins: tuple[DeclaredBinary, ...] = ()
 
     @property
     def main(self) -> pathlib.Path:
@@ -45,18 +61,19 @@ class Package:
         return self.root / "src" / "main.cpp"
 
 
-def check_name(name: str) -> None:
-    """Checks that a name can name a package.
+def check_name(name: str, kind: str = "package") -> None:
+    """Checks that a name can name a package or a binary.
 
     Args:
         name: The name to check.
+        kind: What the name is for, "package" or "binary".
 
     Raises:
         errors.SacristError: The name is not valid.
     """
     if not _PACKAGE_NAME.fullmatch(name):
         raise errors.SacristError(
-            f"{name!r} is not a valid package name: "
+            f"{name!r} is not a valid {kind} name: "
             "use letters, digits, '-' and '_', starting with a letter"
         )
 
@@ -119,6 +136,10 @@ def load_package(start: pathlib.Path) -> Package:
         raise errors.SacristError(
             f"{path}: whole-archive in [lib] must be true or false"
         )
+    try:
+        bins = _declared_binaries(manifest.get("bin", []), root)
+    except errors.SacristError as error:
+        raise errors.SacristError(f"{path}: {error}") from error
     return Package(
         root=root,
         name=name,
@@ -126,4 +147,43 @@ def load_package(start: pathlib.Path) -> Package:
         lints=lints,
         lib_type=lib_type,
         whole_archive=whole_archive,
+        bins=bins,
     )
+
+
+def _declared_binaries(
+    tables: object, root: pathlib.Path
+) -> tuple[DeclaredBinary, ...]:
+    """Reads the `[[bin]]` tables of a manifest.
+
+    Args:
+        tables: The value of `bin` in the manifest.
+        root: The root of the package, which the paths are relative to.
+
+    Returns:
+        The binaries, in the order of the manifest.
+
+    Raises:
+        errors.SacristError: `bin` is not an array of tables, or a table has
+            no valid name or no path.
+    """
+    if not isinstance(tables, list) or not all(
+        isinstance(table, dict) for table in tables
+    ):
+        raise errors.SacristError(
+            "bin must be an array of tables, as in [[bin]]"
+        )
+    binaries = []
+    for table in tables:
+        name = table.get("name")
+        if not isinstance(name, str):
+            raise errors.SacristError("[[bin]] needs a name")
+        check_name(name, "binary")
+        path = table.get("path")
+        if not isinstance(path, str) or not path:
+            raise errors.SacristError(f"[[bin]] {name} needs a path")
+        # The path is compared with those of the sources found in src/.
+        binaries.append(
+            DeclaredBinary(name, pathlib.Path(os.path.normpath(root / path)))
+        )
+    return tuple(binaries)

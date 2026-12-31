@@ -5,6 +5,7 @@ import os
 import pathlib
 import sys
 
+from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
 from sacrist import errors, new
 from sacrist import package as package_lib
@@ -40,10 +41,15 @@ def main(argv: list[str] | None = None) -> int:
         "path", type=pathlib.Path, help="the directory to create"
     )
     commands.add_parser("build", help="build the package")
-    commands.add_parser(
+    run_parser = commands.add_parser(
         "run",
         help="build the package and run its binary; "
         "arguments after -- go to the program",
+    )
+    run_parser.add_argument(
+        "--bin",
+        metavar="<name>",
+        help="the binary to run, when the package has several",
     )
     args = parser.parse_args(argv)
     if program_args and args.command != "run":
@@ -55,14 +61,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "build":
             build_lib.build(package_lib.load_package(pathlib.Path.cwd()))
         elif args.command == "run":
-            binary = build_lib.build(
-                package_lib.load_package(pathlib.Path.cwd())
-            )
-            if binary is None:
-                raise errors.SacristError(
-                    "the package has no binary to run: "
-                    "src/main.cpp does not exist"
-                )
+            package = package_lib.load_package(pathlib.Path.cwd())
+            # A binary that cannot be chosen fails before anything is built.
+            name = binaries_lib.select(package, args.bin)
+            binary = build_lib.build(package)[name]
             # The program replaces sacrist, so its exit code and its signals
             # reach the caller as they are.
             sys.stdout.flush()
