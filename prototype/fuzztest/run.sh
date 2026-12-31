@@ -78,10 +78,12 @@ wait "$googletest_pid"
 with_recipe fuzztest "$absl;$re2;$gtest" "absl;re2;GTest"
 echo "ok    Abseil and GoogleTest installed, RE2 and FuzzTest built by their recipes"
 
-no_network() { ! unshare --map-root-user --net git ls-remote -q https://github.com/google/re2 HEAD 2>/dev/null >&2; }
-check "control: the configure steps really had no network" no_network
+no_network() {
+  [[ $(unshare --map-root-user --net cat /proc/net/dev | grep -oE '^ *[^ |]+:' | tr -d ' ') == lo: ]]
+}
+check "control: the configure steps only had a loopback interface" no_network
 nothing_fetched() {
-  [[ ! -e $work/fuzztest/_deps ]] && ! grep -q '^fuzztest: .*FetchContent' "$work/requests.txt"
+  [[ ! -e $work/fuzztest/_deps ]] && ! grep -q '^fuzztest_recipe: .*FetchContent' "$work/requests.txt"
 }
 check "FuzzTest did not use FetchContent" nothing_fetched
 # FuzzTest's own CMakeLists.txt, with its other three dependencies declared.
@@ -92,6 +94,13 @@ without_recipe_stops() {
 }
 check "control: without the recipe, FuzzTest stops at ANTLR" without_recipe_stops
 check "RE2 and FuzzTest were not installed" test ! -e "$prefix/re2" -a ! -e "$prefix/fuzztest"
+
+configures_again() { # name
+  "${cmake[@]}" "$work/$1" > "$work/$1-again.log" 2>&1 \
+    && ninja -C "$work/$1" -n | grep -q 'no work to do'
+}
+check "RE2 configures a second time with nothing to rebuild" configures_again re2
+check "FuzzTest configures a second time with nothing to rebuild" configures_again fuzztest
 
 echo; echo "== Fuzz target in unit-test mode"
 build target target "$absl;$re2;$gtest;$fuzztest" all
@@ -117,10 +126,14 @@ own_copy() { # archive...
   [[ -s $work/symbols.txt ]] && grep -E ' [TDBR] (absl|testing)::' "$work/symbols.txt" > "$work/copies.txt"
 }
 mapfile -t recipe_archives < <(find "$work/re2" "$work/fuzztest" -name '*.a')
-no_own_copy() { ! own_copy "${recipe_archives[@]}"; }
+no_own_copy() {
+  ((${#recipe_archives[@]} > 1)) && ! own_copy "${recipe_archives[@]}" && [[ -s $work/symbols.txt ]]
+}
 check "RE2 and FuzzTest contain no copy of their own" no_own_copy
 check "control: the same search finds Abseil in its own archive" \
   own_copy "$(find "$prefix/abseil" -name libabsl_strings.a)"
+nothing_shared() { ! ldd "$work/target/fuzz_target" | grep -E 'absl|gtest|gmock|re2|fuzztest'; }
+check "none of the libraries is linked as a shared one" nothing_shared
 one_header() { # header prefix
   ninja -C "$work/target" -t deps | grep -oE "/.*/$1\$" | xargs realpath | sort -u > "$work/headers.txt"
   [[ $(wc -l < "$work/headers.txt") == 1 ]] && grep -q "^$2/" "$work/headers.txt"

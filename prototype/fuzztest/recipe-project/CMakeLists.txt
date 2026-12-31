@@ -5,7 +5,9 @@
 #   PROTO_USES    packages that the library links against
 #   <name>_SOURCE_DIR
 cmake_minimum_required(VERSION 3.25)
-project(${PROTO_NAME} C CXX)
+# Not project(${PROTO_NAME}): that would set <name>_SOURCE_DIR to this directory,
+# and the recipe would get it from the second configure on.
+project(${PROTO_NAME}_recipe C CXX)
 
 # Sets <out> to every library target in this project.
 function(proto_library_targets out)

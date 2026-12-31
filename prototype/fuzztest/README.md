@@ -28,7 +28,8 @@ CMAKE="uvx cmake@3.25" WORK=work-3.25 ./run.sh
   that turns `.g4` files into headers for the `InGrammar` domains. FuzzTest's root
   `CMakeLists.txt` fetches it always, with no option to turn it off, so the recipe
   skips that file and adds the library directories itself. What is lost is
-  generating new grammars, including the JSON one that ships with FuzzTest.
+  generating headers from grammars, including the JSON one that ships with
+  FuzzTest. `InGrammar` still works with a header that is already generated.
 - **The recipe depends on FuzzTest's internal layout:** four directories and two
   helper files. The layout does change: after the 2026-06-29 release, `main` added
   `framework_shared/`, so the recipe has to be revised when FuzzTest is updated.
@@ -37,12 +38,18 @@ CMAKE="uvx cmake@3.25" WORK=work-3.25 ./run.sh
 - **Exported names need help from the recipe.** FuzzTest calls its targets
   `fuzztest_<x>` and only the aliases are `fuzztest::<x>`. Aliases are not exported,
   so the recipe sets `EXPORT_NAME`. Otherwise the rule in the design would give
-  `fuzztest::fuzztest_<x>`.
+  `fuzztest::fuzztest_<x>`. To do so it calls `proto_library_targets`, a function of
+  the generated project: sacrist has to offer something like it to recipes, or
+  handle such prefixes itself.
+- **The generated project cannot have the package's name.** `project(<name>)` sets
+  `<name>_SOURCE_DIR`, the variable that recipes use, to its own directory. The
+  first configure works and the second one breaks.
 - **A recipe's dependencies have to reach its config file.** The generated
   `<name>-config.cmake` calls `find_dependency` for each one, or the exported
   targets refer to targets that do not exist.
 - **One revision for everyone works here.** FuzzTest asks for older versions of the
-  three libraries, and builds with those used for issue #1.
+  three libraries, and builds with those used for issue #1. It would also build
+  GoogleTest with `GTEST_HAS_ABSL`, and works without it.
 
 ## Not covered
 
