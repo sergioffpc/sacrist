@@ -22,8 +22,13 @@ the release plan are in `docs/design.md`.
   them: `feat`, `fix`, `perf` and `revert` are the types that a user can
   notice, and their description is the changelog entry, so write it for the
   user. Give any other change another type.
-- Follow git flow: branch `feature/*` from `develop` and merge it back into
+- Follow git flow: branch `feature/*` from `develop` and bring it back into
   `develop` with a merge commit. `main` only receives releases.
+- `main` and `develop` only change through pull requests: GitHub refuses a
+  direct push. Push the branch, open a pull request, have it reviewed, resolve
+  every review thread, and merge it with
+  `gh pr merge <number> --merge --subject "<type>: merge <branch> into <base>"`.
+  Never merge into `main` or `develop` locally.
 - Versions follow [Semantic Versioning](https://semver.org). While the version
   is `0.X.Y`, any release may break compatibility. From `1.0.0` on, minor and
   patch versions keep it: `1.3.0` is compatible with `1.2.0`, and only a new
