@@ -32,13 +32,18 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 _OUTPUTS = ".cmake/outputs"
 
 
-def build(package: package_lib.Package) -> dict[str, pathlib.Path]:
+def build(
+    package: package_lib.Package,
+    binaries: list[binaries_lib.Binary] | None = None,
+) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in the dev profile.
 
     The output of the compiler goes to stderr.
 
     Args:
         package: The package to build.
+        binaries: The binaries of the package, for a caller that has
+            already found them.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
@@ -49,7 +54,8 @@ def build(package: package_lib.Package) -> dict[str, pathlib.Path]:
             that sacrist does not support or two binaries with the same name,
             or CMake or the compiler failed.
     """
-    binaries = binaries_lib.find(package)
+    if binaries is None:
+        binaries = binaries_lib.find(package)
     sources = library.find_sources(package)
     if not (binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
@@ -75,19 +81,11 @@ def build(package: package_lib.Package) -> dict[str, pathlib.Path]:
     cmakelists += binaries_lib.cmake(package, binaries)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
-    # The output directory only holds what the package produces now, and not
-    # what an earlier build left there.
     outputs = {binary.name: output_dir / binary.name for binary in binaries}
-    produced = set(outputs)
     library_name = library.output_name(package, sources)
-    if library_name:
-        produced.add(library_name)
-    record = output_dir / _OUTPUTS
-    if record.is_file():
-        for name in record.read_text(encoding="utf-8").splitlines():
-            if name not in produced:
-                (output_dir / name).unlink(missing_ok=True)
-    _write_if_changed(record, "".join(f"{n}\n" for n in sorted(produced)))
+    _remove_stale_outputs(
+        output_dir, {*outputs, *([library_name] if library_name else [])}
+    )
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -114,6 +112,41 @@ def build(package: package_lib.Package) -> dict[str, pathlib.Path]:
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
     return outputs
+
+
+def _remove_stale_outputs(output_dir: pathlib.Path, produced: set[str]) -> None:
+    """Removes from the output directory what the package no longer produces.
+
+    The names of the files that a build produces are recorded in the output
+    directory, one in each line, and the next build removes those that it
+    does not produce. The record is not trusted: only a file right in the
+    output directory is ever removed, and never a directory or a link.
+
+    Args:
+        output_dir: The output directory.
+        produced: The names of the files that this build produces.
+    """
+    record = output_dir / _OUTPUTS
+    try:
+        recorded = record.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        recorded = []
+    for name in recorded:
+        path = output_dir / name
+        if (
+            name not in produced
+            and name not in ("", ".", "..")
+            and "/" not in name
+            and "\\" not in name
+            and path.parent == output_dir
+            and path.is_file()
+            and not path.is_symlink()
+        ):
+            path.unlink()
+    if recorded != sorted(produced):
+        record.write_text(
+            "".join(f"{name}\n" for name in sorted(produced)), encoding="utf-8"
+        )
 
 
 def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:

@@ -63,8 +63,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "run":
             package = package_lib.load_package(pathlib.Path.cwd())
             # A binary that cannot be chosen fails before anything is built.
-            name = binaries_lib.select(package, args.bin)
-            binary = build_lib.build(package)[name]
+            binaries = binaries_lib.find(package)
+            name = binaries_lib.select(binaries, args.bin).name
+            binary = build_lib.build(package, binaries)[name]
             # The program replaces sacrist, so its exit code and its signals
             # reach the caller as they are.
             sys.stdout.flush()
