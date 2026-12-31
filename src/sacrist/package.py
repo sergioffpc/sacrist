@@ -27,12 +27,17 @@ class Package:
         name: The name of the package and of its binary.
         cxx: The C++ standard, such as 20.
         lints: The compiler warnings of the package's own code.
+        lib_type: The type of the library, "static" or "shared".
+        whole_archive: Whether the binary keeps every object of the static
+            library, and not only those that something refers to.
     """
 
     root: pathlib.Path
     name: str
     cxx: int
     lints: lints_lib.Lints
+    lib_type: str = "static"
+    whole_archive: bool = False
 
     @property
     def main(self) -> pathlib.Path:
@@ -101,4 +106,24 @@ def load_package(start: pathlib.Path) -> Package:
         lints = lints_lib.from_manifest(manifest.get("lints"))
     except errors.SacristError as error:
         raise errors.SacristError(f"{path}: {error}") from error
-    return Package(root=root, name=name, cxx=cxx, lints=lints)
+    lib = manifest.get("lib", {})
+    if not isinstance(lib, dict):
+        raise errors.SacristError(f"{path}: lib must be a table, as in [lib]")
+    lib_type = lib.get("type", "static")
+    if lib_type not in ("static", "shared"):
+        raise errors.SacristError(
+            f'{path}: the type in [lib] must be "static" or "shared"'
+        )
+    whole_archive = lib.get("whole-archive", False)
+    if not isinstance(whole_archive, bool):
+        raise errors.SacristError(
+            f"{path}: whole-archive in [lib] must be true or false"
+        )
+    return Package(
+        root=root,
+        name=name,
+        cxx=cxx,
+        lints=lints,
+        lib_type=lib_type,
+        whole_archive=whole_archive,
+    )

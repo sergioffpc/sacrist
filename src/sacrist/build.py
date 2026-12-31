@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-from sacrist import errors
+from sacrist import cmake, errors, library
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
 
@@ -24,19 +24,24 @@ project(sacrist LANGUAGES CXX)
 set(CMAKE_BUILD_TYPE "")
 set(CMAKE_CXX_FLAGS "-O0 -g")
 set(CMAKE_EXE_LINKER_FLAGS "-fuse-ld=lld")
+set(CMAKE_SHARED_LINKER_FLAGS "-fuse-ld=lld")
 set(CMAKE_CXX_STANDARD {cxx})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
 add_compile_options({path_flags})
-{lints}
+{lints}"""
+
+_BINARY = """
 add_executable({target} {main})
 set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
+target_include_directories({target} PRIVATE {src})
+target_link_libraries({target} PRIVATE {library})
 """
 
 
-def build(package: package_lib.Package) -> pathlib.Path:
-    """Builds the binary of a package in the dev profile.
+def build(package: package_lib.Package) -> pathlib.Path | None:
+    """Builds the library and the binary of a package in the dev profile.
 
     The output of the compiler goes to stderr.
 
@@ -44,16 +49,22 @@ def build(package: package_lib.Package) -> pathlib.Path:
         package: The package to build.
 
     Returns:
-        The path of the binary.
+        The path of the binary, or None if the package is a library alone.
 
     Raises:
-        errors.SacristError: The package has no binary, the toolchain cannot
-            build, or CMake or the compiler failed.
+        errors.SacristError: The package has nothing to build or a source
+            that sacrist does not support, the toolchain cannot build, or
+            CMake or the compiler failed.
     """
-    if not package.main.is_file():
+    has_binary = package.main.is_file()
+    sources = library.find_sources(package)
+    if not (has_binary or sources or library.has_headers(package)):
         raise errors.SacristError(
-            f"nothing to build: {package.main} does not exist"
+            f"nothing to build: {package.main} does not exist, and neither "
+            "do library sources in src/ or headers in include/"
         )
+    for message in library.misplaced_headers(package):
+        print(f"warning: {message}", file=sys.stderr)
 
     # The binaries go to the output directory. What sacrist and CMake
     # generate stays in a directory that no package name can collide with.
@@ -61,22 +72,38 @@ def build(package: package_lib.Package) -> pathlib.Path:
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
     toolchain = toolchain_lib.check(
-        output_dir / ".cmake" / "toolchain.json", build_dir
+        output_dir / ".cmake" / "toolchain.json",
+        build_dir,
+        needs_c=library.has_c(sources),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
-        compiler=_quoted(toolchain.cxx.as_posix()),
+        compiler=cmake.quoted(toolchain.cxx.as_posix()),
         cxx=package.cxx,
-        target=f"{package.name}.bin.{package.name}",
-        name=package.name,
-        main=_quoted(package.main.as_posix()),
-        output_dir=_quoted(output_dir.as_posix()),
+        output_dir=cmake.quoted(output_dir.as_posix()),
         path_flags=" ".join(
-            _quoted(flag) for flag in _path_flags(package.root, build_dir)
+            cmake.quoted(flag) for flag in _path_flags(package.root, build_dir)
         ),
         lints=_compile_options(package.lints.flags),
     )
+    cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
+    if has_binary:
+        cmakelists += _BINARY.format(
+            target=f"{package.name}.bin.{package.name}",
+            name=package.name,
+            main=cmake.quoted(package.main.as_posix()),
+            src=cmake.quoted((package.root / "src").as_posix()),
+            library=library.link_item(package),
+        )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
+
+    # The output directory only holds what the package produces now, and not
+    # what an earlier build left there.
+    binary = output_dir / package.name if has_binary else None
+    produced = {binary and binary.name, library.output_name(package, sources)}
+    for name in (package.name, f"lib{package.name}.a", f"lib{package.name}.so"):
+        if name not in produced:
+            (output_dir / name).unlink(missing_ok=True)
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -106,7 +133,7 @@ def build(package: package_lib.Package) -> pathlib.Path:
     )
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
-    return output_dir / package.name
+    return binary
 
 
 def _path_flags(root: pathlib.Path, build_dir: pathlib.Path) -> list[str]:
@@ -173,15 +200,8 @@ def _compile_options(flags: tuple[str, ...]) -> str:
     Returns:
         The command and its newline, or nothing if there are no flags.
     """
-    arguments = " ".join(_quoted(flag) for flag in flags)
+    arguments = " ".join(cmake.quoted(flag) for flag in flags)
     return f"add_compile_options({arguments})\n" if flags else ""
-
-
-def _quoted(text: str) -> str:
-    """Returns the text as a quoted argument of a CMake command."""
-    for special in ("\\", '"', "$"):
-        text = text.replace(special, "\\" + special)
-    return f'"{text}"'
 
 
 def _write_if_changed(path: pathlib.Path, content: str) -> None:

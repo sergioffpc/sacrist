@@ -34,6 +34,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | Tool | Minimum | Where sacrist looks for it |
 | --- | --- | --- |
 | Clang | 19 | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 19 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
 | lld | 19 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 3.25 | `cmake` in `PATH` |
 | Ninja | 1.11 | `ninja` in `PATH` |
@@ -48,6 +49,8 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   `ld` would be a fifth tool, needed only at configure time.
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
+- The C compiler is only looked for when the package has a `.c` source or `CC`
+  is set. A wrong `CC` is an error even when nothing is compiled as C.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
 - A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
@@ -55,9 +58,10 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   that the path leads to, with its size and modification time, and the minimum
   it was checked against. While the record matches, no tool is run to be
   checked. A failed check is not recorded.
-- CMake detects the compiler once per build directory. When the C++ compiler is
-  not the recorded one, by any part of that record, sacrist removes the CMake
-  build directory and the package is built from scratch.
+- CMake detects a compiler once per build directory. When the C++ compiler or
+  the C compiler is not the recorded one, by any part of that record, sacrist
+  removes the CMake build directory and the package is built from scratch. A
+  C compiler that the record does not have yet counts as another one.
 
 #### Where the minimum versions come from
 
