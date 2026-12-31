@@ -27,9 +27,9 @@ To build projects, it needs these tools:
 
 | Tool | Version | Where sacrist looks for it |
 | --- | --- | --- |
-| Clang | 19 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
-| Clang, for `.c` sources | 19 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
-| lld | 19 or later | `ld.lld` beside Clang, or in `PATH` |
+| Clang | 21 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 21 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
+| lld | 21 or later | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
 
@@ -53,6 +53,9 @@ sacrist run --release     # builds in release, then runs the binary
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
 
+A package that `sacrist new` creates has the [strict preset](#strict-preset):
+its build fails on any compiler warning of a long list.
+
 ### Profiles
 
 `build` and `run` use the `dev` profile: no optimization, with debug
@@ -68,6 +71,7 @@ The `[package]` table of `sacrist.toml` sets both:
 [package]
 name = "hello"
 version = "0.1.0"
+edition = "2027"    # see "Strict preset"
 cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 20 if left out
 stdlib = "libc++"   # or "libstdc++", the default
 ```
@@ -152,7 +156,7 @@ longer produces.
 ### Warnings
 
 The `[lints]` table of `sacrist.toml` sets the compiler warnings of the
-package's code:
+package's code. Without a `preset`, it takes a list of warnings:
 
 ```toml
 [lints]
@@ -170,7 +174,71 @@ deny = true
   every warning: `warnings` refuses `error`, `no-error` and their
   `error=<name>` and `no-error=<name>` forms.
 
-A change takes effect on the next build.
+A package with no `[lints]` table gets `all` and `extra`, not as errors. A
+change takes effect on the next build.
+
+### Strict preset
+
+`sacrist new` writes a manifest with the strict preset:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2027"
+cxx = 20
+
+[lints]
+preset = "strict"
+```
+
+- `preset = "strict"` turns on nearly every warning that Clang has, as errors:
+  implicit conversions that lose a value, a `switch` that misses an
+  enumerator, values that may be uninitialized or dangling, indexing and
+  arithmetic on raw pointers, data used without its lock where the code is
+  annotated for it, unused results, shadowed names, unreachable code, global
+  objects with a constructor or a destructor, and much more. `"strict"` is the
+  only preset.
+- `edition` chooses the version of the list, as in Rust. `"2027"` is the first
+  and so far the only edition, and the one of a package that sets none. The
+  list of an edition never changes: a warning that a newer Clang brings comes
+  with a new edition, which a package moves to when it is ready.
+- `warnings` now adds to the list of the preset, and a name that starts with
+  `no-` takes a warning out of it. This switches one warning off and keeps the
+  rest:
+
+  ```toml
+  [lints]
+  preset = "strict"
+  warnings = ["no-global-constructors"]
+  ```
+
+- `deny = false` leaves the warnings of the preset as warnings. With a preset,
+  the default is `true`.
+
+The preset is strict on purpose, and some ordinary code does not pass it. To
+read the arguments of the program, mark the one place that touches the raw
+pointers as unsafe, and use the span from there on:
+
+```cpp
+#include <cstddef>
+#include <span>
+
+int main(int argc, char** argv) {
+#pragma clang unsafe_buffer_usage begin
+  const std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
+#pragma clang unsafe_buffer_usage end
+  // ...
+}
+```
+
+`printf`, `memcpy` and the other functions of C that take a pointer are
+refused too: use `std::cout`, `std::format` and the standard algorithms.
+
+The preset is not a borrow checker, and it only checks thread safety where
+the code is annotated. What it covers, what it cannot check, and every warning
+of Clang that is left out of the list, with the reason, are in the
+["Strict preset" section of the design](docs/design.md#strict-preset).
 
 ### Debugging
 

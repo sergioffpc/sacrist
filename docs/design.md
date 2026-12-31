@@ -19,7 +19,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 ## Platform
 
 - Linux on x86-64 and arm64. macOS is untested.
-- Clang only, 19 or later. A `CC` or a `CXX` that points to another compiler is
+- Clang only, 21 or later. A `CC` or a `CXX` that points to another compiler is
   an error.
 - libstdc++ by default. `stdlib = "libc++"` in the root applies to the whole
   graph.
@@ -33,9 +33,9 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 
 | Tool | Minimum | Where sacrist looks for it |
 | --- | --- | --- |
-| Clang | 19 | `clang++` in `PATH`, or the compiler that `CXX` names |
-| Clang, for `.c` sources | 19 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
-| lld | 19 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
+| Clang | 21 | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 21 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
+| lld | 21 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 3.25 | `cmake` in `PATH` |
 | Ninja | 1.11 | `ninja` in `PATH` |
 
@@ -65,8 +65,24 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 
 #### Where the minimum versions come from
 
-**Clang 19** is the first Clang that can use the `<expected>` header of
-libstdc++:
+**Clang 21** is the Clang that the strict list of the edition 2027 was taken
+from. See [Strict preset](#strict-preset).
+
+- The list names the warnings of Clang 21, and it is the same for every
+  compiler: sacrist does not ask the compiler which names it knows. A Clang
+  that lacks one of them reports `-Wunknown-warning-option`, which the preset
+  turns into an error.
+- Run, with Clang 21.1.8 on x86-64: the compiler accepts every name of the
+  list, in C++ and in C, and the list turns on exactly what `-Weverything`
+  does, less what is left out on purpose.
+- Not run: Clang 20 and older, and Clang 22 and newer. Clang 21 is the only
+  one in the devcontainer. Which names of the list Clang 20 lacks was not
+  looked up either: 21 is the minimum because it is the only Clang that the
+  list was checked against.
+
+Without the preset, the limit would be Clang 19, the first Clang that can use
+the `<expected>` header of libstdc++. This comes from the sources and the
+release notes, and only its last point was run:
 
 - libstdc++ only declares `std::expected` in C++23 and when the compiler says
   `__cpp_concepts >= 202002L`. This is the condition in the sources of GCC
@@ -81,12 +97,8 @@ libstdc++:
   when `__cpp_concepts` is forced to `201907L`, the value of Clang 18, with the
   same error as in C++20: `no template named 'expected' in namespace 'std'`.
 
-Clang 19 and 20 were not run: Clang 21 is the only one in the devcontainer. That
-they work, and that 18 does not, follows from the sources and the release notes
-above, not from a test.
-
-**lld 19** is the lld of the same LLVM release as the minimum Clang. Nothing
-older than lld 21.1.8 was tested.
+**lld 21** is the lld of the same LLVM release as the minimum Clang. Nothing
+other than lld 21.1.8 was tested.
 
 **CMake 3.25** is the oldest version that the prototypes ran on.
 
@@ -153,6 +165,7 @@ The example shows the fields that are decided. The full specification is open.
 [package]
 name = "net"
 version = "0.1.0"
+edition = "2027"
 cxx = 20
 
 [lib]
@@ -178,8 +191,9 @@ ldflags = ["-fsanitize=address"]
 opt-level = 2
 
 [lints]
-warnings = ["all", "extra"]
-deny = false
+preset = "strict"
+warnings = ["no-padded"]
+deny = true
 
 [override]
 fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2" }
@@ -402,7 +416,9 @@ built when a selected package needs them.
   which means `clang` and `clang++` in `PATH`. `CXXFLAGS` and `LDFLAGS` from the
   environment are ignored, with a warning: sacrist removes them from the
   environment that CMake runs in.
-- `[lints]` applies only to the project's sacrist packages.
+- `[lints]` applies only to the project's sacrist packages. Without a
+  `preset`, `warnings` is the whole list, `all` and `extra` by default, and a
+  warning is not an error. See [Strict preset](#strict-preset).
 
 ### `sacrist.cmake`
 
@@ -411,6 +427,151 @@ its own scope, and gets their names in variables such as `SACRIST_LIB`. It is fo
 generated sources, defines, flags and build steps of its own package. It does not
 fetch dependencies or change global flags. It also runs when the package is used
 as a dependency.
+
+## Strict preset
+
+`preset = "strict"` in `[lints]` turns on a fixed list of compiler warnings, as
+errors. It brings a package as close to the guarantees of Rust as the warnings
+of Clang allow. `sacrist new` writes it, so a new package is strict from its
+first build.
+
+- The list belongs to an edition, which `edition` in `[package]` names, as in
+  Rust. The first edition is `"2027"`, and a package without `edition` gets the
+  first one: a new edition changes nothing for a package that exists.
+  `sacrist new` writes the newest.
+- The list of an edition is fixed. It does not depend on the installed
+  compiler, and it has no experimental warnings. A warning that only a newer
+  Clang has comes with a new edition.
+- `deny` is true by default with a preset, and can be set to false.
+- `warnings` adds to the list: a name switches one more warning on, and a name
+  that starts with `no-` switches one off. The compiler gets the names of the
+  manifest after those of the preset, and the later one wins.
+- A package without `[lints]`, or without `preset`, is built as before: `all`
+  and `extra`, not as errors.
+- An unknown preset or edition is an error that lists the ones there are.
+- The preset is for the sacrist packages of the project. It applies to their
+  `.c` sources too, where the warnings that are about C++ never fire.
+
+### What it approximates
+
+| Rust guarantee | Clang warnings |
+| --- | --- |
+| No implicit lossy conversions | `conversion`, `sign-conversion`, `implicit-int-conversion`, `shorten-64-to-32`, `implicit-float-conversion`, `implicit-int-float-conversion`, `float-conversion`, `double-promotion`, `float-equal`, `old-style-cast`, `cast-qual`, `cast-align` |
+| Exhaustive `match` | `switch-enum`, `covered-switch-default`, `implicit-fallthrough` |
+| No use of uninitialized or dangling values | `uninitialized`, `sometimes-uninitialized`, `conditional-uninitialized`, `uninitialized-const-reference`, `dangling`, `dangling-gsl`, `dangling-capture`, `return-stack-address`, `null-dereference` |
+| `Option` instead of a null pointer | `nullability`, `nullability-completeness`, `nullable-to-nonnull-conversion` |
+| Bounds-checked access | `unsafe-buffer-usage`, `unsafe-buffer-usage-in-libc-call`, `array-bounds-pointer-arithmetic`, `vla`, `alloca` |
+| Data-race freedom | `thread-safety`, `thread-safety-beta`, `thread-safety-negative` |
+| `#[must_use]`, no shadowing surprises, no dead code | `unused-result`, `unused`, `shadow-all`, `unreachable-code-aggressive` |
+| No mutable global state at start-up or exit | `global-constructors`, `exit-time-destructors` |
+| Checked format strings | `format=2` |
+| Functions that declare their effects | `function-effects` |
+
+The list holds much more than this table: everything else that Clang 21 can
+warn about, such as `missing-prototypes`, `comma` and `extra-semi`.
+
+### What Clang cannot check
+
+The preset is an approximation, and these are the limits of it:
+
+- **There is no borrow checker.** Nothing follows who owns an object, how long
+  a reference lives or whether two references alias. The `dangling` warnings
+  only see what is in one expression or one function, such as the address of a
+  local that is returned. A reference kept past the life of its object, an
+  iterator used after its container changed and a value used after it was
+  moved from all build without a warning.
+- **Thread safety is only checked where the code is annotated.** The analysis
+  follows the attributes of Clang, such as `guarded_by`, on the mutexes and
+  the data of the package. Data without the attribute is not checked, and
+  the mutexes of libstdc++ have none. Nothing like `Send` and `Sync` says
+  which types may cross threads.
+- **A null pointer is only checked where the code is annotated**, with
+  `_Nonnull` and `_Nullable`.
+- **Uninitialized values** are found by an analysis of one function at a time:
+  a value that another function was meant to set is not followed.
+- **Bounds:** `unsafe-buffer-usage` refuses arithmetic and indexing on raw
+  pointers, which pushes the code to containers and `std::span`. It does not
+  make their `operator[]` checked: that is for the hardening of the standard
+  library.
+- **Integer overflow** is not checked at all.
+- **A warning can be switched off in the source**, with
+  `#pragma clang diagnostic`, and in the manifest, with a `no-` name.
+
+Two warnings of the table make ordinary code impossible, and that is on
+purpose:
+
+- `unsafe-buffer-usage` refuses `argv[1]` and `argv + argc`, and making a
+  `std::span` out of the two is refused too. The way through is a region that
+  says it is unsafe, as small as possible:
+
+  ```cpp
+  #pragma clang unsafe_buffer_usage begin
+    const std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
+  #pragma clang unsafe_buffer_usage end
+  ```
+
+- `unsafe-buffer-usage-in-libc-call` refuses `printf`, `memcpy` and most of
+  what C does with pointers. `std::cout`, `std::format` and the algorithms of
+  the standard library replace them.
+
+### How the list was made
+
+The list of the edition 2027 is every warning group of Clang 21.1.8, less the
+table below. It is written out in `src/sacrist/editions.py`, one name per group,
+and `-Weverything` is never given to the compiler: what that flag means changes
+with each Clang, and the list of an edition does not.
+
+- `diagtool tree --internal`, which comes with Clang, lists the 1122 groups
+  that have a name, the diagnostics of each one, and which of those are on by
+  default. The one group without a name is `-W` alone, an old spelling of
+  `extra`.
+- A group is in the list when at least one of its warnings is not left out.
+  That is 1013 groups. `format=2` is one of them: to Clang it is a group that
+  holds `format`, `format-nonliteral` and `format-security`.
+- A group that is left out, but is inside a group of the list, is switched off
+  after it, with its `no-` name. There are 16 of these.
+  `variadic-macro-arguments-omitted` is in the list and inside one of the 16,
+  `pre-c23-compat`, so it is switched on again, last.
+- `diagtool show-enabled` confirmed, for a C++ and for a C source, that the
+  list turns on the same diagnostics as `-Weverything`, less those of the
+  groups left out.
+- The list is too long for a command line that Ninja prints whenever a source
+  does not compile. sacrist writes it to a response file in the generated
+  project, and the compiler gets `@<file>`. The name of the file follows from
+  what it holds, so that another list rebuilds the package. clangd reads
+  response files too.
+
+The package that `sacrist new` writes builds without a warning under the list
+in every standard that `cxx` accepts.
+
+### What is left out
+
+Only what contradicts another warning or a supported standard is left out, and
+what is not a warning at all. These are 109 groups:
+
+| Left out | Why |
+| --- | --- |
+| `c++98-compat`, `c++98-compat-pedantic`, `c++98-compat-bind-to-temporary-copy`, `c++98-compat-extra-semi`, `c++98-compat-local-type-template-args`, `c++98-compat-unnamed-type-template-args`, `c++98-c++11-compat-binary-literal`, `pre-c++14-compat`, `pre-c++17-compat`, `pre-c++17-compat-pedantic`, `pre-c++20-compat`, `pre-c++20-compat-pedantic`, `pre-c++23-compat`, `pre-c++26-compat` | They report the use of a feature that the standard of the package has, because an older standard lacks it. That contradicts `cxx`: in C++20, `c++98-compat` reports every `auto` and every `nullptr`. Clang has one warning that is on by default in `pre-c++26-compat`, about a pack indexing type in a standard before C++26, and it goes with the group |
+| `c++14-compat`, `c++14-compat-pedantic`, `c++23-compat`, `c++98-c++11-c++14-c++17-compat`, `c++98-c++11-c++14-c++17-compat-pedantic`, `c++98-c++11-c++14-compat`, `c++98-c++11-c++14-compat-pedantic`, `c++98-c++11-compat`, `c++98-c++11-compat-pedantic`, `pre-c++14-compat-pedantic`, `pre-c++23-compat-pedantic`, `pre-c++26-compat-pedantic`, `pre-c++2c-compat`, `pre-c++2c-compat-pedantic` | They hold nothing but groups of the row above |
+| `pre-c11-compat`, `pre-c23-compat`, `pre-c2y-compat`, `declaration-after-statement`, `pre-c11-compat-pedantic`, `pre-c2y-compat-pedantic` | The same for the `.c` sources, which are built as C17: `declaration-after-statement` reports what C has allowed since C99 |
+| `c++-compat`, `c++-hidden-decl`, `c++-keyword`, `c++-unterminated-string-initialization`, `default-const-init-field`, `default-const-init-var`, `implicit-int-enum-cast`, `implicit-void-ptr-cast`, `jump-misses-init`, `tentative-definition-compat` | They report C that is not valid C++, such as a `void*` that becomes another pointer without a cast. A `.c` source is C. What `c++-compat` holds besides them stays in the list: `duplicate-decl-specifier`, `default-const-init-unsafe` and `implicit-enum-enum-cast` |
+| `switch-default` | It asks for a `default` in every `switch`, and `covered-switch-default` refuses one in a `switch` that names every enumerator. The list keeps the second, with `switch-enum`: a new enumerator then breaks the build at each `switch` that has to handle it |
+| `nullability-extension` | It reports every `_Nonnull` and `_Nullable` as an extension, under `pedantic`, and `nullability-completeness` asks for them |
+| `padded`, `padded-bitfield` | They report the padding that the ABI puts in a struct, which is no mistake of the program. A struct of a `long` and a `char` has it in any order of its members |
+| `experimental-lifetime-safety` | An edition has no experimental warnings. In Clang 21 its only diagnostic is a placeholder |
+| `frame-larger-than`, `frame-larger-than=`, `large-by-value-copy` | They are settings, not warnings: each one takes a size, and `-Weverything` gives them none. The first two are an error without it, and the third stands for a limit of 64 bytes |
+| `module-build`, `module-import`, `module-include-translation`, `module-lock`, `module-map`, `module-validation`, `pass`, `pass-analysis`, `pass-missed`, `remark-backend-plugin`, `round-trip-cc1-args`, `sanitize-address`, `search-path-usage`, `sloc-usage` | They hold remarks, not warnings. Clang does not know them as `-W` flags, and `-Weverything` does not turn them on |
+| `abi`, `aggregate-return`, `at-protocol`, `auto-import`, `char-align`, `ctor-dtor-privacy`, `disabled-optimization`, `discard-qual`, `export-unnamed`, `format-y2k`, `future-compat`, `gnu-binary-literal`, `gnu-empty-initializer`, `gnu-offsetof-extensions`, `ignored-pragma-optimize`, `import`, `init-self`, `inline`, `invalid-pch`, `liblto`, `missing-format-attribute`, `nested-externs`, `nonportable-cfstrings`, `old-style-definition`, `overflow`, `preferred-type-bitfield-width`, `redundant-decls`, `return-std-move`, `sign-promo`, `strict-aliasing`, `strict-aliasing=0`, `strict-aliasing=1`, `strict-aliasing=2`, `strict-overflow`, `strict-overflow=0`, `strict-overflow=1`, `strict-overflow=2`, `strict-overflow=3`, `strict-overflow=4`, `strict-overflow=5`, `synth`, `unused-argument`, `volatile-register-var` | They hold nothing: Clang accepts the names, most of them for GCC's sake, and does nothing |
+
+Nothing else was judged. Some of what is in the list is hard to satisfy and
+may have to be switched off in a package, with its `no-` name:
+
+- `weak-vtables` cannot be satisfied by a class with virtual functions in a
+  header-only library.
+- `unsafe-buffer-usage` suggests `std::span`, which a package in a standard
+  before C++20 does not have.
+- `thread-safety-negative` asks every function that takes a lock to say that
+  its caller does not hold it.
 
 ## Tests and benchmarks
 
@@ -515,9 +676,11 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 
 ## Open questions
 
-1. Clang 19 is the minimum according to the sources of Clang and libstdc++, but
-   only Clang 21 was run. The minimum versions of lld and Ninja are untested
-   too. See [Toolchain check](#toolchain-check).
+1. Only Clang 21 was run. Clang 21 is the minimum because the strict list was
+   taken from it and checked against it: whether Clang 20 knows every name of
+   the list was not looked up, and neither was what a Clang newer than 21 does
+   with the list. The minimum versions of lld and Ninja are untested too. See
+   [Toolchain check](#toolchain-check).
 2. The exact specification of `sacrist.toml` and `sacrist.lock`.
 3. Which project to migrate in 0.8.
 4. Which version `sacrist install` belongs to.
