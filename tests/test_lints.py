@@ -176,7 +176,7 @@ def test_a_mistake_in_the_lints_table_is_refused(
         "[lints]\nwarnings = [1]\n": "warnings",
         '[lints]\nwarnings = ["all -O3"]\n': "all -O3",
         '[lints]\nwarnings = ["-Wall"]\n': "-Wall",
-        '[lints]\nwarnings = [""]\n': "not the name of a warning",
+        '[lints]\nwarnings = [""]\n': 'warnings has ""',
         '[lints]\ndeny = "yes"\n': "deny",
         '[lints]\nwarning = ["all"]\n': "warning",
     }
@@ -202,7 +202,10 @@ def test_lints_that_is_not_a_table_is_refused(tmp_path: pathlib.Path) -> None:
     built = helpers.sacrist("build", cwd=package)
 
     assert built.returncode == 1
-    assert "sacrist.toml: [lints] must be a table" in built.stderr
+    assert (
+        'sacrist.toml: lints is "all", but must be a table, as in [lints]'
+        in built.stderr
+    )
     assert "Traceback" not in built.stderr
 
 
@@ -210,13 +213,13 @@ def test_only_deny_decides_whether_warnings_are_errors(
     tmp_path: pathlib.Path,
 ) -> None:
     switches = {
-        '[lints]\nwarnings = ["all", "error"]\n': "'error'",
+        '[lints]\nwarnings = ["all", "error"]\n': '"error"',
         '[lints]\nwarnings = ["error=unused-variable"]\n': (
-            "'error=unused-variable'"
+            '"error=unused-variable"'
         ),
-        '[lints]\nwarnings = ["all", "no-error"]\ndeny = true\n': "'no-error'",
+        '[lints]\nwarnings = ["all", "no-error"]\ndeny = true\n': '"no-error"',
         '[lints]\nwarnings = ["all", "no-error=unused-variable"]\n'
-        "deny = true\n": "'no-error=unused-variable'",
+        "deny = true\n": '"no-error=unused-variable"',
     }
     package = _new_package(tmp_path)
     for lints, mention in switches.items():

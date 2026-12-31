@@ -67,7 +67,7 @@ _OUTPUTS = ".cmake/outputs"
 def build(
     package: package_lib.Package,
     profile: Profile,
-    binaries: list[binaries_lib.Binary] | None = None,
+    binaries: list[binaries_lib.Binary],
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
@@ -78,20 +78,18 @@ def build(
     Args:
         package: The package to build.
         profile: The profile to build in.
-        binaries: The binaries of the package, for a caller that has
-            already found them.
+        binaries: The binaries of the package, as `binaries.load` returns
+            them.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
         library alone.
 
     Raises:
-        errors.SacristError: The package has nothing to build, a source
-            that sacrist does not support or two binaries with the same name,
-            the toolchain cannot build, or CMake or the compiler failed.
+        errors.SacristError: The package has nothing to build or a source
+            that sacrist does not support, the toolchain cannot build, or
+            CMake or the compiler failed.
     """
-    if binaries is None:
-        binaries = binaries_lib.find(package)
     sources = library.find_sources(package)
     if not (binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
