@@ -1,0 +1,89 @@
+[project]
+name = "sacrist"
+version = "0.1.0"
+description = "A build tool and package manager for C++ projects"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+sacrist = "sacrist.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "commitizen>=4.21.3",
+    "mypy>=1.14",
+    "pytest>=8",
+    "ruff>=0.9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests", "benchmarks"]
+
+# The Google Python Style Guide, as far as ruff can check it.
+[tool.ruff]
+line-length = 80
+extend-include = [
+  ".githooks/commit-msg",
+  ".githooks/pre-commit",
+  ".githooks/pre-merge-commit",
+  ".githooks/pre-push",
+]
+
+[tool.ruff.lint]
+extend-select = ["D", "I", "N"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.ruff.lint.per-file-ignores]
+# Test functions are named after the behaviour they check.
+"tests/*" = ["D103"]
+
+# commitizen sets the version of a release from the commit messages since the
+# last one, and writes CHANGELOG.md from them.
+[tool.commitizen]
+name = "cz_customize"
+version_provider = "uv"
+tag_format = "v$version"
+annotated_tag = true
+major_version_zero = true
+update_changelog_on_bump = true
+bump_message = "chore(release): $new_version"
+
+[tool.commitizen.customize]
+# Only what a user can notice is listed. A merge commit carries the type of
+# the branch it brings in, and is left out: one made by hand says "merge",
+# and one made by GitHub ends with the number of its pull request.
+# The pattern sees the whole message, so the number is looked for at the end of
+# the first line, not of the text.
+# The commit that asked for Clang 21 is left out too: another one replaced it
+# before the first release.
+changelog_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?!?: (?!merge )(?!need Clang 21 )(?!.* \(#\d+\)(\n|$))'
+commit_parser = '^(?P<change_type>feat|fix|perf|revert)(?:\((?P<scope>[^()]+)\))?(?P<breaking>!)?: (?P<message>.*)'
+change_type_order = ["Added", "Changed", "Removed", "Fixed"]
+bump_pattern = '^(feat|fix|perf|revert)(\([^()]+\))?(!)?: (?!merge )(?!.* \(#\d+\)(\n|$))'
+
+[tool.commitizen.customize.change_type_map]
+feat = "Added"
+perf = "Changed"
+revert = "Removed"
+fix = "Fixed"
+
+[tool.commitizen.customize.bump_map]
+'^\w+(\([^()]+\))?!:' = "MAJOR"
+"^feat" = "MINOR"
+"^(fix|perf|revert)" = "PATCH"

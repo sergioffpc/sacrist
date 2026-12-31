@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Checks which branches are merged into main and develop."""
+
+import os
+
+import common
+
+branch = common.current_branch()
+
+# MERGE_HEAD does not exist yet: git names the merged commits in GITHEAD_<id>.
+for name in os.environ:
+    if branch and name.startswith("GITHEAD_"):
+        common.check_merge(branch, name.removeprefix("GITHEAD_"))

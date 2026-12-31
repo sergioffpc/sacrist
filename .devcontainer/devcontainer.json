@@ -1,0 +1,36 @@
+// Development container for rootless podman. In VS Code, set
+// "dev.containers.dockerPath" to "podman".
+{
+  "name": "sacrist",
+  "build": { "dockerfile": "Dockerfile" },
+
+  // The host user becomes dev, so files in the workspace keep their owner.
+  // --userns=keep-id is specific to podman: remove it to use Docker.
+  // The debugger and the sanitizers need ptrace and personality(2), which the
+  // default seccomp profile restricts.
+  "runArgs": [
+    "--userns=keep-id:uid=1000,gid=1000",
+    "--cap-add=SYS_PTRACE",
+    "--security-opt=seccomp=unconfined"
+  ],
+  "containerUser": "dev",
+  "remoteUser": "dev",
+  "updateRemoteUserUID": false,
+
+  // The gh and claude logins survive a rebuild.
+  "mounts": [
+    "source=sacrist-gh,target=/home/dev/.config/gh,type=volume",
+    "source=sacrist-claude,target=/home/dev/.claude,type=volume"
+  ],
+
+  "postCreateCommand": "git config core.hooksPath .githooks",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "tamasfe.even-better-toml"
+      ]
+    }
+  }
+}

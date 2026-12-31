@@ -1,0 +1,26 @@
+# Dependabot opens pull requests into develop for new versions of what the
+# project pins: the Python packages, the actions of the workflows and the
+# images of the devcontainer.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+  - package-ecosystem: docker
+    directory: /.devcontainer
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build

@@ -1,0 +1,227 @@
+"""A sacrist package: its root directory and its manifest."""
+
+from collections.abc import Mapping
+import dataclasses
+import os
+import pathlib
+import re
+
+from sacrist import editions, errors, profiles
+from sacrist import lints as lints_lib
+from sacrist import manifest as manifest_lib
+
+MANIFEST_NAME = "sacrist.toml"
+
+# The standard of a package whose manifest does not set one.
+DEFAULT_CXX = 23
+
+# The standards that `cxx` accepts: those that CMake 3.25 knows.
+CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
+
+LIBSTDCXX = "libstdc++"
+LIBCXX = "libc++"
+
+# The standard libraries that `stdlib` accepts.
+STDLIBS = (LIBSTDCXX, LIBCXX)
+
+# The name of a package or of a binary ends up in file names and in CMake
+# target names. No file that sacrist or CMake generates has a name of this
+# form with no extension.
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+_NAME_RULE = "have only letters, digits, '-' and '_', and start with a letter"
+
+_PATH_OF_SOURCE = "the path of a source, from the root of the package"
+
+# The keys of each table of the manifest that is read here. Those of
+# `[lints]` are in `lints.KEYS`. A table takes no key but these.
+_PACKAGE_KEYS = {
+    "name": manifest_lib.string_key(required=True),
+    "version": manifest_lib.string_key(),
+    "edition": manifest_lib.choice_key(*editions.EDITIONS),
+    "cxx": manifest_lib.choice_key(*CXX_STANDARDS),
+    "stdlib": manifest_lib.choice_key(*STDLIBS),
+    "exceptions": manifest_lib.boolean_key(),
+    "rtti": manifest_lib.boolean_key(),
+    # It belongs to plugins: whatever it holds is ignored.
+    "metadata": manifest_lib.any_key(),
+}
+_LIB_KEYS = {
+    "type": manifest_lib.choice_key("static", "shared"),
+    "whole-archive": manifest_lib.boolean_key(),
+}
+_BIN_KEYS = {
+    "name": manifest_lib.string_key(required=True),
+    "path": manifest_lib.Key(
+        _PATH_OF_SOURCE,
+        lambda value: isinstance(value, str) and value != "",
+        required=True,
+    ),
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class DeclaredBinary:
+    """A binary that a `[[bin]]` table of the manifest declares.
+
+    Attributes:
+        name: The name of the binary.
+        path: The source with its `main`.
+        table: The table, which a mistake found later is reported to.
+    """
+
+    name: str
+    path: pathlib.Path
+    table: manifest_lib.Table = dataclasses.field(compare=False, repr=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class Package:
+    """A package, as its manifest describes it.
+
+    Attributes:
+        root: The directory that holds the manifest.
+        name: The name of the package, of its library and of the binary
+            that `src/main.cpp` is built as.
+        edition: The edition, which decides what the presets mean.
+        cxx: The C++ standard, such as 23.
+        stdlib: The C++ standard library, "libstdc++" or "libc++".
+        exceptions: Whether the C++ code may use exceptions.
+        rtti: Whether the C++ code may use `dynamic_cast` and `typeid`.
+        lints: The compiler warnings of the package's own code.
+        lib_type: The type of the library, "static" or "shared".
+        whole_archive: Whether each binary keeps the whole library, and not
+            only what something refers to: every object of a static one
+            and, under the strict preset, a shared one that nothing refers
+            to.
+        bins: The binaries that the manifest declares.
+        hardening: The hardening mode of the standard library in each
+            profile whose table in the manifest sets one.
+    """
+
+    root: pathlib.Path
+    name: str
+    edition: str
+    cxx: int
+    stdlib: str
+    exceptions: bool
+    rtti: bool
+    lints: lints_lib.Lints
+    lib_type: str = "static"
+    whole_archive: bool = False
+    bins: tuple[DeclaredBinary, ...] = ()
+    hardening: Mapping[profiles.Profile, str] = dataclasses.field(
+        default_factory=dict
+    )
+
+    @property
+    def main(self) -> pathlib.Path:
+        """The source of the binary that is named after the package."""
+        return self.root / "src" / "main.cpp"
+
+
+def is_name(name: str) -> bool:
+    """Returns whether a name can name a package or a binary."""
+    return _NAME.fullmatch(name) is not None
+
+
+def check_name(name: str, kind: str = "package") -> None:
+    """Checks that a name can name a package or a binary.
+
+    Args:
+        name: The name to check.
+        kind: What the name is for, "package" or "binary".
+
+    Raises:
+        errors.SacristError: The name is not valid.
+    """
+    if not is_name(name):
+        raise errors.SacristError(
+            f"{name!r} is not a valid {kind} name: it must {_NAME_RULE}"
+        )
+
+
+def read_package(
+    start: pathlib.Path,
+) -> tuple[Package, manifest_lib.Manifest]:
+    """Reads the package that a directory belongs to.
+
+    Args:
+        start: The directory to search from. The root of the package is the
+            nearest directory, from this one upwards, with a manifest.
+
+    Returns:
+        The package and its manifest. The mistakes found in the manifest
+        are not reported yet: its `check` does that, and until it passes
+        the package holds a default for whatever has a mistake.
+
+    Raises:
+        errors.SacristError: No manifest was found, or it is not TOML.
+    """
+    start = start.resolve()
+    root = next(
+        (d for d in (start, *start.parents) if (d / MANIFEST_NAME).is_file()),
+        None,
+    )
+    if root is None:
+        raise errors.SacristError(
+            f"could not find {MANIFEST_NAME} in {start} or any parent directory"
+        )
+
+    manifest = manifest_lib.Manifest(root / MANIFEST_NAME)
+    package = manifest.table("package", _PACKAGE_KEYS, required=True)
+    package_name = _name(package) or ""
+    edition = package.get("edition", editions.DEFAULT)
+    lib = manifest.table("lib", _LIB_KEYS)
+    bins = []
+    for table in manifest.tables("bin", _BIN_KEYS):
+        name = _name(table)
+        path = table.get("path")
+        if path is None:
+            continue
+        # The path is compared with those of the sources found in src/.
+        source = pathlib.Path(os.path.normpath(root / path))
+        if not source.is_relative_to(root):
+            table.report(
+                "path",
+                f"is {manifest_lib.show(path)}, which is outside the package",
+            )
+        elif name is not None:
+            bins.append(DeclaredBinary(name, source, table))
+    lints = lints_lib.from_manifest(
+        manifest.table("lints", lints_lib.KEYS), edition
+    )
+    # The strict preset changes these defaults, and what the manifest sets
+    # always wins.
+    return (
+        Package(
+            root=root,
+            name=package_name,
+            edition=edition,
+            cxx=package.get("cxx", DEFAULT_CXX),
+            stdlib=package.get("stdlib", LIBCXX if lints.strict else LIBSTDCXX),
+            exceptions=package.get("exceptions", not lints.strict),
+            rtti=package.get("rtti", not lints.strict),
+            lints=lints,
+            lib_type=lib.get("type", "static"),
+            whole_archive=lib.get("whole-archive", False),
+            bins=tuple(bins),
+            hardening=profiles.hardening_from_manifest(manifest),
+        ),
+        manifest,
+    )
+
+
+def _name(table: manifest_lib.Table) -> str | None:
+    """Reads the `name` of a table, which names a package or a binary.
+
+    Args:
+        table: The table. A name that breaks the rule is reported to it.
+
+    Returns:
+        The name, or None when the table has none that is valid.
+    """
+    name: str | None = table.get("name")
+    if name is None or is_name(name):
+        return name
+    table.report("name", f"is {manifest_lib.show(name)}, but must {_NAME_RULE}")
+    return None

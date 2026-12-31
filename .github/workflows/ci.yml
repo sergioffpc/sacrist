@@ -1,0 +1,82 @@
+# Runs the checks of the project on every pull request and on the two
+# long-lived branches.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # The ruleset of the repository requires the first name.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tests, types and lint
+            runner: ubuntu-26.04
+          - name: Tests, types and lint on arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    # The image of the devcontainer, so that the tests meet the same Clang.
+    container:
+      image: docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      # The debugger needs ptrace and personality(2), as in the devcontainer.
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      # The toolchain that sacrist drives, as in .devcontainer/Dockerfile.
+      # clang-tools-22 holds diagtool, which a test of the strict preset
+      # lists the warnings of Clang with. In the devcontainer, clang-tidy
+      # brings it.
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            ca-certificates ccache clang-22 clang-tools-22 clangd-22 cmake \
+            curl git libc++-22-dev libc++abi-22-dev libclang-rt-22-dev \
+            lld-22 lldb-22 llvm-22 ninja-build python3 python3-venv
+          ln -s /usr/lib/llvm-22/bin/* /usr/local/bin/
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the project
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check
+      - name: Format
+        run: uv run ruff format --check
+      - name: Types
+        run: uv run mypy
+      - name: Tests
+        run: uv run pytest
+
+  changelog:
+    name: Changelog
+    # What the next release would list, written from the commits, in the
+    # summary of the run. The file in the repository is only as fresh as its
+    # last rewrite; this is always current.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Write the unreleased changes to the summary
+        run: |
+          uv run --locked cz changelog --dry-run --unreleased-version Unreleased \
+            >> "$GITHUB_STEP_SUMMARY"
