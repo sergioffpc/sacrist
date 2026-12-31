@@ -1034,3 +1034,28 @@ def test_the_preset_reaches_every_binary_and_every_c_source(
         assert "unsafe-buffer-usage" in warnings, path
         assert "sign-conversion" in warnings, path
         assert warnings[-1] == "error", path
+
+
+def test_the_mistakes_of_edition_and_preset_are_reported_with_the_others(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(
+        tmp_path,
+        '[package]\nname = "hello"\nedition = "2028"\ncxx = 21\n'
+        '[lints]\npreset = "pedantic"\ndeny = 1\n',
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 1
+    mistakes = [
+        '[package]: edition is "2028", but must be "2027"',
+        "[package]: cxx is 21, but must be one of 98, 11, 14, 17, 20, 23 or 26",
+        '[lints]: preset is "pedantic", but must be "strict"',
+        "[lints]: deny is 1, but must be true or false",
+    ]
+    manifest = package / "sacrist.toml"
+    assert built.stderr.splitlines() == [
+        f"error: {manifest}: {mistake}" for mistake in mistakes
+    ]
+    assert not (package / "build").exists()
