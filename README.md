@@ -59,6 +59,28 @@ deny = true
 
 A change takes effect on the next build.
 
+### Debugging
+
+The `dev` profile builds with debug information. Its paths are relative to the
+package root, so that the objects do not depend on where the package is checked
+out. Because of that, start lldb in the package root:
+
+```sh
+cd hello
+lldb build/dev/hello
+```
+
+Started in any other directory, lldb stops at a breakpoint but shows no source,
+and warns about a "source file checksum mismatch". Started in another checkout
+of the package, it shows the source of that one. Tell it where the root is,
+before the program runs:
+
+```
+(lldb) settings set target.source-map . /path/to/hello
+```
+
+`__FILE__` is relative to the package root too, as in `src/main.cpp`.
+
 ## Development
 
 The devcontainer has every tool. Run the tests, the type checker and the linter
