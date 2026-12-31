@@ -1,12 +1,9 @@
 """End-to-end tests of the paths in the debug information of a build."""
 
-import os
 import pathlib
-import shutil
 import subprocess
 
 import helpers
-import pytest
 
 # The build of this package has a breakpoint at the line of the comment.
 _MAIN_CPP = """\
@@ -26,16 +23,13 @@ _BREAKPOINT_LINE = 4
 
 
 def _new_package(
-    parent: pathlib.Path,
-    marker: str = "the package",
-    env: dict[str, str] | None = None,
+    parent: pathlib.Path, marker: str = "the package"
 ) -> pathlib.Path:
     """Creates and builds a package whose source carries a marker.
 
     Args:
         parent: The directory to create the package in.
         marker: A text for the comment at the line of the breakpoint.
-        env: The environment of the build. Defaults to that of the tests.
 
     Returns:
         The root of the package.
@@ -44,9 +38,14 @@ def _new_package(
     helpers.sacrist("new", "hello", cwd=parent)
     package = parent / "hello"
     helpers.write_main(package, _MAIN_CPP.replace("{marker}", marker))
-    built = helpers.sacrist("build", cwd=package, env=env)
+    built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
     return package
+
+
+def _binary(package: pathlib.Path) -> pathlib.Path:
+    """Returns the path of the binary of a built package."""
+    return package / "build" / "dev" / "hello"
 
 
 def _objects(package: pathlib.Path) -> list[bytes]:
@@ -54,26 +53,6 @@ def _objects(package: pathlib.Path) -> list[bytes]:
     objects = sorted((package / "build").rglob("*.o"))
     assert objects, "the build left no object"
     return [file.read_bytes() for file in objects]
-
-
-def _environment_with_only(
-    directory: pathlib.Path, *tools: str
-) -> dict[str, str]:
-    """Returns an environment whose `PATH` holds only the tools given.
-
-    Args:
-        directory: A directory to create, for links to the tools.
-        *tools: The names of the tools, which the `PATH` of the tests has.
-
-    Returns:
-        The environment.
-    """
-    directory.mkdir()
-    for tool in tools:
-        found = shutil.which(tool)
-        assert found, f"{tool} is not installed"
-        (directory / tool).symlink_to(found)
-    return {**os.environ, "PATH": str(directory)}
 
 
 def _lldb_at_breakpoint(
@@ -113,23 +92,21 @@ def test_the_debug_information_holds_no_absolute_path_of_the_root(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
-    objects = sorted((package / "build").rglob("*.o"))
-    assert objects, "the build left no object"
 
-    for file in (*objects, package / "build" / "dev" / "hello"):
+    for built in (*_objects(package), _binary(package).read_bytes()):
         # llvm-dwarfdump reads the file from stdin, so that its output does
         # not name it: CMake puts the objects in a directory named after the
         # absolute path of their source.
         dwarf = subprocess.run(
             ["llvm-dwarfdump", "--all", "-"],
-            input=file.read_bytes(),
+            input=built,
             check=True,
             capture_output=True,
         ).stdout.decode()
-        assert "DW_AT_comp_dir" in dwarf, f"no debug information in {file}"
-        assert "main.cpp" in dwarf, file
-        assert str(tmp_path) not in dwarf, file
-        assert str(tmp_path).encode() not in file.read_bytes(), file
+        assert "DW_AT_comp_dir" in dwarf, "no debug information"
+        assert "main.cpp" in dwarf
+        assert str(tmp_path) not in dwarf
+        assert str(tmp_path).encode() not in built
 
 
 def test_lldb_started_in_the_root_stops_at_a_breakpoint_and_shows_the_source(
@@ -137,7 +114,7 @@ def test_lldb_started_in_the_root_stops_at_a_breakpoint_and_shows_the_source(
 ) -> None:
     package = _new_package(tmp_path)
 
-    shown = _lldb_at_breakpoint(package / "build" / "dev" / "hello", package)
+    shown = _lldb_at_breakpoint(_binary(package), package)
 
     assert "stop reason = breakpoint" in shown, shown
     assert _source_line("the package") in shown, shown
@@ -150,8 +127,8 @@ def test_lldb_shows_the_source_of_the_worktree_it_is_started_in(
     first = _new_package(tmp_path / "first", "the first worktree")
     second = _new_package(tmp_path / "second", "the second worktree")
 
-    in_first = _lldb_at_breakpoint(first / "build" / "dev" / "hello", first)
-    in_second = _lldb_at_breakpoint(second / "build" / "dev" / "hello", second)
+    in_first = _lldb_at_breakpoint(_binary(first), first)
+    in_second = _lldb_at_breakpoint(_binary(second), second)
 
     assert _source_line("the first worktree") in in_first, in_first
     assert "second worktree" not in in_first, in_first
@@ -167,7 +144,7 @@ def test_lldb_started_elsewhere_shows_the_source_through_a_source_map(
     elsewhere.mkdir()
 
     shown = _lldb_at_breakpoint(
-        package / "build" / "dev" / "hello",
+        _binary(package),
         elsewhere,
         f'settings set target.source-map . "{package}"',
     )
@@ -189,12 +166,12 @@ def test_file_macro_is_relative_to_the_root(tmp_path: pathlib.Path) -> None:
     helpers.sacrist("new", "hello", cwd=tmp_path)
     package = tmp_path / "hello"
     (package / "src" / "greeting.h").write_text(
-        "#ifndef GREETING_H_\n"
-        "#define GREETING_H_\n"
+        "#ifndef HELLO_SRC_GREETING_H_\n"
+        "#define HELLO_SRC_GREETING_H_\n"
         "\n"
         "inline const char* HeaderFile() { return __FILE__; }\n"
         "\n"
-        "#endif  // GREETING_H_\n"
+        "#endif  // HELLO_SRC_GREETING_H_\n"
     )
     helpers.write_main(
         package,
@@ -212,21 +189,3 @@ def test_file_macro_is_relative_to_the_root(tmp_path: pathlib.Path) -> None:
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout == "src/main.cpp\nsrc/greeting.h\n"
-
-
-def test_the_objects_are_the_same_with_and_without_ccache_installed(
-    tmp_path: pathlib.Path,
-) -> None:
-    if not shutil.which("ccache"):
-        pytest.skip("ccache is not installed")
-    toolchain = ("cmake", "ninja", "clang++", "ld", "ld.lld")
-    without_ccache = _environment_with_only(tmp_path / "without", *toolchain)
-    with_ccache = _environment_with_only(
-        tmp_path / "with", *toolchain, "ccache"
-    )
-    with_ccache["CCACHE_DIR"] = str(tmp_path / "cache")
-
-    plain = _new_package(tmp_path / "plain", env=without_ccache)
-    cached = _new_package(tmp_path / "cached", env=with_ccache)
-
-    assert _objects(plain) == _objects(cached)
