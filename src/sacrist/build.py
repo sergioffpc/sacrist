@@ -25,7 +25,7 @@ set(CMAKE_CXX_STANDARD {cxx})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
-
+{lints}
 add_executable({target} {main})
 set_target_properties({target} PROPERTIES OUTPUT_NAME "{name}")
 """
@@ -63,6 +63,7 @@ def build(package: package_lib.Package) -> pathlib.Path:
         name=package.name,
         main=_quoted(package.main.as_posix()),
         output_dir=_quoted(output_dir.as_posix()),
+        lints=_lints(package),
     )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
@@ -112,6 +113,22 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
+
+
+def _lints(package: package_lib.Package) -> str:
+    """Returns the CMake command that sets the warnings of a package.
+
+    The command is for the directory of the generated project, so that it
+    reaches every target of the package, and must come before them.
+
+    Args:
+        package: The package.
+
+    Returns:
+        The command and its newline, or nothing if there are no warning flags.
+    """
+    flags = " ".join(_quoted(flag) for flag in package.lints.flags)
+    return f"add_compile_options({flags})\n" if flags else ""
 
 
 def _quoted(text: str) -> str:
