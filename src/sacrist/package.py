@@ -6,6 +6,7 @@ import re
 import tomllib
 
 from sacrist import errors
+from sacrist import lints as lints_lib
 
 MANIFEST_NAME = "sacrist.toml"
 
@@ -35,12 +36,14 @@ class Package:
         name: The name of the package and of its binary.
         cxx: The C++ standard, such as 20.
         stdlib: The C++ standard library, "libstdc++" or "libc++".
+        lints: The compiler warnings of the package's own code.
     """
 
     root: pathlib.Path
     name: str
     cxx: int
-    stdlib: str = DEFAULT_STDLIB
+    stdlib: str
+    lints: lints_lib.Lints
 
     @property
     def main(self) -> pathlib.Path:
@@ -115,4 +118,8 @@ def load_package(start: pathlib.Path) -> Package:
             f"{path}: stdlib is {stdlib!r}, but must be "
             f"{' or '.join(map(repr, STDLIBS))}"
         )
-    return Package(root=root, name=name, cxx=cxx, stdlib=stdlib)
+    try:
+        lints = lints_lib.from_manifest(manifest.get("lints"))
+    except errors.SacristError as error:
+        raise errors.SacristError(f"{path}: {error}") from error
+    return Package(root=root, name=name, cxx=cxx, stdlib=stdlib, lints=lints)
