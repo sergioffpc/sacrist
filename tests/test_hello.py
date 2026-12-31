@@ -108,7 +108,10 @@ def test_arguments_after_two_dashes_reach_the_program(
         package,
         "#include <iostream>\n"
         "int main(int argc, char** argv) {\n"
-        '    for (int i = 1; i < argc; ++i) std::cout << argv[i] << "\\n";\n'
+        "  for (int i = 1; i < argc; ++i) {\n"
+        '    std::cout << argv[i] << "\\n";\n'
+        "  }\n"
+        "  return 0;\n"
         "}\n",
     )
 
