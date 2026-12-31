@@ -12,13 +12,10 @@ import helpers
 import pytest
 
 _GREETING_H = """\
-#ifndef HELLO_SRC_GREETING_H_
-#define HELLO_SRC_GREETING_H_
+#pragma once
 
 inline const char* Greeting() { return "{greeting}"; }
 inline const char* HeaderFile() { return __FILE__; }
-
-#endif  // HELLO_SRC_GREETING_H_
 """
 
 _MAIN_CPP = """\

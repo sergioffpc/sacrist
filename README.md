@@ -8,7 +8,8 @@ sacrist compiles nothing itself. It fetches the dependencies, generates a CMake
 project and has CMake build it, with Ninja and Clang.
 
 **Status:** early development. `sacrist new`, `sacrist build` and `sacrist run`
-work for a package with a single binary, in the `dev` profile.
+work for a package with a library, a single binary or both, in the `dev` and
+`release` profiles.
 
 The design and the release plan are in [docs/design.md](docs/design.md).
 
@@ -27,6 +28,7 @@ To build projects, it needs these tools:
 | Tool | Version | Where sacrist looks for it |
 | --- | --- | --- |
 | Clang | 19 or later | `clang++` in `PATH`, or the compiler that `CXX` names |
+| Clang, for `.c` sources | 19 or later | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
 | lld | 19 or later | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
@@ -47,21 +49,108 @@ cd hello
 sacrist build         # builds the binary in build/dev/
 sacrist run           # builds, then runs the binary
 sacrist run -- a b    # whatever follows -- goes to the program
+sacrist build --release   # builds the binary in build/release/
+sacrist run --release     # builds in release, then runs the binary
 ```
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program.
+
+### Profiles
+
+`build` and `run` use the `dev` profile: no optimization, with debug
+information and assertions (`-O0 -g`). With `--release` they use the `release`
+profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
+its own directory below `build/`, so switching between them recompiles nothing.
+
+### Standard and standard library
+
+The `[package]` table of `sacrist.toml` sets both:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 20 if left out
+stdlib = "libc++"   # or "libstdc++", the default
+```
+
+GNU extensions are off: the compiler gets `-std=c++23`, not `-std=gnu++23`. A
+change to either field takes effect on the next build.
+
+### Editor
+
+Each build leaves a `compile_commands.json` link in the package root, which
+points to the commands of the profile built last.
+[clangd](https://clangd.llvm.org) finds it by itself and then sees the same
+flags as the build. `sacrist new` lists the link in `.gitignore`. A
+`compile_commands.json` of your own, a file or a link that points outside
+`build/`, is left alone, with a warning.
+
+### Library
+
+```
+hello/
+├── sacrist.toml
+├── include/hello/    # public headers: #include "hello/greeting.h"
+└── src/
+    ├── greeting.cpp  # the library, with its private headers
+    └── main.cpp      # the binary, linked to the library
+```
+
+The sources in `src/` and its subdirectories are built as the library of the
+package, and `src/main.cpp` as its binary, which is linked to the library.
+Nothing has to be declared: a source added or removed is picked up by the next
+build.
+
+- Sources are `.cpp`, `.cc`, `.cxx` and `.c` files. A `.cppm` is an error: C++
+  modules are not supported.
+- `src/main.cpp`, whatever is in `src/bin/` and the tests, named `*_test.cpp`
+  (or `.cc`, `.cxx`, `.c`), are not part of the library. Neither are hidden
+  files and directories.
+- The path of a source, from the package root, cannot have a `;`, a `\`, a
+  `$`, a `|` or a line break: CMake and Ninja cannot carry them.
+- The public headers go in `include/<package>/`, with the hyphens of the
+  package name turned into `_`: `include/my_project/` for `my-project`. A
+  header elsewhere in `include/` gives a warning.
+- `src/` is an include directory for the library and the binary of the package
+  only, so `src/text/words.cpp` includes `src/detail.h` as `"detail.h"`.
+- A package with no `src/main.cpp` is a library alone. A package with files in
+  `include/` and no library sources is header-only.
+
+The library is static by default, and its code is always position-independent.
+The `[lib]` table of `sacrist.toml` changes that:
+
+```toml
+[lib]
+type = "shared"       # "static" by default
+whole-archive = true  # false by default
+```
+
+The binary only takes from a static library the object files that something
+refers to. A source that only registers itself, through the constructor of a
+global object, is dropped, unless `whole-archive` is `true`. A shared library
+keeps everything, so the option changes nothing there.
+
+The library is written to the directory of the profile, `build/dev/` or
+`build/release/`, next to the binary, as `lib<package>.a` or `lib<package>.so`.
+A build removes from there the binary and the library that the package no
+longer produces.
 
 ### Environment
 
 - `CXX` chooses the C++ compiler, by a name in `PATH` or by a path, which may be
   relative to the directory sacrist is started in. It has to be a single
   program, without arguments, and it has to be Clang: any other compiler is an
-  error. `CC` is held to the same rules, although sacrist compiles no C yet.
+  error.
+- `CC` chooses the compiler of the `.c` sources, under the same rules. Without
+  it, that is the `clang` beside the C++ compiler, or else the one in `PATH`.
+  A `CC` that breaks the rules is an error even in a package with no C.
 - `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
   itself and warns when one of them is set.
 - Building with another compiler, or with a compiler that was replaced at the
-  same path, rebuilds the package from scratch.
+  same path, rebuilds the package from scratch. So does the first `.c` source
+  of a package that was built without one.
 
 ### Warnings
 
@@ -198,7 +287,10 @@ and only allows merge commits.
   [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
   ruff checks the part of it that a tool can check.
 - C++ code, including what `sacrist new` writes, follows the
-  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
+  [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
+  with one exception: a header starts with `#pragma once` and has no include
+  guard. A guard's name is one more thing to invent, keep unique and rename
+  when the file moves.
 - Commit messages follow
   [Conventional Commits](https://www.conventionalcommits.org).
 - Versions follow [Semantic Versioning](https://semver.org). While the version
