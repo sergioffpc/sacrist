@@ -1,0 +1,44 @@
+# Development environment of sacrist: Python for the tool itself, and the
+# Clang, lld, CMake and Ninja that sacrist drives.
+
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
+FROM docker.io/library/ubuntu:26.04
+
+# clang brings libstdc++, the default standard library. libc++ is there for
+# projects that set stdlib = "libc++", and libclang-rt-dev holds the sanitizer
+# runtimes.
+RUN apt-get update \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    bash-completion \
+    ca-certificates \
+    clang \
+    clang-format \
+    clangd \
+    cmake \
+    curl \
+    gh \
+    git \
+    less \
+    libc++-dev \
+    libc++abi-dev \
+    libclang-rt-dev \
+    lld \
+    lldb \
+    llvm \
+    ninja-build \
+    openssh-client \
+    python3 \
+    python3-venv \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=uv /uv /uvx /usr/local/bin/
+
+# The base image's user has UID 1000: rename it to dev. The gh directory is
+# created here so that the volume mounted on it is owned by dev.
+RUN usermod --login dev --home /home/dev --move-home ubuntu \
+  && groupmod --new-name dev ubuntu \
+  && install -d -o dev -g dev -m 0700 /home/dev/.config /home/dev/.config/gh
+
+USER dev
+ENV PATH="/home/dev/.local/bin:${PATH}"
