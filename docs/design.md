@@ -1,0 +1,328 @@
+# sacrist design
+
+This document records the design agreed before any code is written. Whatever is
+still undecided or unverified is under [Open questions](#open-questions).
+
+## Overview
+
+- **Who it is for:** the author's own projects.
+- **Why:** C++ has no official build tool or package manager, and every project
+  repeats the same setup.
+- **How:** sacrist fetches the dependencies, generates a CMake project and has
+  CMake build it.
+- **Reference:** Cargo, for the behaviour to copy.
+
+## Platform
+
+- Linux on x86-64 and arm64. macOS is untested.
+- Clang only. A `CXX` that points to another compiler is an error.
+- libstdc++ by default. `stdlib = "libc++"` in the root applies to the whole
+  graph.
+- lld as the linker, Ninja as the generator, CMake 3.25 or later.
+- Python 3.11 or later. The only dependency is `tomlkit`, to edit manifests
+  without losing comments.
+- sacrist checks the tools at startup and reports what is missing.
+
+## Build flow
+
+```
+sacrist.toml + sacrist.lock
+        |
+        v
+clone each dependency into ~/.sacrist/git, at the lockfile's commit
+        |
+        v
+isolated build of each third-party library, in graph order
+   already in the cache -> reuse it
+        |
+        v
+CMake project generated in build/, with the sacrist packages only
+        |
+        v
+CMake + Ninja -> lib, bin, example, test, bench
+```
+
+Third-party libraries are built in isolation and consumed with `find_package`.
+sacrist packages, from git or from a path, stay in the project's graph, so that
+they can be edited and rebuilt incrementally.
+
+## Layout
+
+```
+my-project/
+├── sacrist.toml
+├── sacrist.lock
+├── sacrist.cmake          # optional
+├── include/my_project/    # public headers
+├── src/                   # lib and private headers; *_test.cpp are tests
+│   ├── main.cpp           # binary
+│   └── bin/               # more binaries
+├── tests/                 # integration tests
+├── bench/
+├── examples/
+├── cmake/                 # recipes: <dependency>.cmake
+└── build/                 # generated, not in git
+```
+
+- In `tests/`, `bench/`, `examples/` and `src/bin/`, each file is a binary, and
+  so is each directory with a `main.cpp`.
+- Sources are `.cpp`, `.cc`, `.cxx` and `.c`. A `.cppm` is an error.
+- A public header outside `include/<package>/` is a warning. A hyphen in the
+  package name becomes `_` in the directory.
+- Two sacrist packages in the graph with the same header path are an error.
+- Internal targets carry the package and the kind in their name, as in
+  `net.test.roundtrip`.
+
+## Manifest
+
+The example shows the fields that are decided. The full specification is open.
+
+```toml
+[package]
+name = "net"
+version = "0.1.0"
+cxx = 20
+
+[lib]
+type = "static"          # or "shared"
+whole-archive = false
+
+[dependencies]
+fmt     = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2", public = true }
+spdlog  = { git = "https://github.com/gabime/spdlog", tag = "v1.15.0", deps = ["fmt"], options = { SPDLOG_FMT_EXTERNAL = true } }
+stb     = { git = "https://github.com/nothings/stb", rev = "<commit>" }
+openssl = { system = true, version = "3.0", provides = ["OpenSSL"], targets = ["OpenSSL::SSL"] }
+core    = { path = "../core" }
+
+[dev-dependencies]
+googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], for = ["test"] }
+
+[profile.asan]
+inherits = "dev"
+cxxflags = ["-fsanitize=address", "-fno-omit-frame-pointer"]
+ldflags = ["-fsanitize=address"]
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[lints]
+warnings = ["all", "extra"]
+deny = false
+
+[override]
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2" }
+```
+
+A `[[bin]]` table with `name` and `path` declares binaries outside the
+convention. The core ignores `[package.metadata]`, which belongs to plugins.
+
+## Dependencies
+
+### Sources and versions
+
+- The sources are `git` (with `tag`, `rev` or `branch`), `path` and `system`.
+- There is no semver. The lockfile keeps the exact commit, and only the root's
+  lockfile counts.
+- `sacrist update [name]` resolves again what the manifest says. A tag that has
+  moved is only accepted when the name is given explicitly.
+- `sacrist update --list` shows the latest tags, without choosing one.
+- `--locked` fails if the lockfile needs to change.
+- A sacrist package inside a workspace fetched from git is found by name.
+  Packages of the same repository come from the same commit.
+- A `path` that leaves the repository of a package fetched from git is an error.
+
+### One configuration
+
+Each dependency has a single revision, a single set of options and a single
+recipe in the whole graph.
+
+- The name is the identity, including the names in `provides`. Commits are what
+  is compared, so https against ssh is not a conflict.
+- The same third-party library under two names is an error.
+- The options of all packages are merged. The same option with different values
+  is an error.
+- Conflicts are resolved with `[override]` in the root.
+- If two options with different names exclude each other, it is the library's
+  configure step that fails. sacrist adds to the error who asked for each option.
+
+### Linking
+
+- By default, `<name>::<name>` is linked. `targets` replaces that rule.
+- Dependencies are private. `public = true` propagates the headers to whoever
+  depends on the package.
+- Third-party libraries are built static, unless their options say otherwise,
+  and their headers are `SYSTEM` headers.
+
+### Transitive dependencies
+
+A third-party library has no `sacrist.toml`, so whoever consumes it declares its
+dependencies in `deps`. `provides` maps the names used in `find_package` and
+`FetchContent` to the package.
+
+Every configure step runs with a sacrist dependency provider:
+
+- A declared request uses the copy already built.
+- An undeclared `FetchContent` or `find_package(... REQUIRED)` is an error, with
+  the line to add.
+- An undeclared optional `find_package` counts as not found.
+- Git submodules are cloned with the package.
+
+The provider does not see `ExternalProject`, `file(DOWNLOAD)`, `find_library` or
+`pkg-config`. Those cases need a recipe.
+
+### System dependencies
+
+They use CMake's `find_package`, with `version` as a minimum. sacrist does not
+install system packages. The version and path found are part of the cache key of
+whatever depends on them, but the version does not go into the lockfile.
+
+### Recipes
+
+A recipe is a `cmake/<name>.cmake` that defines targets. It needs no
+`install()`:
+
+```cmake
+# cmake/stb.cmake
+add_library(stb INTERFACE)
+target_include_directories(stb SYSTEM INTERFACE ${stb_SOURCE_DIR})
+add_library(stb::stb ALIAS stb)
+```
+
+1. If there is a recipe, sacrist exports its targets as `<name>::<target>`, from
+   the build directory in the cache.
+2. Without a recipe, if the library installs a CMake package, that installation
+   is used.
+3. With neither, it is an error that asks for a recipe.
+
+A recipe may write `<name>-config.cmake` itself, for example for libraries
+without CMake. Auxiliary files go in `cmake/<name>/`.
+
+The root's recipe wins. Without one, the recipe of the packages that declare the
+dependency is used, and recipes that differ are an error. Workspace members have
+no recipes of their own, except `fuzz/`; in any other member, a recipe is a
+warning.
+
+### Cache
+
+- `~/.sacrist/git/` holds the clones and `~/.sacrist/build/<name>-<hash>/` the
+  builds. `SACRIST_HOME` changes the location.
+- The key covers the commit, recipe, options, profile, standard, Clang version
+  and target, standard library and its version, and the keys of the dependencies.
+- Each entry has a lock, and is only valid once its final marker is written.
+- Entries contain absolute paths and cannot be moved.
+- `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
+  what is unused. `sacrist clean` only cleans the project's `build/`.
+
+## Packages and workspaces
+
+Workspaces follow Cargo: a shared lockfile and build directory, `-p`,
+`default-members`, and inheritance with `<name>.workspace = true`. Dependencies
+are only fetched and built when a selected package needs them.
+
+- **Standard:** the root sets a single standard for the whole graph. In the other
+  packages, `cxx` is a minimum. GNU extensions are off. A recipe may set another
+  standard, as an explicit exception.
+- **Lib:** everything in `src/`, except `main.cpp`, `bin/` and `*_test.cpp`, is
+  built as a static lib with `-fPIC`. With no sources, the lib is `INTERFACE`.
+- **`whole-archive`:** stops the linker from dropping files that only register
+  themselves.
+- **Binaries with the same name:** they are allowed in different packages. Only a
+  command that cannot choose between them fails.
+
+### Profiles and warnings
+
+- `dev` and `release` are built in. Others are declared in the root and selected
+  with `--profile`. `--config` defines or changes a profile on the command line.
+- A profile applies to the whole graph. Only `opt-level` can differ per
+  dependency.
+- The compiler comes from the profile, then `CC` and `CXX`, then the system.
+  `CXXFLAGS` and `LDFLAGS` from the environment are ignored, with a warning.
+- `[lints]` applies only to the project's sacrist packages.
+
+### `sacrist.cmake`
+
+Each package may have one. It is included once the package's targets exist, in
+its own scope, and gets their names in variables such as `SACRIST_LIB`. It is for
+generated sources, defines, flags and build steps of its own package. It does not
+fetch dependencies or change global flags. It also runs when the package is used
+as a dependency.
+
+## Tests and benchmarks
+
+- GoogleTest and Google Benchmark are ordinary `[dev-dependencies]`, written by
+  `sacrist new`. Nothing is bundled with the tool.
+- `for` limits a dev-dependency to `test`, `bench` or `example`.
+- All `src/**/*_test.cpp` form one binary per package, with access to the private
+  headers. The tests in `tests/` only see `include/`.
+- `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
+  Whatever follows `--` is passed through untouched.
+- Binaries run one by one, without CTest, and all of them run even if one fails.
+- Benchmarks are always built in release.
+
+## Plugins
+
+`sacrist X` runs the executable `sacrist-X`, looked up in `~/.sacrist/bin` and
+then in `PATH`. The contract is that of Cargo's
+[External tools](https://doc.rust-lang.org/cargo/reference/external-tools.html):
+built-in commands win, arguments are passed through untouched, `help` and
+`--list` work, and the `SACRIST` variable lets the plugin call sacrist back.
+
+- `sacrist metadata --format-version 1` describes the workspace, the packages,
+  the resolved graph and the profiles. Within a version, the format only grows.
+- `sacrist build --message-format=json` reports the binaries produced.
+- `compile_commands.json` in the root points to the last profile built. clangd is
+  the only supported editor integration.
+
+### sacrist-fuzz
+
+- It lives in a separate repository and is written in Python.
+- `sacrist fuzz init` creates `fuzz/` as a workspace member, outside
+  `default-members`, with its targets in `fuzz/fuzz_targets/*.cpp`.
+- It ships recipes for FuzzTest, which has no `install()`, and for RE2, which
+  does not install two headers that FuzzTest needs.
+- It defines the `fuzz` profile with `--config` and always calls `sacrist build`.
+- `sacrist fuzz run <target> [Suite.Test]` runs the target with `--fuzz`.
+- Commands: `init`, `add`, `list`, `build`, `run`.
+
+## Installation
+
+sacrist and `sacrist-fuzz` are Python packages, installed with `uv tool install`
+or `pipx install`. `sacrist install --git` builds a C++ package and copies its
+binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache.
+
+## Plan
+
+| Version | Scope | Done when |
+| --- | --- | --- |
+| Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
+| 0.1 Base | Manifest, lib, bin, `dev`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
+| 0.2 Dependencies | git, lockfile, cache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache |
+| 0.3 Tests | `[dev-dependencies]`, `test`, `bench`, `examples/` | The project created by `new` comes with a test and a benchmark that run |
+| 0.4 Transitive | provider, `deps`, `provides`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
+| 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
+| 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
+| 0.7 Fuzz | `sacrist-fuzz` | A target finds a planted bug |
+| 0.8 Migration | A small project, with two packages and a system dependency | It builds and tests with sacrist alone |
+
+## Out of scope
+
+- A central package registry and semver resolution.
+- Windows and GCC.
+- C++20 modules and `import std`.
+- Cross-compilation.
+- Cargo features in sacrist packages.
+- A cache shared between machines.
+- Equivalents of `cargo fmt`, `cargo clippy` and `cargo doc`.
+
+## Open questions
+
+1. The provider has not been tested with FuzzTest yet. If it fails, isolated
+   builds, transitive dependencies and recipes have to be revisited.
+2. FuzzTest gets ANTLR from a `.zip`, which the planned sources do not cover. The
+   prototype should show whether the recipe can do without it.
+3. Clang 19 is the proposed minimum, still to be confirmed.
+4. Whether CMake modules such as `Threads` are an exception in the provider or
+   have to be declared with `system`.
+5. The exact specification of `sacrist.toml` and `sacrist.lock`.
+6. Which project to migrate in 0.8.
+7. Which version `sacrist install` belongs to.
