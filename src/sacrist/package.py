@@ -6,6 +6,7 @@ import re
 import tomllib
 
 from sacrist import errors
+from sacrist import lints as lints_lib
 
 MANIFEST_NAME = "sacrist.toml"
 
@@ -25,6 +26,7 @@ class Package:
         root: The directory that holds the manifest.
         name: The name of the package and of its binary.
         cxx: The C++ standard, such as 20.
+        lints: The compiler warnings of the package's own code.
         lib_type: The type of the library, "static" or "shared".
         whole_archive: Whether the binary keeps every object of the static
             library, and not only those that something refers to.
@@ -33,6 +35,7 @@ class Package:
     root: pathlib.Path
     name: str
     cxx: int
+    lints: lints_lib.Lints
     lib_type: str = "static"
     whole_archive: bool = False
 
@@ -99,6 +102,10 @@ def load_package(start: pathlib.Path) -> Package:
     cxx = package.get("cxx", DEFAULT_CXX)
     if not isinstance(cxx, int) or isinstance(cxx, bool):
         raise errors.SacristError(f"{path}: cxx must be a number, such as 20")
+    try:
+        lints = lints_lib.from_manifest(manifest.get("lints"))
+    except errors.SacristError as error:
+        raise errors.SacristError(f"{path}: {error}") from error
     lib = manifest.get("lib", {})
     if not isinstance(lib, dict):
         raise errors.SacristError(f"{path}: lib must be a table, as in [lib]")
@@ -116,6 +123,7 @@ def load_package(start: pathlib.Path) -> Package:
         root=root,
         name=name,
         cxx=cxx,
+        lints=lints,
         lib_type=lib_type,
         whole_archive=whole_archive,
     )

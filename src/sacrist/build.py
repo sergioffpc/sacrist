@@ -25,7 +25,7 @@ set(CMAKE_CXX_STANDARD {cxx})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY {output_dir})
-"""
+{lints}"""
 
 _BINARY = """
 add_executable({target} {main})
@@ -67,7 +67,9 @@ def build(package: package_lib.Package) -> pathlib.Path | None:
     build_dir = output_dir / ".cmake" / "build"
     project_dir.mkdir(parents=True, exist_ok=True)
     cmakelists = _CMAKELISTS.format(
-        cxx=package.cxx, output_dir=cmake.quoted(output_dir.as_posix())
+        cxx=package.cxx,
+        output_dir=cmake.quoted(output_dir.as_posix()),
+        lints=_compile_options(package.lints.flags),
     )
     cmakelists += library.cmake(package, sources, output_dir)
     if has_binary:
@@ -134,6 +136,22 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
+
+
+def _compile_options(flags: tuple[str, ...]) -> str:
+    """Returns the CMake command that gives flags to the compiler.
+
+    The command is for the directory of the generated project, so that it
+    reaches every target of the package, and must come before them.
+
+    Args:
+        flags: The flags.
+
+    Returns:
+        The command and its newline, or nothing if there are no flags.
+    """
+    arguments = " ".join(cmake.quoted(flag) for flag in flags)
+    return f"add_compile_options({arguments})\n" if flags else ""
 
 
 def _write_if_changed(path: pathlib.Path, content: str) -> None:
