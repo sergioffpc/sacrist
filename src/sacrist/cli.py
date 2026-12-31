@@ -8,7 +8,7 @@ import sys
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
 from sacrist import errors, new
-from sacrist import package as package_lib
+from sacrist import manifest as manifest_lib
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,14 +68,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "new":
             new.new_package(args.path)
         elif args.command == "build":
-            build_lib.build(
-                package_lib.load_package(pathlib.Path.cwd()), args.profile
-            )
+            package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            build_lib.build(package, args.profile, binaries)
         elif args.command == "run":
-            package = package_lib.load_package(pathlib.Path.cwd())
+            package, binaries = binaries_lib.load(pathlib.Path.cwd())
             # A binary that cannot be chosen fails before anything is built.
             # A package with no binary is built first: it has a library.
-            binaries = binaries_lib.find(package)
             if binaries:
                 binaries_lib.select(binaries, args.bin)
             outputs = build_lib.build(package, args.profile, binaries)
@@ -85,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
             sys.stderr.flush()
             os.execv(binary, [str(binary), *program_args])
+    except manifest_lib.ManifestError as error:
+        for problem in error.problems:
+            print(f"error: {problem}", file=sys.stderr)
+        return 1
     except (errors.SacristError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
