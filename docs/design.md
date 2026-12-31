@@ -192,6 +192,9 @@ core    = { path = "../core" }
 [dev-dependencies]
 googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], for = ["test"] }
 
+[profile.release]
+hardening = "extensive"
+
 [profile.asan]
 inherits = "dev"
 cxxflags = ["-fsanitize=address", "-fno-omit-frame-pointer"]
@@ -420,6 +423,15 @@ in the `dev` profile, `<build>` is `build/dev/.cmake/build` and `<up>` is
 `../../../..`. With these values, an object is byte for byte the same in two
 checkouts, with and without ccache as the launcher.
 
+The sanitizers of the [strict preset](#hardening) put the path of a source in
+the object too, for their messages, and no prefix map applies to it.
+`-fsanitize-undefined-strip-path-components` cuts what comes before the root:
+as many components as `<up>` has when ccache is the launcher, and as many as
+the root has when it is not. With `CCACHE_DISABLE=1`, ccache stays the launcher
+and gives the compiler the absolute path. A message of the `dev` profile then
+shows some of the path of the root before that of the source, or less than the
+path of the source, and the objects of two checkouts may differ.
+
 The two maps of `<root>/<build>/`, and the order of the maps, only matter for a
 file in the build directory, where two maps match the same path. sacrist
 generates no such file yet, so no test can tell whether they are there: the
@@ -461,6 +473,10 @@ built when a selected package needs them.
   with `--profile`. `--config` defines or changes a profile on the command line.
 - A profile applies to the whole graph. Only `opt-level` can differ per
   dependency.
+- `[profile.dev]` and `[profile.release]` take `hardening`, the hardening mode
+  of the standard library. It belongs to the profile because it applies to the
+  whole graph. So far it is the only key, and these are the only profiles. See
+  [Hardening](#hardening).
 - CMake puts the flags of its build type after `CMAKE_CXX_FLAGS`, so the `-O3` and
   `-DNDEBUG` of `Release` would undo an `opt-level` or a `-UNDEBUG` given there.
   sacrist sets the flags of the build type itself, instead of using the defaults.
@@ -505,6 +521,8 @@ It brings a package as close to the guarantees of Rust as Clang allows.
 - An unknown preset or edition is an error that lists the ones there are.
 - The preset is for the sacrist packages of the project. The warnings are for
   their `.c` sources too, where those that are about C++ never fire.
+- The preset hardens the build, so that what the warnings cannot refuse stops
+  the program. See [Hardening](#hardening).
 
 ### How a strict package is built
 
@@ -569,13 +587,17 @@ The preset is an approximation, and these are the limits of it:
 - **Uninitialized values** are found by an analysis of one function at a time:
   a value that another function was meant to set is not followed.
 - **Bounds:** `unsafe-buffer-usage` refuses arithmetic and indexing on raw
-  pointers, which pushes the code to containers and `std::span`. It does not
-  make their `operator[]` checked: that is for the hardening of the standard
-  library.
+  pointers, which pushes the code to containers and `std::span`. Their
+  `operator[]` is checked when the program runs, by the
+  [hardening](#hardening) of the standard library.
 - **Exceptions of the standard library** still happen where it would throw, as
   in `std::vector::at`. A package without exceptions cannot catch them, and
   the program ends.
-- **Integer overflow** is not checked at all.
+- **Integer overflow** is not found by the compiler. In `dev` it stops the
+  program, and in `release` it wraps around.
+- **A read of an uninitialized local** that no warning finds is not stopped.
+  The [hardening](#hardening) fills the variable, so the value is always the
+  same.
 - **A warning can be switched off in the source**, with
   `#pragma clang diagnostic`, and in the manifest, with a `no-` name.
 
@@ -595,6 +617,239 @@ purpose:
 - `unsafe-buffer-usage-in-libc-call` refuses `printf`, `memcpy` and most of
   what C does with pointers. `std::cout`, `std::format` and the algorithms of
   the standard library replace them.
+
+### Hardening
+
+The warnings refuse what the compiler can see. The rest is checked when the
+program runs: where Rust panics, the program stops instead of carrying on with
+corrupt state. `preset = "strict"` turns this on, in both profiles, for the
+C++ and the `.c` sources of the package. A package without the preset is built
+as before.
+
+| Rust behaviour | `dev` | `release` |
+| --- | --- | --- |
+| Bounds and precondition checks in the standard library | `hardening = "debug"` | `hardening = "extensive"` |
+| Overflow and invalid operations panic in debug | `-fsanitize=undefined,integer,implicit-conversion,nullability,local-bounds,float-divide-by-zero`, `-fno-sanitize-recover=all` | Nothing: `-fno-strict-overflow` makes a signed overflow wrap around |
+| No uninitialized variables | `-ftrivial-auto-var-init=pattern` | `-ftrivial-auto-var-init=zero` |
+| No undefined behaviour that the optimizer turns into something else | Nothing: `dev` does not optimize | `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` |
+| Bounds in the functions of C | Nothing: the sanitizers and `_FORTIFY_SOURCE` do not work together, and it needs optimization | `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` |
+
+These are the same in both profiles:
+
+| What for | Flags |
+| --- | --- |
+| Bounds of arrays at the end of structs | `-fstrict-flex-arrays=3` |
+| Protection of the stack | `-fstack-protector-strong`, `-fstack-clash-protection`, `-Wl,-z,noexecstack` |
+| Protection of the control flow | `-fcf-protection=full` on x86-64 and `-mbranch-protection=standard` on arm64, and `-fzero-call-used-regs=used-gpr` on both |
+| Addresses that cannot be guessed or written over | `-fPIE` and `-pie` for binaries, `-fPIC` for the library, `-Wl,-z,relro`, `-Wl,-z,now` |
+| What is loaded with the program | `-Wl,--as-needed`, `-Wl,--no-copy-dt-needed-entries` and, for binaries alone, `-Wl,-z,nodlopen` |
+| The same floating-point results in both profiles | `-ffp-contract=on`, `-fno-math-errno`, `-fno-trapping-math`, and nothing of fast-math |
+
+The architecture is that of the machine, as `uname -m` gives it: there is no
+cross-compilation. On another architecture, the flags of that row are left
+out. Nothing was run on arm64.
+
+#### The standard library
+
+`hardening` in `[profile.dev]` and `[profile.release]` sets the mode. The four
+values are the hardening modes of libc++. libstdc++ has two levels, and the
+nearest one stands for each value:
+
+| `hardening` | libc++ | libstdc++ |
+| --- | --- | --- |
+| `"none"` | `_LIBCPP_HARDENING_MODE_NONE` | `_GLIBCXX_NO_ASSERTIONS` |
+| `"fast"` | `_LIBCPP_HARDENING_MODE_FAST` | `_GLIBCXX_ASSERTIONS` |
+| `"extensive"` | `_LIBCPP_HARDENING_MODE_EXTENSIVE` | `_GLIBCXX_ASSERTIONS` |
+| `"debug"` | `_LIBCPP_HARDENING_MODE_DEBUG` | `_GLIBCXX_ASSERTIONS` and `_GLIBCXX_DEBUG` |
+
+- `"none"` needs a macro with libstdc++, which otherwise switches its
+  assertions on by itself in a build without optimization.
+- A failed check prints the line of the header and what was wrong, except in
+  the modes of libc++ below `"debug"`: there the program stops at an illegal
+  instruction, with no message.
+- `_GLIBCXX_DEBUG` changes the layout of the containers, so code built without
+  it cannot share a container with the package. The modes of libc++ do not
+  change the layout.
+- The key works without the preset too, where it changes the standard library
+  and nothing else. A profile without the key, in a package without the
+  preset, is left to the default of the library.
+
+#### The sanitizers of `dev`
+
+- They leave the headers of the standard library alone. Unsigned numbers wrap
+  around there on purpose: with libstdc++, `std::mt19937_64` stops in
+  `bits/random.tcc`, and with libc++, `std::seed_seq` stops in
+  `__random/seed_seq.h`. sacrist writes the list of what to ignore,
+  `src:*/include/c++/*` and the directory of the architecture beside it, to a
+  file of the generated project. A package below a directory with
+  `include/c++/` in its path would be ignored too.
+- The limit of that: a mistake of the package that happens inside one of those
+  headers is not reported. `std::accumulate` over numbers of type `int` adds
+  them up in `<numeric>`, and an overflow there wraps around. What the headers
+  check by themselves is for `hardening`.
+- The name of that file follows from what it holds, like that of the list of
+  warnings, and the compiler reports the file as a dependency, so a change to
+  it compiles again. ccache 4.12.3 does not know `-fsanitize-ignorelist`: it
+  hashes the flag as text, and reads the file because it is a dependency. The
+  path is relative to the build directory, or a second checkout would get
+  nothing from the cache.
+- Unsigned overflow stops the program as signed overflow does. The two ways to
+  write one that is intended are in the README: `__builtin_add_overflow` and
+  its siblings for one operation, and
+  `[[clang::no_sanitize("unsigned-integer-overflow", "unsigned-shift-base")]]`
+  for a function. Both are plain Clang, and work in every standard.
+- `integer` has `unsigned-shift-base` too: a left shift that moves bits out of
+  an unsigned number, as in `x ^= x << 13U`, stops the program. It is a check
+  of its own, which `unsigned-integer-overflow` in the attribute does not
+  switch off, and there is no builtin for it. `std::rotl` passes, since it is
+  in a header of the standard library.
+- Every check has a message that names the line, except `local-bounds`, which
+  Clang can only turn into an illegal instruction. It catches `*(array + i)`.
+  For `array[i]`, `array-bounds`, which is in `undefined`, reports first, with
+  a message.
+- Clang links the runtime of the sanitizers into binaries only. A shared
+  library is left with undefined symbols, and a program that was not built
+  with the sanitizers cannot load it. sacrist links a copy into the shared
+  library and hides its symbols (`--exclude-libs`). Hiding them is needed: with
+  a copy in the binary and another in the library, both visible, the program
+  hangs when it starts.
+
+#### Shared libraries that nothing refers to
+
+`--as-needed` drops a shared library that the binary takes no symbol from. That
+is what it is for, but a library that only registers itself, through the
+constructor of a global object, is then never loaded.
+`whole-archive = true` in `[lib]`, which means the same for a static library,
+keeps it: the library of the package is then linked with `--no-as-needed`.
+
+#### What it costs
+
+Each cell is the time with the preset divided by the time of the same build
+without it: the median of 11 rounds, and the middle half of them in brackets.
+The columns are values of `hardening`, and the default of the profile is in
+bold. `"none"` shows what everything but the standard library costs.
+
+In `dev`:
+
+| Part | libc++, `"none"` | libc++, **`"debug"`** | libstdc++, `"none"` | libstdc++, **`"debug"`** |
+| --- | --- | --- | --- | --- |
+| `matrix`: indexes of vectors | 1.84 (1.81-1.84) | 3.05 (2.99-3.06) | 1.00 (0.99-1.00) | 2.29 (2.29-2.34) |
+| `sort`: `std::ranges::sort` | 1.01 (1.00-1.02) | 1.12 (1.12-1.13) | 1.08 (1.07-1.08) | 11.71 (11.43-11.97) |
+| `words`: strings and a hash table | 1.06 (1.05-1.07) | 1.07 (1.07-1.07) | 1.16 (1.15-1.16) | 1.10 (1.10-1.11) |
+| `bodies`: floating point | 1.47 (1.46-1.49) | 1.77 (1.75-1.78) | 0.87 (0.79-0.96) | 1.07 (0.97-1.19) |
+| `calls`: virtual functions | 1.21 (1.21-1.22) | 1.18 (1.18-1.19) | 1.19 (1.18-1.19) | 5.76 (5.69-5.89) |
+| `checksums`: integers and spans | 0.98 (0.96-0.98) | 1.32 (1.32-1.33) | 0.76 (0.75-0.76) | 1.30 (1.27-1.36) |
+| Geometric mean | 1.22 (1.22-1.23) | **1.47** (1.46-1.47) | 1.00 (0.98-1.02) | **2.51** (2.47-2.55) |
+
+In `release`, with libc++:
+
+| Part | `"none"` | `"fast"` | **`"extensive"`** | `"debug"` |
+| --- | --- | --- | --- | --- |
+| `matrix` | 3.09 (3.08-3.11) | 5.45 (5.40-5.48) | 5.50 (5.44-5.52) | 5.45 (5.42-5.49) |
+| `sort` | 1.01 (1.00-1.01) | 1.01 (1.00-1.02) | 1.02 (1.00-1.02) | 1.03 (1.02-1.03) |
+| `words` | 1.02 (1.01-1.02) | 1.02 (1.00-1.03) | 1.02 (1.01-1.03) | 1.02 (1.01-1.02) |
+| `bodies` | 1.00 (0.99-1.00) | 1.00 (0.99-1.01) | 1.00 (0.99-1.01) | 0.99 (0.99-1.00) |
+| `calls` | 1.01 (1.01-1.02) | 1.01 (1.01-1.02) | 1.02 (1.02-1.02) | 1.06 (1.05-1.06) |
+| `checksums` | 1.00 (1.00-1.00) | 1.00 (1.00-1.00) | 1.00 (1.00-1.00) | 1.00 (1.00-1.00) |
+| Geometric mean | 1.21 (1.21-1.22) | 1.34 (1.33-1.34) | **1.34** (1.34-1.34) | 1.35 (1.35-1.35) |
+
+In `release`, with libstdc++, where `"fast"` and `"extensive"` are the same
+build:
+
+| Part | `"none"` | **`"extensive"`** | `"debug"` |
+| --- | --- | --- | --- |
+| `matrix` | 1.00 (1.00-1.00) | 1.00 (0.99-1.00) | 4.90 (4.88-4.93) |
+| `sort` | 1.00 (1.00-1.01) | 1.00 (0.98-1.00) | 37.90 (33.65-39.90) |
+| `words` | 0.99 (0.98-1.00) | 1.00 (0.99-1.01) | 1.00 (0.99-1.02) |
+| `bodies` | 0.95 (0.95-0.95) | 0.95 (0.94-0.96) | 0.95 (0.95-0.95) |
+| `calls` | 1.04 (1.03-1.04) | 1.05 (1.04-1.06) | 4.05 (3.99-4.08) |
+| `checksums` | 1.00 (1.00-1.00) | 1.00 (0.99-1.01) | 1.00 (0.99-1.01) |
+| Geometric mean | 1.00 (0.99-1.00) | **1.00** (0.99-1.01) | 3.00 (2.95-3.01) |
+
+- **`-fno-strict-aliasing` is nearly all of the cost in `release`.** Five of
+  the six parts lose at most 5%. The sixth, `matrix` with libc++, takes 3.1
+  times as long with that flag alone, and no other flag of the preset changes
+  it by more than about a tenth. The compiler reports that it no longer
+  vectorizes the inner loop: a number that is written to one vector might, for
+  all it knows, change where another vector begins.
+- **`"extensive"` is free in that loop until the flag is there.** With only the
+  checks of libc++, `matrix` takes as long as without them. With the flag and
+  the checks, it takes 5 times as long. `hardening = "none"` therefore does
+  not bring the speed of such a loop back.
+- A hot loop avoids both with a `std::span` of each row, made before the loop:
+  with all the flags and `"extensive"`, `matrix` written that way takes 1.05
+  times as long as without the preset.
+- `"debug"` is not for `release`: with libstdc++, sorting takes 38 times as
+  long.
+- In `dev`, sorting with libc++ costs next to nothing because the function is
+  already compiled, in the library. A build that is not optimized varies with
+  the layout of the code, which is why some cells are below 1.
+
+How it was measured:
+
+- `benchmarks/hardening.py` builds `benchmarks/hardening.cpp` with sacrist, as
+  a package with the preset and as one without it, and
+  `uv run python benchmarks/hardening.py --rounds 11 --cpu 20` repeats it.
+- Each part times itself with `std::chrono::steady_clock`, and takes between
+  0.01 and 0.5 seconds without the preset.
+- In each round, every variant runs once, right after the other, and the
+  rounds start with a different one. A ratio compares two runs of the same
+  round. All of them run on one CPU.
+- On 2026-12-31, with Clang 22.1.2, libc++ 22.1.2 and libstdc++ 15, on an AMD
+  Ryzen Threadripper PRO 3975WX with Linux 7.3.0. The machine was doing other
+  work on other CPUs, and the frequency was not fixed.
+- The single flags of `release`, and the loop with spans, were compared by
+  hand, with the best of three and of five runs of the same program for each.
+
+#### What is not part of it
+
+- **Hidden visibility, whole-program vtables and CFI.** In umbra, another
+  project of the maintainer, they miscompiled calls into a shared third-party
+  library, with LTO. Whole-program vtables and CFI need LTO, and rely on
+  hidden visibility to know which classes nothing outside the program
+  derives from or defines. A shared library breaks that without an error at
+  build time, and a flag that can turn a correct program into a wrong one does
+  the opposite of what the preset is for.
+- **`-fhardened`** is an option of GCC. Clang refuses it.
+- **Reads of uninitialized variables.** No flag here stops one. Filling the
+  variable makes the value recognizable in `dev` and harmless in `release`.
+- **The whole of a sanitizer in `release`.** The checks of integers are for
+  `dev`, as in Rust.
+
+#### The OpenSSF guide
+
+The preset follows the
+[Compiler Options Hardening Guide for C and C++](https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++.html)
+of the OpenSSF, in its version of 2026-08-20. This is every option that it
+recommends or discourages. "Preset" is a package with `preset = "strict"`:
+
+| Option of the guide | In sacrist |
+| --- | --- |
+| `-O2` | `-O3` in `release`, with or without the preset. `dev` does not optimize |
+| `-Wall`, `-Wextra` | Preset, and the default without one |
+| `-Wformat`, `-Wformat=2`, `-Wconversion`, `-Wsign-conversion`, `-Wimplicit-fallthrough` | Preset: they are in the list of warnings |
+| `-Werror=format-security`, `-Werror=implicit`, `-Werror=incompatible-pointer-types`, `-Werror=int-conversion` | Preset: the warnings are in the list, and `deny` makes all of them errors |
+| `-Werror` | Preset, unless `deny` is false. The guide wants it for development and not for source that is distributed: `[lints]` applies to the packages of the project and never to a dependency |
+| `-Wtrampolines`, `-Wbidi-chars=any`, `-fzero-init-padding-bits=all`, `-fhardened` | Not applied: they are options of GCC that Clang does not have |
+| `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` | Preset, in `release`. The guide advises against it with sanitizers, which `dev` has |
+| `-D_GLIBCXX_ASSERTIONS` | Preset, in both profiles, with `_GLIBCXX_DEBUG` too in `dev`. `hardening` changes it |
+| `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` | Preset, with more: `EXTENSIVE` in `release` and `DEBUG` in `dev`. `hardening` changes it |
+| `-fstrict-flex-arrays=3`, `-fstack-clash-protection`, `-fstack-protector-strong` | Preset, in both profiles |
+| `-fcf-protection=full` | Preset, in both profiles, on x86-64 |
+| `-mbranch-protection=standard` | Preset, in both profiles, on arm64 |
+| `-fzero-call-used-regs=used-gpr` | Preset, in both profiles, on x86-64 and arm64 |
+| `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` | Preset, in `release`, which is what the guide calls production code. `dev` does not optimize on what they switch off |
+| `-ftrivial-auto-var-init=zero` | Preset, in `release`. In `dev` it is `pattern`, so that the value stands out |
+| `-Wl,-z,nodlopen` | Preset, for binaries. Not for a shared library, which may be there to be loaded with `dlopen` |
+| `-Wl,-z,noexecstack`, `-Wl,-z,relro`, `-Wl,-z,now`, `-Wl,--as-needed` | Preset, in both profiles, for binaries and shared libraries |
+| `-Wl,--no-copy-dt-needed-entries` | Preset, as the line above. lld takes the option and ignores it: it never links to what only another library asked for |
+| `-fPIE -pie` | Preset, for binaries |
+| `-fPIC -shared` | Every library is built with `-fPIC`, with or without the preset, and a shared one with `-shared` |
+| `-fexceptions`, for C with threads | Not applied. It is for C code that `pthread_cancel` may unwind |
+| `-fsanitize=undefined` | Preset, in `dev`, with more checks than the group has |
+| `-fsanitize=address`, `-fsanitize=thread`, `-fsanitize=leak` | Not applied: each needs a build of its own, which is for profiles of their own |
+| `-Wl,-rpath`, which the guide discourages | A binary has the directory of the shared library of its package as its run path, so that it runs from `build/`. CMake adds it, with or without the preset. A binary that is not linked to a shared library of the package has none |
+| Debug information in a file of its own | Nothing to separate: `release` has no debug information |
 
 ### How the list was made
 

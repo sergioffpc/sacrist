@@ -84,10 +84,10 @@ and the check does not look for it.
 [Compiler cache](#compiler-cache).
 
 On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake` and
-`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++, and
-`ccache`. The compiler is then called `clang++-22`, so set `CXX=clang++-22`.
-The `.devcontainer/` of this repository is a working environment with all of
-them.
+`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
+`libclang-rt-22-dev` for the [strict preset](#strict-preset), and `ccache`. The
+compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
+`.devcontainer/` of this repository is a working environment with all of them.
 
 ### Installing
 
@@ -210,8 +210,9 @@ The sections below describe one thing each: [profiles](#profiles),
 [the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):
-it is built with libc++, without exceptions and without RTTI, and its build
-fails on any compiler warning of a long list.
+it is built with libc++, without exceptions and without RTTI, its build fails
+on any compiler warning of a long list, and its program stops at the mistakes
+that the compiler cannot see.
 
 ### Profiles
 
@@ -219,6 +220,28 @@ fails on any compiler warning of a long list.
 information and assertions (`-O0 -g`). With `--release` they use the `release`
 profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
 its own directory below `build/`, so switching between them recompiles nothing.
+
+The `[profile.dev]` and `[profile.release]` tables of `sacrist.toml` take one
+key so far, `hardening`, which sets how much the standard library checks in
+that profile:
+
+```toml
+[profile.release]
+hardening = "fast"   # "none", "fast", "extensive" or "debug"
+```
+
+| Value | With libc++ | With libstdc++ |
+| --- | --- | --- |
+| `"none"` | No checks | No checks |
+| `"fast"` | The checks that matter for security and cost little, such as an index out of the bounds of a `std::vector` or a `std::span` | `_GLIBCXX_ASSERTIONS` |
+| `"extensive"` | Those, and more that cost little | `_GLIBCXX_ASSERTIONS`: libstdc++ has nothing between it and the next one |
+| `"debug"` | Every check, with a message | `_GLIBCXX_ASSERTIONS` and `_GLIBCXX_DEBUG`, which also checks iterators and is slow |
+
+With the strict preset, a profile that does not set it has `"debug"` in `dev`
+and `"extensive"` in `release`. Without the preset, it has what the standard
+library does by itself. With libstdc++, `"debug"` changes the layout of the
+containers: code that was built without it cannot be given a container of the
+package.
 
 ### Standard and standard library
 
@@ -291,7 +314,10 @@ whole-archive = true  # false by default
 A binary only takes from a static library the object files that something
 refers to. A source that only registers itself, through the constructor of a
 global object, is dropped, unless `whole-archive` is `true`. A shared library
-keeps everything, so the option changes nothing there.
+keeps everything, so the option changes nothing there, with one exception:
+under the [strict preset](#strict-preset), a binary that refers to nothing in
+the shared library is not linked to it at all, unless `whole-archive` is
+`true`.
 
 The library is written to the directory of the profile, `build/dev/` or
 `build/release/`, next to the binaries, as `lib<package>.a` or
@@ -466,6 +492,62 @@ int main(int argc, char** argv) {
 `printf`, `memcpy` and the other functions of C that take a pointer are
 refused too: use `std::cout`, `std::format` and the standard algorithms.
 
+#### What stops the program
+
+What the compiler cannot refuse is checked while the program runs. Where Rust
+panics, the program stops, with a status that is not zero:
+
+- In `dev`, with a message that names a line: an access out of the bounds of a
+  container or of an array, an overflow of a signed or an unsigned number, a
+  left shift that loses bits, an implicit conversion that loses a value, a null
+  pointer that is used, a division by zero, and the rest of what Clang's
+  undefined behaviour sanitizer finds. A check of a container names the line in
+  the header of the standard library.
+- These checks are for the code of the package, its headers included. What
+  happens inside a header of the standard library is not reported, such as the
+  overflow of a `std::accumulate` over numbers of type `int`.
+- In `release`, an access out of the bounds of a container, and the other
+  checks of the `hardening` of [the profile](#profiles). With libc++ there is
+  no message: the program stops at an illegal instruction. Integers are not
+  checked, and an overflow wraps around.
+- In both, a variable without a value is filled, with a pattern in `dev` and
+  with zeros in `release`. That does not stop the program that reads it.
+
+The binaries and shared libraries also get the protections of the stack, of
+the control flow and of the linker that the [OpenSSF
+guide](https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++.html)
+recommends. The [design](docs/design.md#hardening) lists every flag, what they
+cost, and what of the guide is left out.
+
+An unsigned number that is meant to wrap around, as in a hash or a sequence
+number, has to say so. For one operation, use `__builtin_add_overflow`,
+`__builtin_sub_overflow` or `__builtin_mul_overflow`, which store the result
+that wrapped around:
+
+```cpp
+std::uint32_t Next(std::uint32_t sequence) {
+  std::uint32_t next = 0;
+  static_cast<void>(__builtin_add_overflow(sequence, 1U, &next));
+  return next;
+}
+```
+
+For a function that is all about it, switch the checks off there. The second
+name is for left shifts that lose bits on purpose, as in `x ^= x << 13U`, which
+have a check of their own. To rotate bits, `std::rotl` needs none of this.
+
+```cpp
+[[clang::no_sanitize("unsigned-integer-overflow", "unsigned-shift-base")]]
+std::uint32_t Hash(std::string_view text) {
+  std::uint32_t hash = 2166136261U;
+  for (const char character : text) {
+    hash ^= static_cast<unsigned char>(character);
+    hash *= 16777619U;
+  }
+  return hash;
+}
+```
+
 The preset is not a borrow checker, and it only checks thread safety where
 the code is annotated. What it covers, what it cannot check, and every warning
 of Clang that is left out of the list, with the reason, are in the
@@ -559,12 +641,13 @@ all the tables and keys that it takes:
 | `[package]` | `rtti` | boolean | `true`; `false` with a preset | Whether the C++ code may use `dynamic_cast` and `typeid` |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
-| `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps every object of the static library |
+| `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps what it refers to nothing of: every object of a static library and, with the strict preset, the shared library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
-| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, and the defaults of `stdlib`, `exceptions` and `rtti` |
+| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib`, `exceptions` and `rtti` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
+| `[profile.dev]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; `"debug"` in `dev` and `"extensive"` in `release` with a preset | How much the standard library checks in the profile |
 
 `[package]` is required. The other tables may be left out, and `[[bin]]` may
 be repeated, once for each binary that it declares.
@@ -583,8 +666,8 @@ error: /home/me/hello/sacrist.toml: [[bin]] #2: path is "tools/report.cpp", whic
 error: /home/me/hello/sacrist.toml: unknown table [lint]: did you mean [lints]?
 ```
 
-The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]` and then
-what sacrist does not know, and for each table what its keys hold comes before
+The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]`,
+`[profile]` and then what sacrist does not know, and for each table what its keys hold comes before
 what only the rest of the package shows, such as a `path` that does not exist.
 
 - Invalid TOML is reported with its line and column, as in
@@ -593,8 +676,8 @@ what only the rest of the package shows, such as a `path` that does not exist.
 - A table or a key that is not in the list above is an error, with the closest
   name that is. Only `[package.metadata]` holds whatever is put there.
 - The tables planned for later versions, `[dependencies]`,
-  `[dev-dependencies]`, `[profile]`, `[override]` and `[workspace]`, are
-  reported as not supported yet.
+  `[dev-dependencies]`, `[override]` and `[workspace]`, are reported as not
+  supported yet.
 - `[[bin]] #2` is the second `[[bin]]` table of the file.
 - What an error quotes from the manifest is written as TOML would have it, in
   one line, with control characters as escapes such as `\u001b`. A long name

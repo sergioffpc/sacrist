@@ -1,11 +1,12 @@
 """A sacrist package: its root directory and its manifest."""
 
+from collections.abc import Mapping
 import dataclasses
 import os
 import pathlib
 import re
 
-from sacrist import editions, errors
+from sacrist import editions, errors, profiles
 from sacrist import lints as lints_lib
 from sacrist import manifest as manifest_lib
 
@@ -88,9 +89,13 @@ class Package:
         rtti: Whether the C++ code may use `dynamic_cast` and `typeid`.
         lints: The compiler warnings of the package's own code.
         lib_type: The type of the library, "static" or "shared".
-        whole_archive: Whether each binary keeps every object of the static
-            library, and not only those that something refers to.
+        whole_archive: Whether each binary keeps the whole library, and not
+            only what something refers to: every object of a static one
+            and, under the strict preset, a shared one that nothing refers
+            to.
         bins: The binaries that the manifest declares.
+        hardening: The hardening mode of the standard library in each
+            profile whose table in the manifest sets one.
     """
 
     root: pathlib.Path
@@ -104,6 +109,9 @@ class Package:
     lib_type: str = "static"
     whole_archive: bool = False
     bins: tuple[DeclaredBinary, ...] = ()
+    hardening: Mapping[profiles.Profile, str] = dataclasses.field(
+        default_factory=dict
+    )
 
     @property
     def main(self) -> pathlib.Path:
@@ -197,6 +205,7 @@ def read_package(
             lib_type=lib.get("type", "static"),
             whole_archive=lib.get("whole-archive", False),
             bins=tuple(bins),
+            hardening=profiles.hardening_from_manifest(manifest),
         ),
         manifest,
     )

@@ -28,7 +28,7 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "benchmarks"]
 
 # The Google Python Style Guide, as far as ruff can check it.
 [tool.ruff]
