@@ -937,3 +937,98 @@ def test_the_preset_comes_from_the_cache_in_a_second_checkout(
     _build(second, env)
 
     assert _stats() == {"hits": 1, "misses": 0}
+
+
+_DENYING_MANIFEST = '[package]\nname = "hello"\n\n[lints]\npreset = "strict"\n'
+
+
+def _refused(package: pathlib.Path, env: dict[str, str]) -> str:
+    """Builds a package that must not build, and returns what was printed.
+
+    Args:
+        package: The root of the package.
+        env: The environment.
+
+    Returns:
+        The output of the build, which failed.
+    """
+    built = helpers.sacrist("build", cwd=package, env=env)
+    assert built.returncode != 0, "the build passed:\n" + built.stderr
+    return built.stdout + built.stderr
+
+
+def test_a_source_that_the_warnings_now_refuse_is_not_taken_from_the_cache(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    package = _new_package(tmp_path / "first")
+    manifest = package / "sacrist.toml"
+    helpers.write_main(package, _NARROWING_MAIN_CPP)
+    narrowing = "[-Werror,-Wshorten-64-to-32]"
+
+    # A warning comes back to the manifest: the object of the build that
+    # did not have it is in the cache, and must stay there.
+    manifest.write_text(
+        _DENYING_MANIFEST + 'warnings = ["no-shorten-64-to-32"]\n',
+        encoding="utf-8",
+    )
+    assert "warning:" not in _build(package, env)
+    manifest.write_text(_DENYING_MANIFEST, encoding="utf-8")
+    _zero_stats()
+
+    assert narrowing in _refused(package, env)
+    assert _stats()["hits"] == 0
+
+    # A warning becomes an error: the cache has the object and the warning
+    # of the build where it was not one.
+    manifest.write_text(_STRICT_MANIFEST, encoding="utf-8")
+    assert "[-Wshorten-64-to-32]" in _build(package, env)
+    manifest.write_text(_DENYING_MANIFEST, encoding="utf-8")
+    _zero_stats()
+
+    assert narrowing in _refused(package, env)
+    assert _stats()["hits"] == 0
+
+    # The same, from the cache that another checkout filled.
+    second = _new_package(tmp_path / "second")
+    helpers.write_main(second, _NARROWING_MAIN_CPP)
+    (second / "sacrist.toml").write_text(_DENYING_MANIFEST, encoding="utf-8")
+    _zero_stats()
+
+    assert narrowing in _refused(second, env)
+    assert _stats()["hits"] == 0
+
+    # The list of the preset gains a warning, in a file that keeps its
+    # name. sacrist never does that, since it names the file after what it
+    # holds, so the file is changed behind its back: built without the
+    # warning first, then with the list as sacrist wrote it. Only a ccache
+    # that reads the file can tell the two builds apart.
+    manifest.write_text(
+        _DENYING_MANIFEST + 'warnings = ["no-shorten-64-to-32"]\n',
+        encoding="utf-8",
+    )
+    _build(package, env)
+    manifest.write_text(_DENYING_MANIFEST, encoding="utf-8")
+    assert narrowing in _refused(package, env)
+    (response,) = (package / "build").rglob("warnings-*.rsp")
+    written_by_sacrist = response.read_text(encoding="utf-8")
+    response.write_text(
+        written_by_sacrist + "-Wno-conversion\n", encoding="utf-8"
+    )
+    build_dir = package / "build" / "dev" / ".cmake" / "build"
+    ninja = ["ninja", "-C", str(build_dir)]
+    without = subprocess.run(
+        ninja, env=env, check=False, capture_output=True, text=True
+    )
+    assert without.returncode == 0, without.stdout + without.stderr
+    response.write_text(written_by_sacrist, encoding="utf-8")
+    (package / "src" / "main.cpp").touch()
+    _zero_stats()
+
+    again = subprocess.run(
+        ninja, env=env, check=False, capture_output=True, text=True
+    )
+
+    assert again.returncode != 0, again.stdout + again.stderr
+    assert narrowing in again.stdout + again.stderr
+    assert _stats()["hits"] == 0
