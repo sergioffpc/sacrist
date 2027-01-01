@@ -11,6 +11,7 @@ from sacrist import editions
 from sacrist import errors
 from sacrist import lints as lints_lib
 from sacrist import manifest as manifest_lib
+from sacrist import options as options_lib
 from sacrist import profiles
 
 MANIFEST_NAME = "sacrist.toml"
@@ -128,6 +129,7 @@ _DEPENDENCY_KEYS = {
     "branch": manifest_lib.Key("the name of a branch", _is_argument),
     "provides": _names_key("CMake packages"),
     "targets": _names_key("CMake targets"),
+    "options": options_lib.key(),
 }
 _DEV_DEPENDENCY_KEYS = {
     **_DEPENDENCY_KEYS,
@@ -155,6 +157,7 @@ class Dependency:
             when it names none.
         provides: The CMake packages that the manifest says it has. Empty
             when it says none.
+        options: The CMake options of its build that the manifest sets.
         purposes: What uses it, for a dev-dependency. Empty for one of
             `[dependencies]`, which everything uses.
     """
@@ -165,6 +168,7 @@ class Dependency:
     reference: str
     chosen_targets: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
+    options: tuple[options_lib.Option, ...] = ()
     purposes: tuple[Purpose, ...] = ()
 
     @property
@@ -477,6 +481,7 @@ def _dependency(
     provides = _names(
         table, "provides", _CMAKE_PACKAGE, 'CMake packages, such as "GTest"'
     )
+    options = options_lib.from_manifest(table, "options")
     given = [kind for kind in ReferenceKind if table.has(kind.value)]
     if len(given) > 1:
         others = " and ".join(kind.value for kind in given[1:])
@@ -491,7 +496,16 @@ def _dependency(
     git = table.get("git")
     if git is None or reference is None:
         return None
-    return Dependency(name, git, kind, reference, targets, provides, purposes)
+    return Dependency(
+        name,
+        git,
+        kind,
+        reference,
+        targets,
+        provides,
+        options=options,
+        purposes=purposes,
+    )
 
 
 def _check_provided(tables: list[tuple[str, manifest_lib.Table]]) -> None:

@@ -198,7 +198,7 @@ _PURPOSES = 'but must be an array with "test", "bench" or both'
             f'[dependencies]\n{_GREET[:-2]}, for = ["test"] }}',
             (
                 "[dependencies.greet]: unknown key for: the keys are git, "
-                "tag, rev, branch, provides and targets"
+                "tag, rev, branch, provides, targets and options"
             ),
         ),
         (

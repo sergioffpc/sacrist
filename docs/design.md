@@ -389,9 +389,67 @@ recipe in the whole graph.
 - The same third-party library under two names is an error.
 - The options of all packages are merged. The same option with different values
   is an error.
+- An [option](#options) cannot set what the whole graph has to share.
 - Conflicts are resolved with `[override]` in the root.
 - If two options with different names exclude each other, it is the library's
   configure step that fails. sacrist adds to the error who asked for each option.
+  For now only the root asks, and the error has the options of its manifest.
+
+### Options
+
+`options` in a dependency or in a dev-dependency sets CMake options of its
+build. Each goes to the configure step as a cache variable, as with `-D`, so a
+[recipe](#recipes) gets it too, and so does what it brings with
+`add_subdirectory`.
+
+- A value is a boolean, which CMake gets as `ON` or `OFF`, a number or a string.
+  An integer is given in decimal, and has at most 64 bits. A number with a
+  fraction or an exponent is given as it is written, without its `_`: 1.10 is
+  often a version.
+- The library sees a string as the manifest has it, `;` and `$` included. CMake
+  drops the spaces after a value in its command line, and a pair of single
+  quotes around it: sacrist adds a pair to such a value.
+- There is one exception, of CMake itself: when the library declares the
+  variable as a `PATH` or a `FILEPATH`, a relative value becomes a path in the
+  build directory, as with any `-D` that has no type. With a type, as in
+  `-DNAME:STRING=`, the value would stay as it is. But a library with the
+  policies of a CMake before 3.21 may have a plain `set` before it declares the
+  variable: `-D` alone wins over it, and with a type it would not. `-D` alone is
+  what the documentation of libraries counts on.
+- In any other case, a plain `set` of the same name in the library hides the
+  option, and CMake says nothing.
+- A string has no control character. CMake keeps the variables in a file, with
+  one in each line, and would cut the value the next time that it runs.
+- A name has only the characters that CMake takes in the name of a variable with
+  no escape: letters, digits and `_ - . + /`. So a name cannot have the `:TYPE`
+  that `-D` takes.
+- The options are in [the key](#the-key) and not in the lockfile, which has what
+  was resolved and not how it is built.
+- An option that the library does not have is no error: CMake only warns, and the
+  warning is only seen with `--verbose`.
+
+The options that are known to break what sacrist guarantees are an error, found
+with the other mistakes of the manifest. The error says why:
+
+| Option | Why |
+| --- | --- |
+| `CMAKE_<LANG>_COMPILER` and `CMAKE_SYSROOT`, and what starts with them and `_`, such as a launcher; `CMAKE_TOOLCHAIN_FILE`, `CMAKE_MAKE_PROGRAM`, `CMAKE_LINKER_TYPE`, `CMAKE_AR`, `CMAKE_RANLIB` | The whole graph is built with the tools that passed the [toolchain check](#toolchain-check), which are in the key |
+| `CMAKE_<LANG>_FLAGS`, `CMAKE_<TYPE>_LINKER_FLAGS`, `CMAKE_INTERPROCEDURAL_OPTIMIZATION`, and those of each build type; `CMAKE_BUILD_TYPE` | They are those of the profile, and some change the binary interface |
+| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The standard is `cxx` of the package |
+| `BUILD_SHARED_LIBS` | Dependencies are static libraries: a binary that needs a shared one in the cache would stop working when the cache is pruned |
+| `CMAKE_POSITION_INDEPENDENT_CODE` | The library of the package may be a shared one |
+| `CMAKE_INSTALL_PREFIX`, `CMAKE_STAGING_PREFIX` | The library is built and installed in its entry of the cache |
+| `CMAKE_INSTALL_<NAME>DIR`, such as `CMAKE_INSTALL_LIBDIR`, and `CMAKE_<KIND>_OUTPUT_DIRECTORY`, with anything but a relative path with no `..` | The same: an absolute path, `~` or an expression of CMake could lead out of it. `lib64` is fine |
+| `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` | The [hardening](#the-dependencies-of-a-strict-package) goes through it |
+| The variables of the package registries | No library finds what another one registered |
+
+`<LANG>` is `C` or `CXX`. `BUILD_TESTING`, which sacrist sets too, may be set: the
+tests of a library change nothing for the rest of the graph.
+
+The list is not complete, and cannot be. CMake has other variables that reach
+the same, such as `CMAKE_CXX_COMPILE_OBJECT`, and so may an option of the
+library itself, such as one that makes it a shared library: sacrist does not
+know what it means.
 
 ### Linking
 
@@ -422,11 +480,11 @@ recipe in the whole graph.
   defined in another way. It never decides what can be linked.
 - Dependencies are private. `public = true` propagates the headers to whoever
   depends on the package.
-- Third-party libraries are built static, unless their options say otherwise,
-  and their headers are `SYSTEM` headers. The generated project sets that on
-  every target that it finds: a CMake package may define one that is not
-  imported, also through `add_subdirectory`, or one exported with
-  `EXPORT_NO_SYSTEM`.
+- Third-party libraries are built static, unless an option that only the library
+  has says otherwise, and their headers are `SYSTEM` headers. The generated
+  project sets that on every target that it finds: a CMake package may define
+  one that is not imported, also through `add_subdirectory`, or one exported
+  with `EXPORT_NO_SYSTEM`.
 - The library of the package and each of its binaries are linked to all of
   `[dependencies]`. A library with no sources is not: whatever uses its headers
   is. None of them is linked to a [dev-dependency](#tests-and-benchmarks): only
@@ -459,7 +517,7 @@ installed: its CMake package is in its build directory.
   a file to install is missing, such as a header that only a custom target
   generates, everything is built and the install is tried again.
 - `BUILD_TESTING` is off, so that a library does not look for what only its
-  tests need.
+  tests need. [`options`](#options) may set it, and other CMake options.
 - The variables that tie git to a repository, such as `GIT_DIR`, are removed
   from the environment: in a hook of git, they would have the clone of a
   dependency change the repository of the user.
@@ -480,6 +538,12 @@ installed: its CMake package is in its build directory.
 - The output of git, CMake and the compiler is only shown when they fail, or
   with `--verbose`, which also shows their commands. The error names the
   dependency.
+- Once a library is configured, CMake's file API also says where each of its
+  install rules writes, whatever decided it: an option, or the library itself.
+  If one leads out of `install/` in its entry, it is an error and nothing is
+  built. sacrist does not prevent what the code of the library writes by itself,
+  when it is configured, built, or installed with `install(CODE)` or
+  `install(SCRIPT)`.
 - A library that is built is not looked at again: neither CMake nor Ninja runs
   for it. What the key does not cover is only noticed when the entry is
   deleted.
@@ -546,7 +610,7 @@ sacrist generates a CMake project around the recipe:
   `<name>_SOURCE_DIR`, which the recipe uses. That variable is the copy of the
   sources of this build, which the recipe may write to.
 - It is configured as any [isolated build](#isolated-builds) is, with the same
-  flags and the same environment.
+  flags, the same environment and the [options](#options) of the dependency.
 - It has a copy of the recipe and of `cmake/<name>/`, at the same paths from its
   root. The build is shared, so it cannot depend on the files of one project:
   they may change or go away.
@@ -629,6 +693,7 @@ warning.
 | --- | --- |
 | Commit | The directory of the sources, whose path has the hash of the URL and that of the commit. The same commit from another URL is another build |
 | Recipe | The content of each file of the generated project, and whether it can be run, by its path in it: that is `cmake/<name>.cmake`, what `cmake/<name>/` has, but for what an editor leaves there, and the code that sacrist puts around them. Where the package is does not count, so two projects with the same recipe share the build |
+| [Options](#options) | The name and the value of each, as CMake gets them: their order does not count, and `true` is the same as `"ON"`. A dependency without options has nothing of them in its key |
 | Profile, standard, `stdlib`, `hardening` | What CMake is given to configure the library |
 | [Hardening of the strict preset](#the-dependencies-of-a-strict-package) | The content of the files in `hardening/`: the flags, and the list of what the sanitizers ignore. No path is in them, so strict projects share their builds |
 | Clang, for C++ and for C | The path, size and modification time of its file, what `--version` prints, with the version and the target, and the content of each configuration file that it names there. The file alone is not enough: it may be a script, and a configuration file may give any flag |
@@ -636,9 +701,9 @@ warning.
 | Version of the standard library | The macros that Clang has after `#include <version>`. It can be updated without the compiler |
 | Environment | The variables below |
 
-The options and the keys of the dependencies of a dependency join the key when
-they exist. The compilers are asked at every build of a package
-with dependencies, which takes some 20 ms.
+The keys of the dependencies of a dependency join the key when they exist. The
+compilers are asked at every build of a package with dependencies, which takes
+some 20 ms.
 
 The key does not cover:
 
@@ -646,7 +711,8 @@ The key does not cover:
 - The runtime of the sanitizers, which comes with Clang.
 - What a library finds on the machine by itself. A system library or program
   that is updated does not build again what was built with the old one.
-- What is in the directories that a variable names: only its text counts.
+- What is in the directories that a variable names: only its text counts. So it
+  is with an option that names a file or a directory.
 - The files that a configuration file of Clang includes with `@file`.
 
 #### The environment of a build
@@ -1603,8 +1669,8 @@ before C++20 does not have.
   does not have its commit: the lockfile is then the same whatever command wrote
   it, and `--locked` has one meaning.
 - Tests and benchmarks are linked to `[dependencies]` too. So a library that is
-  in both tables is an error: it has one revision, and the second entry could
-  only differ in `targets`.
+  in both tables is an error: it has one revision and one set of options, and
+  the second entry could only differ in `targets`.
 - All `src/**/*_test.cpp` form one binary per package, with access to the private
   headers. The tests in `tests/` only see `include/`. The other extensions of a
   source count too, and a source that a `[[bin]]` names is a binary and not a
@@ -1634,9 +1700,9 @@ before C++20 does not have.
 - Ctrl-C reaches the tests or the benchmark that runs, and sacrist, which waits
   for it with no limit: a program may handle the signal to print what it has.
   sacrist then ends by the signal, and runs no other benchmark.
-- Google Benchmark 1.9.5 needs a recipe, which is in the README. Its tests are
-  on by default, and without GoogleTest beside them its configure step fails.
-  `BUILD_TESTING` does not turn them off: `BENCHMARK_ENABLE_TESTING` does.
+- Google Benchmark 1.9.5 needs an option. Its tests are on by default, and
+  without GoogleTest beside them its configure step fails. `BUILD_TESTING` does
+  not turn them off: `BENCHMARK_ENABLE_TESTING` does.
   Version 1.9.4 does not compile with Clang 22, which refuses the `__COUNTER__`
   in its header under the flags that the library sets for itself.
 
@@ -1741,8 +1807,8 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `debug`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
-| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench`, `build --timings` | The project created by `new` comes with a test and a benchmark that run |
-| 0.4 Transitive | provider, `deps`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
+| 0.3 Tests | `[dev-dependencies]`, `provides`, `options`, `test`, `bench`, `build --timings` | The project created by `new` comes with a test and a benchmark that run |
+| 0.4 Transitive | provider, `deps`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
 | 0.7 Fuzz | `sacrist-fuzz` | A target finds a planted bug |

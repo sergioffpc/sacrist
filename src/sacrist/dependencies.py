@@ -828,7 +828,10 @@ def _build(
     if recipe is None and not (sources / "CMakeLists.txt").is_file():
         raise _needs_recipe(dependency, "the library has no CMakeLists.txt")
     key = cache_lib.key(
-        sources, recipe.key() if recipe is not None else None, shared_key
+        sources,
+        recipe.key() if recipe is not None else None,
+        {option.name: option.value for option in dependency.options},
+        shared_key,
     )
     entry = cache_lib.Entry(builds / f"{dependency.name}-{_digest(key)}")
     build_dir = entry.directory / "build"
@@ -911,7 +914,10 @@ def _installed_packages(
         if directories:
             packages[name] = directories[0]
             continue
-        problem = f"the library installs no CMake package named {name}"
+        problem = (
+            f"the library installs no CMake package named {name}"
+            f"{_with_choices(dependency)}"
+        )
         listed = ", ".join(map(manifest_lib.show, _available(files)))
         if not listed:
             raise _needs_recipe(dependency, problem)
@@ -1033,10 +1039,12 @@ def _install(
 
     run(
         "CMake could not configure the library"
-        + (f" with the recipe {recipe.path}" if recipe is not None else ""),
+        f"{_with_choices(dependency, recipe)}",
         *("cmake", "-S", project, "-B", build_dir, "-G", "Ninja"),
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
         *arguments,
+        # The last value of a variable counts.
+        *(option.argument for option in dependency.options),
         *(
             [f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={hardening_project}"]
             if hardening_project is not None
@@ -1059,11 +1067,20 @@ def _install(
     if verbose:
         compile_all.append("--verbose")
     install = ("cmake", "--install", build_dir)
-    failed = "the build of the library failed"
+    failed = f"the build of the library failed{_with_choices(dependency)}"
     if recipe is not None:
         run(failed, *compile_all, "--target", recipes.TARGET)
         return
-    if targets := _installed_targets(build_dir):
+    targets, destinations = _installation(build_dir)
+    for destination in destinations:
+        path = pathlib.Path(os.path.normpath(prefix / destination))
+        if not path.is_relative_to(prefix):
+            raise _error(
+                dependency,
+                "the library would install files outside its directory in the "
+                f"cache, in {path}{_with_choices(dependency)}",
+            )
+    if targets:
         run(failed, *compile_all, "--target", *targets)
     failure = process.output_of_failure(
         install, environment, verbose, build_dir, lock
@@ -1072,18 +1089,23 @@ def _install(
         # A file that no installed target needs, such as a generated header,
         # is only there once everything is built.
         run(failed, *compile_all)
-        run("the library could not be installed", *install)
+        run(
+            f"the library could not be installed{_with_choices(dependency)}",
+            *install,
+        )
 
 
-def _installed_targets(build_dir: pathlib.Path) -> list[str]:
-    """Returns the targets of a library that it installs.
+def _installation(build_dir: pathlib.Path) -> tuple[list[str], list[str]]:
+    """Returns what a library installs, and where.
 
     Args:
         build_dir: The CMake build directory, which is configured.
 
     Returns:
-        The names of the targets that are built and have an install rule.
-        Empty for a library that only installs headers.
+        The names of the targets that are built and have an install rule,
+        which are none for a library that only installs headers, and the
+        directories that its rules install to. Most are relative to that of
+        the library. What the code of an `install(CODE)` does is not known.
     """
     reply = build_dir / _DESCRIPTIONS / "reply"
 
@@ -1094,11 +1116,20 @@ def _installed_targets(build_dir: pathlib.Path) -> list[str]:
     index = read(max(path.name for path in reply.glob("index-*.json")))
     model = read(index["reply"]["codemodel-v2"]["jsonFile"])
     (configuration,) = model["configurations"]
-    return [
+    targets = [
         target["name"]
         for target in configuration["targets"]
         if "install" in read(target["jsonFile"])
     ]
+    destinations = []
+    for directory in configuration["directories"]:
+        destinations += [
+            installer["destination"]
+            for installer in read(directory["jsonFile"])["installers"]
+            if "destination" in installer
+            and not installer.get("isExcludeFromAll", False)
+        ]
+    return targets, destinations
 
 
 def _configure_arguments(
@@ -1231,6 +1262,28 @@ def _error(
 ) -> errors.SacristError:
     """Returns an error that names the dependency it is about."""
     return errors.SacristError(f"dependency {dependency.name}: {problem}")
+
+
+def _with_choices(
+    dependency: package_lib.Dependency, recipe: recipes.Recipe | None = None
+) -> str:
+    """Returns what the package chose for a library, which may be the mistake.
+
+    Args:
+        dependency: The dependency.
+        recipe: Its recipe, if that is to be named.
+
+    Returns:
+        The end of a sentence, such as ` with the options A = true`. Empty
+        when nothing was chosen.
+    """
+    choices = []
+    if recipe is not None:
+        choices.append(f"the recipe {recipe.path}")
+    if dependency.options:
+        listed = ", ".join(option.shown for option in dependency.options)
+        choices.append(f"the options {listed}")
+    return f" with {' and '.join(choices)}" if choices else ""
 
 
 def _needs_recipe(
