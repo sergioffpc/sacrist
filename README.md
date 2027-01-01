@@ -209,6 +209,7 @@ the package is created without a repository, and a warning says why.
 | `sacrist run` | Builds, then runs the binary of the package |
 | `sacrist run -- a b` | Passes whatever follows `--` to the program |
 | `sacrist run --release` | Builds in release, then runs the binary |
+| `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
@@ -416,12 +417,12 @@ library and the binaries of the package.
 - `git` is whatever `git clone` takes, with the credentials that git has. A
   path of the machine may be relative to the package root.
 - One of these is needed, and only one:
-  - `tag` is the name of a tag. Once it is cloned, it is not looked for again:
-    a tag that moves later changes nothing.
-  - `rev` is the hash of a commit, whole or cut to at least 7 digits. It has
-    to be in the history of a branch or of a tag.
-  - `branch` is the name of a branch. Each build fetches it and uses its last
-    commit, so a build needs the repository to be within reach.
+  - `tag` is the name of a tag.
+  - `rev` is the hash of a commit, whole or cut to at least 7 digits. The commit
+    has to be in the history of a branch or of a tag. The hash of an annotated
+    tag is not that of its commit, and is an error.
+  - `branch` is the name of a branch. The first build uses its last commit, and
+    the builds after it that same one: see [the lockfile](#the-lockfile).
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
   target `fmt::fmt`. A library that installs no CMake package with that name
@@ -456,6 +457,57 @@ The clones and the builds are kept in `~/.sacrist`, outside the package:
 directory sacrist is started in. Nothing in it has to be kept: what was
 deleted is cloned and built again. It cannot be moved, so after a change of
 `SACRIST_HOME` the libraries are cloned and built again too.
+
+#### The lockfile
+
+The first build writes `sacrist.lock`, beside `sacrist.toml`, with the exact
+commit of each dependency. Commit it to the repository of the package: every
+build after that, on any machine, uses those commits, even if a branch or a tag
+has moved. A build that changes nothing in the file does not write it, and a
+commit that is already in `~/.sacrist` is used without reaching its repository.
+
+- After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
+  `sacrist.toml`, the next build finds the commit of that dependency again and
+  leaves the others as they are. A dependency that is added or removed is added
+  to the file or removed from it.
+- To move a dependency to the last commit of its branch, delete its
+  `[[package]]` from `sacrist.lock` and build. Delete the file to do it for all
+  of them. A tag that was cloned on this machine stays where it was.
+- With `--locked`, `sacrist build` and `sacrist run` fail if the file needs to
+  change, before anything is cloned, and say what would change. Use it in
+  continuous integration, where nobody commits the new file:
+
+  ```
+  error: /home/me/hello/sacrist.lock needs to change, which --locked does not allow. Without it, this command would:
+    change fmt, from the tag "12.0.0" of "https://github.com/fmtlib/fmt" to the tag "12.1.0" of "https://github.com/fmtlib/fmt"
+  ```
+
+The file is TOML:
+
+```toml
+version = 1
+
+[[package]]
+name = "fmt"
+source = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
+```
+
+| Key | Type | What it holds |
+| --- | --- | --- |
+| `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
+| `[[package]]` | array of tables | One for each dependency, sorted by name |
+| `name` | string | The name of the dependency |
+| `source` | table | `git` and one of `tag`, `rev` and `branch`, as `sacrist.toml` has them |
+| `commit` | string | The whole hash of the commit, in lowercase |
+
+A file with anything else in it, such as the marks of a merge conflict, is an
+error: restore it, or delete it to lock every dependency again. So is a
+`commit` that is not the `rev` beside it, and one that the repository no longer
+has.
+
+`sacrist.lock` may be a symbolic link: sacrist writes the file that it points
+to.
 
 ### Environment
 
