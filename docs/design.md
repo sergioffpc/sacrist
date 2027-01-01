@@ -500,8 +500,8 @@ as a dependency.
 
 `preset = "strict"` in `[lints]` turns on a fixed list of compiler warnings, as
 errors, and changes [how the C++ code is built](#how-a-strict-package-is-built).
-It refuses the unsafe code that Clang can find. `sacrist new` writes it, so a new
-package is strict from its first build.
+It refuses the unsafe code that Clang can find. `sacrist new` writes it, so a
+new package is strict from its first build.
 
 - The list belongs to an edition, which `edition` in `[package]` names. The
   first edition is `"2027"`, and a package without `edition` gets the first
