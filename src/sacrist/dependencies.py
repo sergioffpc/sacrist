@@ -4,11 +4,15 @@ Everything is kept in the directory that `home` returns:
 
     git/<name>-<hash>/repository    the clone of a repository
     git/<name>-<hash>/<commit>      the sources of one of its commits
+    build/<name>-<hash>/source      a copy of the sources, for one build
     build/<name>-<hash>/build       the CMake build directory of a library
     build/<name>-<hash>/install     what the library installs
+
+Each `<name>-<hash>` is an entry of the cache, with the files of `cache` in it.
 """
 
 from collections.abc import Callable
+import contextlib
 import hashlib
 import json
 import os
@@ -19,6 +23,7 @@ import sys
 import tempfile
 from typing import Any
 
+from sacrist import cache as cache_lib
 from sacrist import cmake as cmake_lib
 from sacrist import errors, profiles
 from sacrist import git as git_lib
@@ -102,6 +107,7 @@ def build(
     toolchain: toolchain_lib.Toolchain,
     profile_flags: str,
     cxx_flags: tuple[str, ...],
+    project: pathlib.Path,
 ) -> dict[str, pathlib.Path]:
     """Clones and builds the dependencies of a package.
 
@@ -117,6 +123,8 @@ def build(
         profile_flags: The compiler flags of the profile, for C++ and C.
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
+        project: The generated project of the last build, which may not be
+            there. The user is not told again of the builds that it uses.
 
     Returns:
         The directory of the CMake package of each dependency, by the name
@@ -131,28 +139,30 @@ def build(
     if not package.dependencies:
         return {}
     directory = home()
-    environment = {
-        variable: value
-        for variable, value in git_lib.without_repository(
-            toolchain.environment
-        ).items()
-        # DESTDIR would move what a library installs.
-        if variable != "DESTDIR"
-    }
+    git_environment = git_lib.without_repository(toolchain.environment)
+    environment = cache_lib.build_environment(git_environment, toolchain)
     arguments = _configure_arguments(
         package, profile, toolchain, profile_flags, cxx_flags
     )
-    return {
-        dependency.name: _build(
+    shared_key = cache_lib.shared_key(
+        arguments, toolchain, package.stdlib, environment
+    )
+    used = project.read_text(encoding="utf-8") if project.is_file() else ""
+    packages = {}
+    for dependency in package.dependencies:
+        packages[dependency.name], reused = _build(
             dependency,
-            _checkout(dependency, package.root, directory / "git", environment),
+            _sources(
+                dependency, package.root, directory / "git", git_environment
+            ),
             directory / "build",
             arguments,
-            _compilers(toolchain),
+            shared_key,
             environment,
         )
-        for dependency in package.dependencies
-    }
+        if reused and _paths(packages[dependency.name]) not in used:
+            _say(f"reusing the build of {dependency.name}")
+    return packages
 
 
 def cmake(packages: dict[str, pathlib.Path]) -> str:
@@ -175,10 +185,15 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
             # CMake remembers where a package was, and looks nowhere else.
             f"unset({name}_DIR CACHE)",
             f"find_package({name} CONFIG REQUIRED",
-            f"  PATHS {cmake_lib.quoted(directory.as_posix())}",
+            f"  {_paths(directory)}",
             "  NO_DEFAULT_PATH)",
         ]
     return "".join(f"{line}\n" for line in lines)
+
+
+def _paths(directory: pathlib.Path) -> str:
+    """Returns where the generated project finds a CMake package."""
+    return f"PATHS {cmake_lib.quoted(directory.as_posix())}"
 
 
 def link(package: package_lib.Package, target: str) -> list[str]:
@@ -198,10 +213,45 @@ def link(package: package_lib.Package, target: str) -> list[str]:
     ]
 
 
-def _checkout(
+def _sources(
     dependency: package_lib.Dependency,
     root: pathlib.Path,
     clones: pathlib.Path,
+    environment: dict[str, str],
+) -> pathlib.Path:
+    """Gets the sources of a dependency, one process at a time.
+
+    Two fetches of one clone get in each other's way: one of them fails when
+    the other moves a branch first.
+
+    Args:
+        dependency: The dependency.
+        root: The root of the package, which a relative path starts from.
+        clones: The directory of the clones.
+        environment: The environment to run git in.
+
+    Returns:
+        The directory of the sources.
+
+    Raises:
+        errors.SacristError: As `_checkout` does.
+    """
+    url = dependency.git
+    if _is_path(url):
+        url = os.path.normpath(root / url)
+    entry = cache_lib.Entry(clones / f"{dependency.name}-{_digest(url)}")
+    # git does not get the locks: it may leave a program running that keeps
+    # the credentials of the user, and would keep the locks too.
+    with entry.change(
+        f"waiting for another sacrist to fetch {dependency.name}"
+    ):
+        return _checkout(dependency, url, entry.directory, environment)
+
+
+def _checkout(
+    dependency: package_lib.Dependency,
+    url: str,
+    entry: pathlib.Path,
     environment: dict[str, str],
 ) -> pathlib.Path:
     """Gets the sources of a dependency, with their submodules.
@@ -213,8 +263,8 @@ def _checkout(
 
     Args:
         dependency: The dependency.
-        root: The root of the package, which a relative path starts from.
-        clones: The directory of the clones.
+        url: The URL or the absolute path of its repository.
+        entry: The directory of the clone and of its sources.
         environment: The environment to run git in.
 
     Returns:
@@ -228,10 +278,6 @@ def _checkout(
     def git(problem: str, *arguments: str | pathlib.Path) -> None:
         _run(_git_command(*arguments), dependency, problem, environment)
 
-    url = dependency.git
-    if _is_path(url):
-        url = os.path.normpath(root / url)
-    entry = clones / f"{dependency.name}-{_digest(url)}"
     repository = entry / "repository"
     asked = (
         f"the {dependency.kind.value} {manifest_lib.show(dependency.reference)}"
@@ -336,25 +382,22 @@ def _build(
     sources: pathlib.Path,
     builds: pathlib.Path,
     arguments: list[str],
-    compilers: str,
+    shared_key: dict[str, Any],
     environment: dict[str, str],
-) -> pathlib.Path:
-    """Builds a library and installs it beside its build.
-
-    Only the targets that the library installs are built, and what they need:
-    its tests and examples may not even compile here. What is up to date is
-    not compiled again: Ninja decides that, as it does for the package.
+) -> tuple[pathlib.Path, bool]:
+    """Builds a library and installs it beside its build, unless it is there.
 
     Args:
         dependency: The dependency.
         sources: The directory of its sources.
         builds: The directory of the isolated builds.
         arguments: What CMake gets to configure any dependency.
-        compilers: What identifies the compilers.
+        shared_key: The part of the key that any dependency has.
         environment: The environment to run CMake in.
 
     Returns:
-        The directory of the CMake package that the library installs.
+        The directory of the CMake package that the library installs, and
+        whether it was there.
 
     Raises:
         errors.SacristError: CMake or the compiler failed, or the library
@@ -362,50 +405,39 @@ def _build(
     """
     if not (sources / "CMakeLists.txt").is_file():
         raise _needs_recipe(dependency, "the library has no CMakeLists.txt")
-    # Whatever the build depends on is in the name of its directory.
-    key = json.dumps([str(sources), arguments, compilers])
-    entry = builds / f"{dependency.name}-{_digest(key)}"
-    build_dir, prefix = entry / "build", entry / "install"
-    if not prefix.is_dir():
-        _say(f"building {dependency.name}")
-    # CMake describes the targets last: without that, it did not finish. What
-    # it found out until then may not be so any more.
-    if not _has_description(build_dir):
-        if build_dir.is_dir():
-            shutil.rmtree(build_dir)
-        query = build_dir / _DESCRIPTIONS / "query" / "codemodel-v2"
-        query.parent.mkdir(parents=True, exist_ok=True)
-        query.touch()
-        _run(
-            [
-                *("cmake", "-S", sources, "-B", build_dir, "-G", "Ninja"),
-                f"-DCMAKE_INSTALL_PREFIX={prefix}",
-                *arguments,
-            ],
-            dependency,
-            "CMake could not configure the library",
-            environment,
-        )
-    compile_all: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
-    install: list[str | pathlib.Path] = ["cmake", "--install", build_dir]
-    failed = "the build of the library failed"
-    if targets := _installed_targets(build_dir):
-        _run(
-            [*compile_all, "--target", *targets],
-            dependency,
-            failed,
-            environment,
-        )
-    if _output_of_failure(install, environment) is not None:
-        # A file that no installed target needs, such as a generated header,
-        # is only there once everything is built.
-        _run(compile_all, dependency, failed, environment)
-        _run(
-            install,
-            dependency,
-            "the library could not be installed",
-            environment,
-        )
+    key = cache_lib.key(sources, shared_key)
+    entry = cache_lib.Entry(builds / f"{dependency.name}-{_digest(key)}")
+    prefix = entry.directory / "install"
+
+    def is_built() -> bool:
+        return entry.is_complete() and prefix.is_dir()
+
+    reused = True
+    if not is_built():
+        with entry.change(
+            f"waiting for another sacrist to build {dependency.name}"
+        ) as lock:
+            # The other one may have built it.
+            reused = is_built()
+            if not reused:
+                _say(f"building {dependency.name}")
+                entry.clear()
+                # A library may write to its sources, as some do when they are
+                # configured, and would change the next build of the commit.
+                copy = entry.directory / "source"
+                shutil.copytree(
+                    sources, copy, symlinks=True, copy_function=_copy
+                )
+                _install(
+                    dependency,
+                    copy,
+                    entry.directory / "build",
+                    prefix,
+                    arguments,
+                    environment,
+                    lock,
+                )
+                entry.complete()
     # The names that find_package looks for.
     names = (
         f"{dependency.name}Config.cmake",
@@ -413,23 +445,86 @@ def _build(
     )
     for file in sorted(prefix.rglob("*.cmake")):
         if file.name in names:
-            return file.parent
+            return file.parent, reused
     raise _needs_recipe(
         dependency,
         f"the library installs no CMake package named {dependency.name}",
     )
 
 
-def _has_description(build_dir: pathlib.Path) -> bool:
-    """Returns whether CMake described the targets of a build directory."""
-    return any((build_dir / _DESCRIPTIONS / "reply").glob("index-*.json"))
+def _copy(source: str, target: str) -> None:
+    """Copies a file of the sources of a library.
+
+    What git stores under `.git` is the history, which may be larger than the
+    sources. git never writes to those files, so a link will do.
+    """
+    if {".git", "objects"} <= {*pathlib.Path(source).parts}:
+        with contextlib.suppress(OSError):
+            os.link(source, target)
+            return
+    shutil.copy2(source, target)
+
+
+def _install(
+    dependency: package_lib.Dependency,
+    sources: pathlib.Path,
+    build_dir: pathlib.Path,
+    prefix: pathlib.Path,
+    arguments: list[str],
+    environment: dict[str, str],
+    lock: int,
+) -> None:
+    """Builds a library and installs it.
+
+    Only the targets that the library installs are built, and what they need:
+    its tests and examples may not even compile here.
+
+    Args:
+        dependency: The dependency.
+        sources: The directory of its sources.
+        build_dir: The CMake build directory, which is not there yet.
+        prefix: The directory to install the library in.
+        arguments: What CMake gets to configure any dependency.
+        environment: The environment to run CMake in.
+        lock: The file descriptor of the lock of the entry. CMake and what it
+            runs get it: if sacrist is killed, they may go on writing.
+
+    Raises:
+        errors.SacristError: CMake or the compiler failed.
+    """
+    query = build_dir / _DESCRIPTIONS / "query" / "codemodel-v2"
+    query.parent.mkdir(parents=True)
+    query.touch()
+
+    def run(problem: str, *command: str | pathlib.Path) -> None:
+        # A relative path in the environment would start from the directory of
+        # sacrist, which is not in the key.
+        _run([*command], dependency, problem, environment, build_dir, lock)
+
+    run(
+        "CMake could not configure the library",
+        *("cmake", "-S", sources, "-B", build_dir, "-G", "Ninja"),
+        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        *arguments,
+    )
+    compile_all = ("cmake", "--build", build_dir)
+    install = ("cmake", "--install", build_dir)
+    failed = "the build of the library failed"
+    if targets := _installed_targets(build_dir):
+        run(failed, *compile_all, "--target", *targets)
+    failure = _output_of_failure([*install], environment, build_dir, lock)
+    if failure is not None:
+        # A file that no installed target needs, such as a generated header,
+        # is only there once everything is built.
+        run(failed, *compile_all)
+        run("the library could not be installed", *install)
 
 
 def _installed_targets(build_dir: pathlib.Path) -> list[str]:
     """Returns the targets of a library that it installs.
 
     Args:
-        build_dir: The CMake build directory, which `_has_description`.
+        build_dir: The CMake build directory, which is configured.
 
     Returns:
         The names of the targets that are built and have an install rule.
@@ -505,21 +600,13 @@ def _configure_arguments(
     return [f"-D{name}={value}" for name, value in variables.items()]
 
 
-def _compilers(toolchain: toolchain_lib.Toolchain) -> str:
-    """Returns text that changes when a compiler is replaced."""
-    return json.dumps(
-        [
-            toolchain_lib.identity(compiler)
-            for compiler in (toolchain.cc, toolchain.cxx)
-        ]
-    )
-
-
 def _run(
     command: list[str | pathlib.Path],
     dependency: package_lib.Dependency,
     problem: str,
     environment: dict[str, str],
+    directory: pathlib.Path | None = None,
+    lock: int | None = None,
 ) -> None:
     """Runs a command for a dependency, and shows its output if it fails.
 
@@ -528,24 +615,31 @@ def _run(
         dependency: The dependency.
         problem: What a failure means, for the user.
         environment: The environment to run the command in.
+        directory: The directory to run it in, if not the current one.
+        lock: The file descriptor of a lock that the command gets, if any.
 
     Raises:
         errors.SacristError: The command failed.
     """
-    output = _output_of_failure(command, environment)
+    output = _output_of_failure(command, environment, directory, lock)
     if output is not None:
         sys.stderr.write(output)
         raise _error(dependency, problem)
 
 
 def _output_of_failure(
-    command: list[str | pathlib.Path], environment: dict[str, str]
+    command: list[str | pathlib.Path],
+    environment: dict[str, str],
+    directory: pathlib.Path | None,
+    lock: int | None,
 ) -> str | None:
     """Runs a command.
 
     Args:
         command: The command.
         environment: The environment to run the command in.
+        directory: The directory to run it in, or None for the current one.
+        lock: The file descriptor of a lock that the command gets, or None.
 
     Returns:
         What the command printed if it failed, and None if it did not.
@@ -553,7 +647,9 @@ def _output_of_failure(
     finished = subprocess.run(
         command,
         check=False,
+        cwd=directory,
         env=environment,
+        pass_fds=() if lock is None else (lock,),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -576,12 +672,7 @@ def _create(path: pathlib.Path, fill: Callable[[pathlib.Path], None]) -> None:
     )
     try:
         fill(temporary)
-        try:
-            temporary.rename(path)
-        except OSError:
-            # Another sacrist may have been faster.
-            if not path.is_dir():
-                raise
+        temporary.rename(path)
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
 
