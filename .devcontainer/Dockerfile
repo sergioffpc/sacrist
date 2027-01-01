@@ -1,9 +1,11 @@
 # Development environment of sacrist: Python for the tool itself, and the
 # Clang 22, lld, CMake, Ninja and ccache that sacrist drives.
 
-FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+# Both images are pinned by digest, so that a tag that moves changes nothing.
+# Dependabot updates the tag and the digest together.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM docker.io/library/ubuntu:26.04
+FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 # clang-22 brings libstdc++, the default standard library. libc++ is that of a
 # package with the strict preset, and libclang-rt-dev holds the sanitizer
