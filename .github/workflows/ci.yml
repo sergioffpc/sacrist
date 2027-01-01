@@ -60,7 +60,7 @@ jobs:
       - name: Types
         run: uv run mypy
       - name: Tests
-        run: uv run pytest
+        run: uv run pytest -n auto
 
   changelog:
     name: Changelog
