@@ -262,6 +262,7 @@ def build_environment(
 
 def shared_key(
     arguments: list[str],
+    files: Mapping[str, str],
     toolchain: toolchain_lib.Toolchain,
     stdlib: str,
     environment: Mapping[str, str],
@@ -271,6 +272,7 @@ def shared_key(
     Args:
         arguments: What CMake gets to configure any library: the profile, the
             C++ standard and the flags, with the choice of standard library.
+        files: The content of each file that hardens any library, by its name.
         toolchain: The tools to build with.
         stdlib: The standard library, "libstdc++" or "libc++".
         environment: What `build_environment` returns.
@@ -283,6 +285,7 @@ def shared_key(
     """
     return {
         "arguments": arguments,
+        "hardening": dict(files),
         "compilers": [
             [
                 toolchain_lib.identity(compiler),

@@ -7,6 +7,7 @@ Everything is kept in the directory that `home` returns:
     build/<name>-<hash>/source      a copy of the sources, for one build
     build/<name>-<hash>/build       the CMake build directory of a library
     build/<name>-<hash>/install     what the library installs
+    build/<name>-<hash>/hardening   what hardens it, for a strict package
 
 Each `<name>-<hash>` is an entry of the cache, with the files of `cache` in it.
 """
@@ -18,6 +19,7 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,7 @@ from sacrist import cache as cache_lib
 from sacrist import cmake as cmake_lib
 from sacrist import errors
 from sacrist import git as git_lib
+from sacrist import hardening
 from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
@@ -191,8 +194,13 @@ def build(
     arguments = _configure_arguments(
         package, profile, toolchain, profile_flags, cxx_flags
     )
+    hardening_files = (
+        hardening.dependency_files(profile, platform.machine())
+        if package.lints.strict
+        else {}
+    )
     shared_key = cache_lib.shared_key(
-        arguments, toolchain, package.stdlib, environment
+        arguments, hardening_files, toolchain, package.stdlib, environment
     )
     sources = {
         dependency.name: _sources(
@@ -218,6 +226,7 @@ def build(
             sources[dependency.name],
             directory / "build",
             arguments,
+            hardening_files,
             shared_key,
             environment,
             verbose,
@@ -608,6 +617,7 @@ def _build(
     sources: pathlib.Path,
     builds: pathlib.Path,
     arguments: list[str],
+    hardening_files: dict[str, str],
     shared_key: dict[str, Any],
     environment: dict[str, str],
     verbose: bool,
@@ -619,6 +629,8 @@ def _build(
         sources: The directory of its sources.
         builds: The directory of the isolated builds.
         arguments: What CMake gets to configure any dependency.
+        hardening_files: The content of each file that hardens any dependency,
+            by its name. Empty for a package without the strict preset.
         shared_key: The part of the key that any dependency has.
         environment: The environment to run CMake in.
         verbose: Whether to show the commands and their output.
@@ -662,6 +674,7 @@ def _build(
                     entry.directory / "build",
                     prefix,
                     arguments,
+                    _harden(entry.directory / "hardening", hardening_files),
                     environment,
                     verbose,
                     lock,
@@ -679,6 +692,31 @@ def _build(
         dependency,
         f"the library installs no CMake package named {dependency.name}",
     )
+
+
+def _harden(
+    directory: pathlib.Path, files: dict[str, str]
+) -> pathlib.Path | None:
+    """Writes the files that harden a library.
+
+    They are in the entry of the library, whose key has their content. The
+    flags in them do not reach the tests of the compiler that CMake runs for
+    the library: what it finds out does not depend on the preset.
+
+    Args:
+        directory: The directory for the files, which is not there yet.
+        files: The content of each file, by its name.
+
+    Returns:
+        The file that the project of the library has to include. None without
+        files.
+    """
+    if not files:
+        return None
+    directory.mkdir()
+    for name, content in files.items():
+        (directory / name).write_text(content, encoding="utf-8")
+    return directory / hardening.DEPENDENCY_PROJECT
 
 
 def _copy(source: str, target: str) -> None:
@@ -700,6 +738,7 @@ def _install(
     build_dir: pathlib.Path,
     prefix: pathlib.Path,
     arguments: list[str],
+    hardening_project: pathlib.Path | None,
     environment: dict[str, str],
     verbose: bool,
     lock: int,
@@ -715,13 +754,16 @@ def _install(
         build_dir: The CMake build directory, which is not there yet.
         prefix: The directory to install the library in.
         arguments: What CMake gets to configure any dependency.
+        hardening_project: The file that hardens the library, which its project
+            has to include, if the package has the strict preset.
         environment: The environment to run CMake in.
         verbose: Whether to show the commands and their output.
         lock: The file descriptor of the lock of the entry. CMake and what it
             runs get it: if sacrist is killed, they may go on writing.
 
     Raises:
-        errors.SacristError: CMake or the compiler failed.
+        errors.SacristError: CMake or the compiler failed, or the library did
+            not include what hardens it.
     """
     query = build_dir / _DESCRIPTIONS / "query" / "codemodel-v2"
     query.parent.mkdir(parents=True)
@@ -745,7 +787,24 @@ def _install(
         *("cmake", "-S", sources, "-B", build_dir, "-G", "Ninja"),
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
         *arguments,
+        *(
+            [f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={hardening_project}"]
+            if hardening_project is not None
+            else []
+        ),
     )
+    # A variable of the same name in the library hides that of sacrist.
+    if (
+        hardening_project is not None
+        and not hardening_project.with_name(
+            hardening.DEPENDENCY_MARKER
+        ).is_file()
+    ):
+        raise _needs_recipe(
+            dependency,
+            "the hardening of the strict preset did not reach the library, "
+            "which may set CMAKE_PROJECT_TOP_LEVEL_INCLUDES itself",
+        )
     compile_all: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
     if verbose:
         compile_all.append("--verbose")
@@ -902,7 +961,10 @@ def _is_path(url: str) -> bool:
 
 
 def _digest(text: str) -> str:
-    """Returns the hash of a text, as the name of a directory has it."""
+    """Returns the hash of a text, as the name of a directory has it.
+
+    `hardening.IGNORE_LIST` knows a dependency by it.
+    """
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 

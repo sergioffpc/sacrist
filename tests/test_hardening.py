@@ -542,7 +542,7 @@ def test_the_checks_reach_the_public_headers_of_the_package(
 
     # Without ccache the compiler gets the absolute path of the header, and
     # with it a relative one: the ignore list must match neither.
-    for env in (None, _without_ccache(tmp_path)):
+    for env in (None, helpers.without_ccache(tmp_path)):
         shutil.rmtree(package / "build", ignore_errors=True)
         ran = _run(package, env=env)
 
@@ -1002,19 +1002,6 @@ def test_the_branch_protection_is_marked_in_the_binary(
     assert mark in notes
 
 
-def _without_ccache(tmp_path: pathlib.Path) -> dict[str, str]:
-    """Returns an environment whose `PATH` has every program but ccache."""
-    programs = tmp_path / "programs"
-    programs.mkdir()
-    for directory in os.environ["PATH"].split(os.pathsep):
-        if os.path.isdir(directory):
-            for program in pathlib.Path(directory).iterdir():
-                link = programs / program.name
-                if program.name != "ccache" and not link.is_symlink():
-                    link.symlink_to(program)
-    return {**os.environ, "PATH": str(programs)}
-
-
 def test_a_message_names_the_source_from_the_root_with_and_without_ccache(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1026,7 +1013,9 @@ def test_a_message_names_the_source_from_the_root_with_and_without_ccache(
 
     shutil.rmtree(package / "build")
 
-    assert expected in _run(package, env=_without_ccache(tmp_path)).stderr
+    assert (
+        expected in _run(package, env=helpers.without_ccache(tmp_path)).stderr
+    )
 
 
 def test_a_change_of_the_ignore_list_rebuilds_and_ccache_sees_it(

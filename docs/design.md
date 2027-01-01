@@ -420,10 +420,8 @@ was installed and nowhere else.
 - It is position-independent code, because the library of the package may be a
   shared one.
 - It gets no warnings of `[lints]`, no `-fno-exceptions` and no `-fno-rtti`.
-  The rest of the hardening of the strict preset does not reach it yet.
-- The sanitizers of `debug` do reach the inline code of its headers, which is
-  compiled with the package: the list of what they ignore does not name the
-  dependencies yet.
+  For a strict package it is hardened: see
+  [The dependencies of a strict package](#the-dependencies-of-a-strict-package).
 - `debug` is the build type `Debug` and `release` is `Release`, with the flags
   of the profile in place of those of CMake. Without a build type, many
   libraries choose one, and its flags with it.
@@ -543,8 +541,10 @@ warning.
 - A clone and the sources of a commit are made in a temporary directory beside
   their place and then renamed, so what is there is complete.
 - `build/<name>-<hash>/` has the copy of the sources in `source/`, the CMake
-  build directory in `build/` and what the library installs in `install/`. The
-  hash is that of the [key](#the-key).
+  build directory in `build/` and what the library installs in `install/`. For a
+  strict package, `hardening/` has the files that
+  [harden it](#the-dependencies-of-a-strict-package). The hash is that of the
+  [key](#the-key).
 - A build is only valid once its final marker, the empty file `complete`, is
   written, and while `install/` is there. What is found without them is
   deleted, and the library is built from nothing. The marker covers a process
@@ -567,6 +567,7 @@ warning.
 | --- | --- |
 | Commit | The directory of the sources, whose path has the hash of the URL and that of the commit. The same commit from another URL is another build |
 | Profile, standard, `stdlib`, `hardening` | What CMake is given to configure the library |
+| [Hardening of the strict preset](#the-dependencies-of-a-strict-package) | The content of the files in `hardening/`: the flags, and the list of what the sanitizers ignore. No path is in them, so strict projects share their builds |
 | Clang, for C++ and for C | The path, size and modification time of its file, what `--version` prints, with the version and the target, and the content of each configuration file that it names there. The file alone is not enough: it may be a script, and a configuration file may give any flag |
 | lld | The path, size and modification time of its file |
 | Version of the standard library | The macros that Clang has after `#include <version>`. It can be updated without the compiler |
@@ -579,6 +580,7 @@ with dependencies, which takes some 20 ms.
 The key does not cover:
 
 - The versions of CMake and Ninja.
+- The runtime of the sanitizers, which comes with Clang.
 - What a library finds on the machine by itself. A system library or program
   that is updated does not build again what was built with the old one.
 - What is in the directories that a variable names: only its text counts.
@@ -853,8 +855,10 @@ new package is strict from its first build.
 - A package without `[lints]`, or without `preset`, is built as before: `all`
   and `extra`, not as errors.
 - An unknown preset or edition is an error that lists the ones there are.
-- The preset is for the sacrist packages of the project. The warnings are for
-  their `.c` sources too, where those that are about C++ never fire.
+- The preset is for the sacrist packages of the project, and only its hardening
+  reaches [their dependencies](#the-dependencies-of-a-strict-package). The
+  warnings are for their `.c` sources too, where those that are about C++ never
+  fire.
 - The preset hardens the build, so that what the warnings cannot refuse stops
   the program. See [Hardening](#hardening).
 
@@ -956,8 +960,9 @@ purpose:
 The warnings refuse what the compiler can see. The rest is checked when the
 program runs: if a check fails, the program stops instead of carrying on with
 corrupt state. `preset = "strict"` turns this on, in both profiles, for the
-C++ and the `.c` sources of the package. A package without the preset is built
-as before.
+C++ and the `.c` sources of the package, and for
+[its dependencies](#the-dependencies-of-a-strict-package). A package without
+the preset is built as before.
 
 | Behaviour | `debug` profile | `release` profile |
 | --- | --- | --- |
@@ -1013,12 +1018,126 @@ libstdc++ has two levels, and the nearest one stands for each value:
 - A failed check prints the line of the header and what was wrong, except in
   the modes of libc++ below `"debug"`: there the program stops at an illegal
   instruction, with no message.
-- `_GLIBCXX_DEBUG` changes the layout of the containers, so code built without
-  it cannot share a container with the package. The modes of libc++ do not
-  change the layout.
+- The whole graph has the same mode: see
+  [What changes the binary interface](#what-changes-the-binary-interface).
 - The key works without the preset too, where it changes the standard library
   and nothing else. A profile without the key, in a package without the
   preset, is left to the default of the library.
+
+#### What changes the binary interface
+
+Code that is built one way cannot share the objects of the standard library
+with code that is built another way, if the two ways give them another layout.
+So what changes it has to be the same in the package and in its dependencies:
+
+| What | Changes it | Source |
+| --- | --- | --- |
+| `-stdlib` | Yes: they are two libraries | - |
+| `_GLIBCXX_DEBUG` | Yes. It "changes the sizes and behavior of standard class templates such as `std::vector`", and code with it and without it can only be linked "if no instantiation of a container is passed between the two translation units" | [Manual of libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/manual/debug_mode_using.html) |
+| `_GLIBCXX_ASSERTIONS`, `_GLIBCXX_NO_ASSERTIONS` | No: they are not among those that the manual marks as "ABI-changing" | [Macros of libstdc++](https://gcc.gnu.org/onlinedocs/gcc-15.1.0/libstdc++/manual/manual/using_macros.html) |
+| `_LIBCPP_HARDENING_MODE` | No. "Setting a hardening mode does not affect the ABI", and its ABI tags "allow translation units built with different hardening modes to interact with each other without causing ODR violations" | [Hardening in libc++ 22.1.2](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.2/libcxx/docs/Hardening.rst), and `_LIBCPP_ODR_SIGNATURE` in its `__config` |
+| `_LIBCPP_ABI_BOUNDED_ITERATORS` and the other `_LIBCPP_ABI_BOUNDED_*` | Yes. They are for whoever builds libc++, and sacrist sets none | The same page |
+| `-fno-rtti` | Yes, with both libraries, and for the classes of a dependency too: see below | Programs with Clang 22.1.2, and `__functional/function.h` of libc++ 22 |
+| The other flags of the preset | No: they change the code of functions, and no type | - |
+
+- The modes of libc++ were tried too, with the 22.1.2 of the devcontainer. The
+  1437 classes that the compiler lays out for 26 containers, iterators and
+  other types are the same in the four modes. A program that hands a vector, a
+  map, a hash table, a `std::function`, a `std::shared_ptr` and a string to a
+  library and back runs under AddressSanitizer with each of the 16 pairs of
+  modes.
+- The mode is the same in the whole graph all the same, and in the key: a check
+  that the package asks for is for its dependencies too.
+
+A strict package has `-fno-rtti`, and its dependencies do not, as they may need
+type information. The two settings do not mix everywhere:
+
+| What a library with type information does | With a package without it |
+| --- | --- |
+| Uses `dynamic_cast` on an object of its own, of a class whose virtual functions are all inline in a header | It crashes if the package makes objects of the class too, with both standard libraries |
+| Calls `target` or `target_type` of a `std::function` | With libc++, it crashes if the package made the object. It may crash for one that the library made, if the package makes one of the same type from the same type of function. With libstdc++ it works |
+| Calls `std::any_cast` for a `std::any` that the package made | With libc++, it gets a null pointer, or `std::bad_any_cast`. With libstdc++ it works |
+
+- The reason for the crashes is that the virtual table of such a class is in
+  the objects of both, and the linker keeps one. That of the package has no
+  type information, and with libc++ it also lacks the last two functions of a
+  `std::function`. So it also depends on the order of the link, and on what the
+  optimizer removes.
+- All of it was seen in both profiles. With `rtti = true` in `[package]`, every
+  one of these cases works.
+
+#### The dependencies of a strict package
+
+A profile applies to the whole graph. A dependency is code that the project
+does not own, so it is built hardened, and is not held to what is a matter of
+style:
+
+| | The package | A dependency |
+| --- | --- | --- |
+| The flags of the two tables above, of the compiler and of the linker | Yes | Yes, but for the sanitizers |
+| The mode of the standard library | That of the profile | The same |
+| Sanitizers in `debug` | `undefined`, `integer`, `implicit-conversion`, `nullability`, `local-bounds`, `float-divide-by-zero` | `undefined`, `local-bounds` |
+| Warnings, `-fno-exceptions`, `-fno-rtti` | Yes | No |
+| `-Wno-macro-redefined` in `release` | No | Yes: a library may set a level of `_FORTIFY_SOURCE` itself, and have its warnings as errors |
+
+- A dependency gets the checks for undefined behaviour. What it is not checked
+  for is what the [documentation of
+  Clang](https://releases.llvm.org/22.1.0/tools/clang/docs/UndefinedBehaviorSanitizer.html)
+  says that is not undefined, or that Clang defines: an unsigned overflow, an
+  unsigned shift that loses bits, an implicit conversion, a null pointer where
+  `_Nonnull` says that there is none, and a division by zero of floating-point
+  numbers. Hash functions, random numbers and numeric code count on them.
+- An inline function in a header of a dependency is compiled with the package,
+  with all the checks of the package. The list of what the sanitizers ignore
+  has a section for those five, which matches the entries of the cache:
+  `build/<name>-<hash>/`, with the sources, the generated files and what
+  is installed. It does not name the home, so it works wherever that is,
+  through a link too, and it is the same for everyone. A package in a directory
+  with such a path is exempt too, but only when the compiler gets absolute
+  paths, which is without ccache or with `CCACHE_DISABLE`. With ccache, the
+  paths of the package are relative to its build directory and do not match.
+- A macro of a dependency is code of whoever uses it: in the package, it has all
+  the checks.
+- A dependency that fails a check stops the program, in `debug`. There is no way
+  to exempt one by name. A program that the library runs while it is built is
+  checked too, and its build fails.
+- The message has the whole path of a source of the dependency, in its entry of
+  the cache. For a header that is compiled with the package, it lacks the start
+  of the path, as `-fsanitize-undefined-strip-path-components` of the package
+  cuts as much from every path: the file and the line are there.
+- The flags reach the library through a file, `hardening.cmake`, which
+  `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` has CMake include in its first `project()`.
+  It is the code that the generated project of the package has. Compared with
+  flags in `CMAKE_CXX_FLAGS`:
+  - the tests of the compiler that the library runs when it is configured do not
+    get them, and find what they always found;
+  - the flags of the link depend on the type of each target, and a shared
+    library or a module gets its own copy of the runtime of the sanitizers, as
+    [that of the package](#the-sanitizers-of-the-debug-profile) does. A library
+    that is linked with `-z defs` would not build without it.
+- Only C++ and C sources get the flags of the compiler: an assembler such as
+  NASM does not know them. So an object from an assembler may lack the mark of
+  the protection of the control flow, and the binary that it is linked into
+  then lacks it too.
+- The list is a file in the entry, beside `hardening.cmake`, and the content of
+  both is in the key.
+- A library that sets `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` before its `project()`
+  hides the value of sacrist, and would be built without any of the flags.
+  `hardening.cmake` leaves a file beside it when it runs. If that is not there
+  once the library is configured, it is an error that asks for a recipe, and
+  nothing is built. `list(APPEND)` keeps both values, and works.
+- A project without the preset gives its dependencies none of this, and does not
+  share their builds with a strict one.
+
+Known limits, which sacrist does not notice:
+
+- A library can drop the flags after its `project()`, with
+  `set_directory_properties(PROPERTIES COMPILE_OPTIONS "")`.
+- What a library builds with `ExternalProject` is a CMake run of its own, which
+  gets no flag from sacrist, be it of the preset or not.
+- A check that a library switches off in `CMAKE_CXX_FLAGS` is on again, because
+  the options of a directory come later in the command. One that it switches
+  off with `target_compile_options` stays off.
 
 #### The sanitizers of the `debug` profile
 
@@ -1027,8 +1146,10 @@ libstdc++ has two levels, and the nearest one stands for each value:
   `bits/random.tcc`, and with libc++, `std::seed_seq` stops in
   `__random/seed_seq.h`. sacrist writes the list of what to ignore,
   `src:*/include/c++/*` and the directory of the architecture beside it, to a
-  file of the generated project. A package below a directory with
-  `include/c++/` in its path would be ignored too.
+  file of the generated project, with what
+  [the dependencies](#the-dependencies-of-a-strict-package) are exempt from. A
+  package below a directory with `include/c++/` in its path would be ignored
+  too.
 - The limit of that: a mistake of the package that happens inside one of those
   headers is not reported. `std::accumulate` over numbers of type `int` adds
   them up in `<numeric>`, and an overflow there wraps around. What the headers

@@ -101,6 +101,19 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
     return path
 
 
+def without_ccache(tmp_path: pathlib.Path) -> dict[str, str]:
+    """Returns an environment whose `PATH` has every program but ccache."""
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    for directory in os.environ["PATH"].split(os.pathsep):
+        if os.path.isdir(directory):
+            for program in pathlib.Path(directory).iterdir():
+                link = programs / program.name
+                if program.name != "ccache" and not link.is_symlink():
+                    link.symlink_to(program)
+    return {**os.environ, "PATH": str(programs)}
+
+
 def git(repository: pathlib.Path, *args: str) -> str:
     """Runs git in a repository and returns what it prints.
 
