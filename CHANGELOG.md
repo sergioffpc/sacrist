@@ -1,3 +1,26 @@
+## v0.2.0 (2027-01-01)
+
+### Added
+
+- show the space of the cache and delete what is not used with cache, and delete the build directory with clean
+- build a library without a CMake package with a recipe, cmake/<name>.cmake
+- use the default branch of a git dependency that names no tag, rev or branch
+- build the dependencies of a strict package hardened, and let them do what C++ defines, such as an unsigned overflow
+- say how to solve a name that several binaries have
+- leave out the path of a [[bin]] whose source is in src/main.cpp or src/bin/
+- show the help in sections, and take -r, options before the command and arguments for the program without --
+- show the commands of a build and all that they print with -v
+- lock dependencies to exact commits in sacrist.lock, and refuse to change it with --locked
+- choose the CMake targets of a dependency to link with targets
+- build a dependency once for every project that uses it
+- depend on a git library that installs a CMake package
+- create a git repository with sacrist new, unless the package is inside one or --vcs none is given
+- rename the `dev` profile to `debug`
+
+### Fixed
+
+- leave RTTI on in a strict package, so that a dynamic_cast in a dependency does not crash
+
 ## v0.1.0 (2026-12-31)
 
 ### Added
