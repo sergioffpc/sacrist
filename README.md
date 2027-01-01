@@ -540,22 +540,11 @@ BENCHMARK(BM_Length);
 
 ```toml
 [dev-dependencies]
-benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], for = ["bench"] }
+benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], options = { BENCHMARK_ENABLE_TESTING = false }, for = ["bench"] }
 ```
 
-The library looks for GoogleTest, to build its own tests, unless it is told not
-to. It needs a [recipe](#libraries-without-a-cmake-package) for that:
-
-```cmake
-# cmake/benchmark.cmake
-set(BENCHMARK_ENABLE_TESTING OFF)
-add_subdirectory(${benchmark_SOURCE_DIR} upstream)
-file(WRITE ${benchmark_PACKAGE_DIR}/benchmark-config.cmake [[
-include(CMakeFindDependencyMacro)
-find_dependency(Threads)
-include(${CMAKE_CURRENT_LIST_DIR}/benchmark-targets.cmake)
-]])
-```
+The library looks for GoogleTest, to build its own tests, unless
+[its option](#setting-the-cmake-options) says not to.
 
 `sacrist bench -- --benchmark_filter=Length` then runs the benchmarks with a name
 that has `Length` in it. Version 1.9.4 does not build with Clang 22.
@@ -603,6 +592,8 @@ library and the binaries of the package.
   [Naming the CMake packages](#naming-the-cmake-packages).
 - `targets` names the CMake targets to link, in place of that one. See
   [Choosing the targets](#choosing-the-targets).
+- `options` sets CMake options of the library. See
+  [Setting the CMake options](#setting-the-cmake-options).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says.
 
@@ -658,6 +649,59 @@ A target that the CMake package of the library brings from elsewhere, such as
 `Threads::Threads`, can be named too, although the list leaves it out. So can
 a target of a dependency that comes before this one in the manifest, but not
 of one that comes after it.
+
+#### Setting the CMake options
+
+A library is built with the defaults of its CMake options. `options` sets
+others, as `-D` does in the command line of CMake. Google Benchmark, for
+example, needs GoogleTest to be configured, unless its tests are off:
+
+```toml
+[dependencies]
+benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], options = { BENCHMARK_ENABLE_TESTING = false } }
+```
+
+- A value is a boolean, which CMake gets as `ON` or `OFF`, a number or a string.
+  A number with a fraction stays as it is written: `1.10` is not `1.1`. A string
+  is never CMake code, and one such as `"a;b"` is a list for CMake. It has no
+  line break and no other control character.
+- The name of an option has only letters, digits and the characters
+  `_ - . + /`. Write one with a `.`, a `+` or a `/` in quotes.
+- After a change of the options, the next build builds the library again. The old
+  build stays, for when they change back and for other projects. The order of the
+  options does not count, and [the lockfile](#the-lockfile) does not have them.
+- A [recipe](#libraries-without-a-cmake-package) gets the options too, as
+  variables, and so does a library that it adds with `add_subdirectory`.
+- A variable that the library sets itself, with a plain `set`, hides the option,
+  and CMake says nothing. A relative path for a variable that the library
+  declares as a `PATH` or a `FILEPATH` starts from its build directory, as with
+  `-D`.
+- The options of CMake that are known to break what the package and its libraries
+  have to share are an error that says why. They are those of the compilers and
+  the other tools, the flags, link-time optimization, the C++ standard, the build
+  type, `CMAKE_POSITION_INDEPENDENT_CODE`, `BUILD_SHARED_LIBS`, the install
+  prefix, the package registries and `CMAKE_PROJECT_TOP_LEVEL_INCLUDES`, which
+  hardens the library. sacrist does not know them all, nor what the options of a
+  library mean: one may still break the build.
+
+  ```
+  error: /home/me/hello/sacrist.toml: [dependencies.fmt]: options has BUILD_SHARED_LIBS, which an option cannot set: dependencies are built as static libraries
+  ```
+
+- `CMAKE_INSTALL_LIBDIR` and the like take a relative path with no `..`, such as
+  `"lib64"`. A library that would install files outside its directory in the cache
+  is an error, whatever its options are called.
+- CMake only warns of an option that the library does not have, and its output is
+  not shown when it works. After `building <name>`, `sacrist build --verbose`
+  shows it, under "Manually-specified variables were not used by the project".
+  Some that sacrist sets may be there too.
+
+When the library cannot be configured or built, or installs no CMake package, the
+error has the options:
+
+```
+error: dependency benchmark: CMake could not configure the library with the options BENCHMARK_ENABLE_TESTING = true
+```
 
 #### Libraries without a CMake package
 
@@ -1203,6 +1247,7 @@ all the tables and keys that it takes:
 | `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |
 | `[dependencies.<name>]` | `provides` | array of strings | `["<name>"]` | The names of the CMake packages that the library installs, at least one |
 | `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
+| `[dependencies.<name>]` | `options` | table of booleans, numbers and strings | `{}` | The CMake options of the library, by their names |
 | `[dev-dependencies]` | `<name>` | table | none | A library that only the tests and the benchmarks use. It has the keys of `[dependencies.<name>]`, and `for` |
 | `[dev-dependencies.<name>]` | `for` | array with `"test"`, `"bench"` or both | `["test", "bench"]` | What uses the library |
 
