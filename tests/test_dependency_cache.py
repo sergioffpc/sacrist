@@ -545,12 +545,17 @@ class _Process:
         """Returns what runs in the session of the process.
 
         Ninja gives each command a process group of its own.
+        One that is dead does not count: in a container, nobody may be there
+        to collect it.
         """
         programs = []
         for entry in pathlib.Path("/proc").iterdir():
             if entry.name.isdecimal():
-                with contextlib.suppress(ProcessLookupError):
-                    if os.getsid(int(entry.name)) == self.process.pid:
+                with contextlib.suppress(OSError):
+                    stat = (entry / "stat").read_text(encoding="utf-8")
+                    # The name is in parentheses, and may have some itself.
+                    state, _, _, session = stat.rpartition(")")[2].split()[:4]
+                    if state != "Z" and int(session) == self.process.pid:
                         programs.append(int(entry.name))
         return programs
 
