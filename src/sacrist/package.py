@@ -34,6 +34,10 @@ _NAME_RULE = "have only letters, digits, '-' and '_', and start with a letter"
 # The hash of a commit, whole or cut, with SHA-1 or SHA-256.
 _HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 
+# The names that CMake lets a target have, without those that it would give to
+# the linker as a flag.
+_TARGET = re.compile(r"[A-Za-z0-9_.+:][A-Za-z0-9_.+:-]*")
+
 _PATH_OF_SOURCE = "the path of a source, from the root of the package"
 
 # The keys of each table of the manifest that is read here. Those of
@@ -93,6 +97,14 @@ _DEPENDENCY_KEYS = {
         ),
     ),
     "branch": manifest_lib.Key("the name of a branch", _is_argument),
+    "targets": manifest_lib.Key(
+        "an array of the names of CMake targets, with at least one",
+        lambda value: (
+            isinstance(value, list)
+            and value != []
+            and all(isinstance(item, str) for item in value)
+        ),
+    ),
 }
 
 
@@ -106,17 +118,20 @@ class Dependency:
         git: The URL or the path of its repository, as the manifest has it.
         kind: What `reference` is.
         reference: The tag, the hash of the commit or the branch to build.
+        chosen_targets: The CMake targets that the manifest names. Empty
+            when it names none.
     """
 
     name: str
     git: str
     kind: ReferenceKind
     reference: str
+    chosen_targets: tuple[str, ...] = ()
 
     @property
-    def target(self) -> str:
-        """The CMake target that the package is linked to."""
-        return f"{self.name}::{self.name}"
+    def targets(self) -> tuple[str, ...]:
+        """The CMake targets that the package is linked to."""
+        return self.chosen_targets or (f"{self.name}::{self.name}",)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -307,6 +322,7 @@ def _dependencies(
         "dependencies", _DEPENDENCY_KEYS, is_name, _NAME_RULE
     )
     for name, table in tables.items():
+        targets = _targets(table)
         given = [kind for kind in ReferenceKind if table.has(kind.value)]
         if not given:
             table.report(
@@ -322,8 +338,35 @@ def _dependencies(
         else:
             git, reference = table.get("git"), table.get(given[0].value)
             if git is not None and reference is not None:
-                dependencies.append(Dependency(name, git, given[0], reference))
+                dependencies.append(
+                    Dependency(name, git, given[0], reference, targets)
+                )
     return tuple(dependencies)
+
+
+def _targets(table: manifest_lib.Table) -> tuple[str, ...]:
+    """Reads the `targets` of a dependency.
+
+    Args:
+        table: The table of the dependency. A name that no CMake target can
+            have, or that is there twice, is reported to it.
+
+    Returns:
+        The names, or none when the table has no valid `targets`.
+    """
+    targets: list[str] = table.get("targets", [])
+    for name in targets:
+        if not _TARGET.fullmatch(name):
+            table.report(
+                "targets",
+                f"has {manifest_lib.show(name)}, but must have the names of "
+                'CMake targets, such as "fmt::fmt-header-only"',
+            )
+        elif targets.count(name) > 1:
+            table.report(
+                "targets", f"has {manifest_lib.show(name)} more than once"
+            )
+    return tuple(targets)
 
 
 def _name(table: manifest_lib.Table) -> str | None:

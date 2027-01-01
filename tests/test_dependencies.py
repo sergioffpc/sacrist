@@ -4,7 +4,6 @@ The repositories are local ones, made by the tests: nothing here uses the
 network.
 """
 
-import os
 import pathlib
 import re
 
@@ -84,14 +83,7 @@ _commit = helpers.commit
 _set_dependencies = helpers.set_dependencies
 _run = helpers.run
 _errors = helpers.errors
-
-
-@pytest.fixture(autouse=True)
-def _author(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Gives git the author that a commit needs."""
-    for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.com")
+_home = helpers.home
 
 
 def _greet_cpp(text: str) -> str:
@@ -148,11 +140,6 @@ def _new_package(
     helpers.write_main(package, _MAIN)
     _set_dependencies(package, dependencies)
     return package
-
-
-def _home() -> pathlib.Path:
-    """Returns the directory that sacrist keeps the dependencies in."""
-    return pathlib.Path(os.environ["SACRIST_HOME"])
 
 
 def _unlock(package: pathlib.Path) -> None:

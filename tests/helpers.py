@@ -1,5 +1,6 @@
 """Shared by the end-to-end tests, which run the sacrist command line."""
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -56,10 +57,25 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
 
 
 def git(repository: pathlib.Path, *args: str) -> str:
-    """Runs git in a repository and returns what it prints."""
+    """Runs git in a repository and returns what it prints.
+
+    Args:
+        repository: The directory to run it in.
+        *args: The arguments of git, which must not fail. A commit has the
+            author of the tests.
+
+    Returns:
+        What it prints, without the spaces around it.
+    """
+    author = {
+        f"GIT_{role}_{key}": value
+        for role in ("AUTHOR", "COMMITTER")
+        for key, value in (("NAME", "Test"), ("EMAIL", "test@example.com"))
+    }
     finished = subprocess.run(
         ["git", *args],
         cwd=repository,
+        env=os.environ | author,
         check=False,
         capture_output=True,
         text=True,
@@ -84,11 +100,7 @@ def commit(repository: pathlib.Path, files: dict[str, str]) -> str:
     for path, content in files.items():
         write(repository, path, content)
     git(repository, "add", "--all")
-    git(
-        repository,
-        *("-c", "user.name=Test", "-c", "user.email=test@example.com"),
-        *("commit", "--message=Change"),
-    )
+    git(repository, "commit", "--message=Change")
     return git(repository, "rev-parse", "HEAD")
 
 
@@ -99,6 +111,11 @@ def set_dependencies(package: pathlib.Path, dependencies: str) -> None:
     manifest.write_text(
         f"{text}\n[dependencies]\n{dependencies}\n", encoding="utf-8"
     )
+
+
+def home() -> pathlib.Path:
+    """Returns the directory that sacrist keeps the dependencies in."""
+    return pathlib.Path(os.environ["SACRIST_HOME"])
 
 
 def run(package: pathlib.Path) -> str:
