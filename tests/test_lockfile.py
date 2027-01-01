@@ -57,9 +57,7 @@ def _package(tmp_path: pathlib.Path, dependencies: str) -> pathlib.Path:
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     names = [line.split(" = ")[0] for line in dependencies.splitlines()]
     includes = "".join(f"#include <{name}.h>\n" for name in names)
     texts = ' << " "'.join(f" << {name.upper()}" for name in names)
@@ -381,26 +379,28 @@ def test_locked_builds_with_a_lockfile_that_needs_no_change(
 def test_a_package_without_dependencies_has_no_lockfile(
     tmp_path: pathlib.Path,
 ) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
+    package = helpers.hello_world(tmp_path)
 
     for arguments in (["build"], ["build", "--locked"]):
-        built = helpers.sacrist(*arguments, cwd=tmp_path / "hello")
+        built = helpers.sacrist(*arguments, cwd=package)
         assert built.returncode == 0, built.stderr
 
-    assert not (tmp_path / "hello" / "sacrist.lock").exists()
+    assert not (package / "sacrist.lock").exists()
 
 
 def test_the_lockfile_is_not_ignored_by_git(tmp_path: pathlib.Path) -> None:
-    _library(tmp_path, "one", "1")
-    package = _package(tmp_path, 'one = { git = "../one", branch = "main" }')
-    assert helpers.run(package) == "1\n"
+    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    package = tmp_path / "hello"
+    assert helpers.run(package) == "Hello, world!\n"
 
     status = helpers.git(package, "status", "--porcelain")
 
     # Nothing else is left beside it.
     assert status.splitlines() == [
         "?? .gitignore",
+        "?? bench/",
+        "?? include/",
         "?? sacrist.lock",
         "?? sacrist.toml",
         "?? src/",

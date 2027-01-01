@@ -192,7 +192,7 @@ def build(
             or binaries_lib.has_cxx([*binaries, *benchmarks])
             or bool(package.all_dependencies)
         ),
-        needs_git=bool(package.all_dependencies),
+        needs_git=dependencies.may_clone(package, purpose),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     # ccache does not work with the flag that has Clang write its times.

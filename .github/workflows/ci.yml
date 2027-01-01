@@ -67,6 +67,17 @@ jobs:
         run: uv run mypy
       - name: Tests
         run: uv run pytest -n auto
+      - name: A new package, with the real libraries
+        # The commits that `sacrist new` locks have to be those of the tags.
+        run: |
+          PATH="$PWD/.venv/bin:$PATH"
+          cd "$(mktemp -d)"
+          sacrist new hello
+          cd hello
+          mv sacrist.lock ../new.lock
+          sacrist test
+          sacrist bench
+          diff ../new.lock sacrist.lock
 
   changelog:
     name: Changelog

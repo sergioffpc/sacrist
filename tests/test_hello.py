@@ -16,7 +16,7 @@ def test_new_then_run_prints_the_program_output(tmp_path: pathlib.Path) -> None:
     assert ran.stdout == "Hello, world!\n"
 
 
-def test_new_creates_a_manifest_a_main_and_a_gitignore(
+def test_new_creates_these_files_and_no_other(
     tmp_path: pathlib.Path,
 ) -> None:
     helpers.sacrist("new", "--vcs", "none", "hello", cwd=tmp_path)
@@ -27,9 +27,14 @@ def test_new_creates_a_manifest_a_main_and_a_gitignore(
         if p.is_file()
     }
     assert created == {
-        "hello/sacrist.toml",
-        "hello/src/main.cpp",
         "hello/.gitignore",
+        "hello/bench/hello.cpp",
+        "hello/include/hello/greeting.h",
+        "hello/sacrist.lock",
+        "hello/sacrist.toml",
+        "hello/src/greeting.cpp",
+        "hello/src/greeting_test.cpp",
+        "hello/src/main.cpp",
     }
     assert 'name = "hello"' in (tmp_path / "hello" / "sacrist.toml").read_text()
 
@@ -135,8 +140,7 @@ def test_run_returns_the_exit_code_of_the_program(
 def test_a_second_build_with_no_changes_recompiles_nothing(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     helpers.sacrist("build", cwd=package)
     found = (p for p in (package / "build").rglob("*") if p.is_file())
     outputs = [p for p in found if p.suffix == ".o" or p.name == "hello"]

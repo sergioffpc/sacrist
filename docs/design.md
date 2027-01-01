@@ -38,7 +38,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | lld | 22 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
-| git, for dependencies | 2.29 or later | `git` in `PATH` |
+| git, to clone dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
 - The check runs before `build`, `run`, `test` and `bench` generate anything.
@@ -57,7 +57,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   benchmarks and the dev-dependencies count in every command, also in those that
   do not build them: a C compiler that comes and goes from one command to the
   next would have each of them build the package from scratch.
-- git is only looked for when the package has a dependency or a dev-dependency.
+- git is only looked for when something may have to be cloned: a dependency that
+  the command needs, or one whose commit the lockfile lacks. So `run` works in a
+  new package without git, and `test` does not. A record that has git counts for
+  a command that does not need it, so the tools are not asked again each time
+  that the two kinds of command alternate.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
 - A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
@@ -177,6 +181,35 @@ my-project/
   `net.test.roundtrip`. That of the unit tests is `net.test`, and so is the name
   of their binary. A benchmark is built as `<name>.bench`. The name of any other
   binary has no `.`, so these collide with none.
+
+### A new package
+
+`sacrist new` writes a package that shows how each part is done, and where it
+goes: a library with one function, a binary that calls it, a unit test and a
+benchmark of it, with GoogleTest and Google Benchmark in `[dev-dependencies]`.
+It has nothing else, because it is the first thing that a user reads.
+
+- The first `run` is quick, and needs neither the network nor git. `build` and
+  `run` do not build the dev-dependencies, but clone one whose commit is not in
+  [the lockfile](#the-lockfile). So `sacrist new` writes the lockfile too, with
+  the commits of the two tags, which are in `new.py` beside them. It is the file
+  that a build would write, and the next commands leave it as it is, with
+  `--locked` or without it.
+- It also means that every new package of one version of sacrist has the same
+  two libraries, even if a tag moves. Nothing of them comes with sacrist: the
+  first `test` and the first `bench` clone them, as any other dependency.
+- The header is public, in `include/<package>/`, because a benchmark only sees
+  those.
+- The sources are the same with each preset. Of the name of the package, they
+  only have the directory in `include/`. The namespace is `greeting`, and not
+  that name, which may be a keyword, such as `class`, or something that the C
+  library declares, such as `log`.
+- The benchmark is `bench/hello.cpp`, and not `bench/greeting.cpp`: clang-format
+  would take `greeting.h` for the header of a file with its name, and put it
+  before that of Google Benchmark.
+- No test of sacrist has the network, so none knows whether the commits are
+  those of the tags. CI does: it creates a package, deletes the lockfile, and
+  compares the one that `test` and `bench` write, with the real libraries.
 
 ### The repository of a new package
 
@@ -1660,8 +1693,9 @@ with each Clang, and the list of an edition does not.
   `warnings`, of `deny` or of the list now refuses is refused: the object
   that an earlier build left in the cache is never the answer.
 
-The `main.cpp` that `sacrist new` writes is the same with each preset, and
-builds without a warning under the list in every standard that `cxx` accepts.
+The sources that `sacrist new` writes are the same with each preset, and build
+without a warning under the list from C++17 on, which `std::string_view` and
+GoogleTest ask for.
 
 ### What is left out
 
@@ -1696,7 +1730,7 @@ before C++20 does not have.
 ## Tests and benchmarks
 
 - GoogleTest and Google Benchmark are ordinary `[dev-dependencies]`, written by
-  `sacrist new`. Nothing is bundled with the tool.
+  [`sacrist new`](#a-new-package). Nothing is bundled with the tool.
 - `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
   a dev-dependency to `test` or `bench`. Without it, it is for both.
 - The library and the binaries of the package are not linked to a

@@ -103,13 +103,18 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
 
 def without_ccache(tmp_path: pathlib.Path) -> dict[str, str]:
     """Returns an environment whose `PATH` has every program but ccache."""
+    return without(tmp_path, "ccache")
+
+
+def without(tmp_path: pathlib.Path, missing: str) -> dict[str, str]:
+    """Returns an environment whose `PATH` has every program but one."""
     programs = tmp_path / "programs"
     programs.mkdir()
     for directory in os.environ["PATH"].split(os.pathsep):
         if os.path.isdir(directory):
             for program in pathlib.Path(directory).iterdir():
                 link = programs / program.name
-                if program.name != "ccache" and not link.is_symlink():
+                if program.name != missing and not link.is_symlink():
                     link.symlink_to(program)
     return {**os.environ, "PATH": str(programs)}
 
@@ -208,7 +213,8 @@ def hello_world(
     """Writes a package with a `src/main.cpp`, which says hello, and no more.
 
     It is for the tests that are not about `sacrist new`, which also writes a
-    library, a test and a benchmark of it, and a lockfile.
+    library, a test and a benchmark of it, and a lockfile. There is no
+    `.gitignore` and no git repository either.
 
     Args:
         parent: The directory to write the package in.

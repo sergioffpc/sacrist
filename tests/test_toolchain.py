@@ -38,7 +38,7 @@ def _env(
     fakes = fakes or {}
     bin_dir = tmp_path / "toolbox"
     bin_dir.mkdir()
-    for tool in _TOOLS:
+    for tool in {*_TOOLS, *fakes}:
         if tool in fakes:
             helpers.script(bin_dir / tool, fakes[tool])
         elif tool not in without:
@@ -467,6 +467,69 @@ def test_a_second_build_does_not_ask_the_tools_again(
     assert second.stdout == "Hello, world!\n"
     assert "cmake: --build" in log.read_text()
     assert _probes(log) == []
+
+
+@pytest.mark.parametrize("options", [(), ("--locked",)])
+def test_git_is_not_needed_when_there_is_nothing_to_clone(
+    tmp_path: pathlib.Path, options: tuple[str, ...]
+) -> None:
+    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    package = tmp_path / "hello"
+    env = helpers.without(tmp_path, "git")
+
+    # The lockfile has the commits of the two libraries, and `run` needs none.
+    ran = helpers.sacrist("run", *options, cwd=package, env=env)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "Hello, world!\n"
+
+
+@pytest.mark.parametrize("command", ["run", "test", "bench"])
+def test_git_is_needed_for_what_may_have_to_be_cloned(
+    tmp_path: pathlib.Path, command: str
+) -> None:
+    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    package = tmp_path / "hello"
+    if command == "run":
+        # Without the lockfile, `run` clones the libraries for their commits.
+        helpers.unlock(package)
+
+    refused = helpers.sacrist(
+        command, cwd=package, env=helpers.without(tmp_path, "git")
+    )
+
+    assert refused.returncode == 1
+    assert "git was not found" in refused.stderr
+    assert not (package / "build").exists()
+
+
+def test_to_need_git_or_not_does_not_have_the_tools_asked_again(
+    tmp_path: pathlib.Path,
+) -> None:
+    helpers.greet(tmp_path)
+    package = _new_package(tmp_path)
+    helpers.write(package, "src/main_test.cpp", "int main() { return 0; }\n")
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(
+            '\n[dev-dependencies]\ngreet = { git = "../greet", tag = "v1" }\n'
+        )
+    log = tmp_path / "calls.log"
+    tools = (*_TOOLS, "git")
+    env = _env(tmp_path, fakes={tool: _logging(tool, log) for tool in tools})
+    env["PATH"] += os.pathsep + os.environ["PATH"]
+    tested = helpers.sacrist("test", cwd=package, env=env)
+    assert tested.returncode == 0, tested.stderr
+    assert "git: --version" in _probes(log)
+    log.write_text("")
+
+    for command in ("run", "test", "run"):
+        again = helpers.sacrist(command, cwd=package, env=env)
+        assert again.returncode == 0, again.stderr
+
+    # The key of a library in the cache has what the compiler says of itself.
+    assert set(_probes(log)) <= {"clang++: --version"}
 
 
 def test_a_tool_that_changed_is_checked_again(tmp_path: pathlib.Path) -> None:

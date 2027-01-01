@@ -10,6 +10,7 @@ import sys
 from sacrist import editions
 from sacrist import errors
 from sacrist import git as git_lib
+from sacrist import lockfile
 from sacrist import package as package_lib
 
 _MANIFEST = """\
@@ -21,16 +22,98 @@ cxx = {cxx}
 
 [lints]
 preset = "{preset}"
+
+[dev-dependencies]
+googletest = {{ git = "https://github.com/google/googletest", \
+tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], \
+for = ["test"] }}
+benchmark = {{ git = "https://github.com/google/benchmark", \
+tag = "v1.9.5", targets = ["benchmark::benchmark_main"], \
+options = {{ BENCHMARK_ENABLE_TESTING = false }}, for = ["bench"] }}
 """
 
-_MAIN_CPP = """\
+# The commits of the tags above, for the lockfile. With them, a build that
+# needs neither library does not clone it to find its commit. `git ls-remote
+# --tags <url> '<tag>*'` shows them: for an annotated tag, the commit is the
+# hash of the line that ends in `^{}`.
+_COMMITS = {
+    "googletest": "52eb8108c5bdec04579160ae17225d66034bd723",
+    "benchmark": "192ef10025eb2c4cdd392bc502f0c852196baa48",
+}
+
+# The sources of the package, by their path from its root. `@` stands for the
+# directory of its public headers in `include/`. That is all that depends on
+# the name of the package: a namespace with the name could be a keyword, or
+# something that a header of the system declares, such as `log`.
+_SOURCES = {
+    "include/@/greeting.h": """\
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace greeting {
+
+// Returns the greeting for `name`, such as "Hello, world!".
+std::string Hello(std::string_view name);
+
+}  // namespace greeting
+""",
+    "src/greeting.cpp": """\
+#include "@/greeting.h"
+
+#include <string>
+#include <string_view>
+
+namespace greeting {
+
+std::string Hello(std::string_view name) {
+  return "Hello, " + std::string(name) + "!";
+}
+
+}  // namespace greeting
+""",
+    "src/greeting_test.cpp": """\
+#include "@/greeting.h"
+
+#include <gtest/gtest.h>
+
+namespace {
+
+TEST(HelloTest, GreetsByName) {
+  EXPECT_EQ(greeting::Hello("world"), "Hello, world!");
+}
+
+}  // namespace
+""",
+    "src/main.cpp": """\
 #include <iostream>
 
+#include "@/greeting.h"
+
 int main() {
-  std::cout << "Hello, world!\\n";
+  std::cout << greeting::Hello("world") << "\\n";
   return 0;
 }
-"""
+""",
+    "bench/hello.cpp": """\
+#include <benchmark/benchmark.h>
+
+#include "@/greeting.h"
+
+namespace {
+
+void BM_Hello(benchmark::State& state) {
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(greeting::Hello("world"));
+  }
+}
+
+BENCHMARK(BM_Hello);
+
+}  // namespace
+""",
+}
 
 _GITIGNORE = """\
 /build/
@@ -49,12 +132,13 @@ class Vcs(enum.Enum):
 
 
 def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
-    """Creates a package with a binary in a new directory.
+    """Creates a package in a new directory.
 
-    The package has the newest edition, and its source passes each preset
-    without a warning. It gets a git repository too, unless it is already
-    inside one. If git cannot create it, the package is created all the same,
-    with a warning on stderr.
+    The package has a library with one function, a binary that calls it, a
+    unit test and a benchmark of it, and a lockfile. It has the newest
+    edition, and its sources pass each preset without a warning. It gets a git
+    repository too, unless it is already inside one. If git cannot create it,
+    the package is created all the same, with a warning on stderr.
 
     Args:
         path: The directory to create. Its last component names the package.
@@ -69,7 +153,7 @@ def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
     if os.path.lexists(path):
         raise errors.SacristError(f"{path} already exists")
     package_lib.check_name(path.name)
-    (path / "src").mkdir(parents=True)
+    path.mkdir(parents=True)
     (path / "sacrist.toml").write_text(
         _MANIFEST.format(
             name=path.name,
@@ -79,7 +163,14 @@ def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
         ),
         encoding="utf-8",
     )
-    (path / "src" / "main.cpp").write_text(_MAIN_CPP, encoding="utf-8")
+    # With the class that writes it after a build, the file is the same.
+    package, _ = package_lib.read_package(path)
+    lockfile.Lockfile(path).update(package.all_dependencies, _COMMITS)
+    headers = path.name.replace("-", "_")
+    for source, text in _SOURCES.items():
+        file = path / source.replace("@", headers)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text.replace("@", headers), encoding="utf-8")
     (path / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
     if vcs is Vcs.NONE:
         return
