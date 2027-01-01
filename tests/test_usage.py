@@ -19,6 +19,8 @@ Commands:
   new    Create a package in a new directory
   build  Build the package and its dependencies
   run    Build the package and run its binary
+  clean  Delete the build directory of the package
+  cache  Show the space that cloned and built dependencies take
 
 See 'sacrist <command> --help' for more information on a specific command.
 """
@@ -75,6 +77,26 @@ Manifest Options:
       --locked  Assert that `sacrist.lock` will remain unchanged
 """
 
+_CLEAN_HELP = """\
+Delete the build directory of the package
+
+Usage: sacrist clean [OPTIONS]
+
+Options:
+  -h, --help  Print help
+"""
+
+_CACHE_HELP = """\
+Show the space that cloned and built dependencies take
+
+Usage: sacrist cache [OPTIONS]
+
+Options:
+      --prune <AGE>  Delete what was not used for this long, such as 12h, 30d \
+or 4w
+  -h, --help         Print help
+"""
+
 
 @pytest.mark.parametrize(
     ("args", "expected"),
@@ -85,6 +107,8 @@ Manifest Options:
         (["new", "--help"], _NEW_HELP),
         (["build", "--help"], _BUILD_HELP),
         (["run", "-h"], _RUN_HELP),
+        (["clean", "--help"], _CLEAN_HELP),
+        (["cache", "--help"], _CACHE_HELP),
     ],
 )
 def test_the_help(

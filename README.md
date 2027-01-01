@@ -213,6 +213,9 @@ the package is created without a repository, and a warning says why.
 | `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
+| `sacrist clean` | Deletes the `build/` directory of the package |
+| `sacrist cache` | Shows the space that the [clones and the builds](#the-cache) of dependencies take |
+| `sacrist cache --prune 30d` | Deletes those that were not used for 30 days |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
 The options of sacrist come before the first argument of the program, and
@@ -220,9 +223,16 @@ whatever comes after it is for the program. `--verbose` and `--locked` may come
 before the command too, as in `sacrist -v build`. The name of an option cannot
 be cut: `--rel` is an error.
 
-`build` and `run` work from the package root and from any directory below it.
+`build`, `run` and `clean` work from the package root and from any directory
+below it.
 `run` returns the exit code of the program. A command that fails prints lines
 that start with `error:` and returns a status that is not zero.
+
+`sacrist clean` deletes `build/` and nothing else: the dependencies stay in
+[the cache](#the-cache), and the `compile_commands.json` link stays for the next
+build, which fills `build/` again. It follows no link, so if `build` itself is
+one, the link goes and what it points to stays. As for a build, a mistake in
+`sacrist.toml` is an error.
 
 #### The commands of a build
 
@@ -622,6 +632,35 @@ libraries are cloned and built again too.
 A library that was built is not looked at again. If it used something that it
 found on the machine and that has changed since, delete its directory in
 `~/.sacrist/build`, while no sacrist is running, to have it built again.
+
+#### The cache
+
+`~/.sacrist` only grows by itself. `sacrist cache` shows the space that it takes
+on the disk, from any directory:
+
+```
+/home/me/.sacrist:
+  2 clones  41.3MiB
+  5 builds  118.0MiB
+  total     159.3MiB
+```
+
+A build shares the files of the history of the library with its clone. They
+count once, with the clones.
+
+`sacrist cache --prune 30d` deletes each clone and each build that no build of a
+package used in the last 30 days, and says how much space the disk got back. The
+age is a whole number of hours, days or weeks, as in `12h`, `30d` or `4w`. With
+`0d`, everything goes. What a running sacrist uses is left alone, whatever its
+age, so the command is safe at any moment. What is missing later is cloned and
+built again.
+
+- What an interrupted clone left behind goes too, once nothing was written to it
+  for that long.
+- A clone or a build from a version of sacrist that did not record its use counts
+  as used when something in it was last written.
+- Neither `sacrist cache` nor `sacrist clean` touches the cache of
+  [ccache](#compiler-cache).
 
 #### The lockfile
 

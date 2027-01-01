@@ -13,14 +13,16 @@ is gone:
 
 from collections.abc import Iterator, Mapping
 import contextlib
+import errno
 import fcntl
 import json
 import os
 import pathlib
-import shutil
 import sys
+import time
 from typing import Any
 
+from sacrist import disk
 from sacrist import errors
 from sacrist import toolchain as toolchain_lib
 
@@ -135,12 +137,20 @@ class Entry:
     def clear(self) -> None:
         """Deletes what is in the entry, but for its locks.
 
-        The marker goes first: without it, what is left is worth nothing.
+        The marker goes first: without it, what is left is worth nothing. What
+        cannot be deleted loses its name, and is then in the way of nothing.
+
+        Raises:
+            OSError: Something can neither be deleted nor lose its name.
         """
         (self.directory / _COMPLETE).unlink(missing_ok=True)
-        for path in self.directory.iterdir():
+        for path in sorted(self.directory.iterdir()):
             if path.name not in (_LOCK, _CHANGE_LOCK):
-                shutil.rmtree(path)
+                try:
+                    disk.remove(path, disk.Removal())
+                except OSError:
+                    if os.path.lexists(path):
+                        raise
 
     def is_complete(self) -> bool:
         """Returns whether the entry was filled to the end."""
@@ -149,6 +159,171 @@ class Entry:
     def complete(self) -> None:
         """Marks the entry as filled, which is the last thing to do to it."""
         (self.directory / _COMPLETE).touch()
+
+
+def has_lock(directory: pathlib.Path) -> bool:
+    """Returns whether a directory has the lock that every entry has.
+
+    Those of a version of sacrist without locks are the exception.
+    """
+    path = directory / _LOCK
+    return path.is_file() and not path.is_symlink()
+
+
+def delete_unused(
+    directory: pathlib.Path, age: int, removal: disk.Removal
+) -> bool:
+    """Deletes an entry that was not used for some time.
+
+    An entry of a version of sacrist without locks says nothing of its use. It
+    counts as used when something in it was last written.
+
+    Whatever interrupts this, a build takes nothing of what is left for
+    complete: the marker goes first, a directory loses its name before its
+    files, and the file of the lock, which keeps others out, goes last.
+
+    Args:
+        directory: The directory of the entry.
+        age: The time, in seconds.
+        removal: What was removed is added to it, even after a failure.
+
+    Returns:
+        Whether the entry was deleted. If not, it was used since.
+
+    Raises:
+        BlockingIOError: The entry is in use, or is still written by what a
+            sacrist that was killed left running.
+        errors.SacristError: The file system has no locks.
+        FileNotFoundError: Another process deleted the entry.
+        OSError: Something cannot be deleted.
+    """
+    path = directory / _LOCK
+    is_locked = has_lock(directory)
+    used = path.stat().st_mtime if is_locked else disk.last_change(directory)
+    if not _is_old(used, age):
+        return False
+    with _try_lock(path, fcntl.LOCK_EX) as lock:
+        if not is_locked:
+            # The file is new. An interruption must not make the entry so.
+            os.utime(lock, (used, used))
+        # It may have been used, or deleted and made again, in between.
+        if not (
+            _is_file_of(lock, path) and _is_old(os.fstat(lock).st_mtime, age)
+        ):
+            return False
+        with _try_lock(directory / _CHANGE_LOCK, fcntl.LOCK_EX):
+            _delete(directory, removal)
+            return True
+
+
+def delete_leftovers(
+    directory: pathlib.Path, age: int, removal: disk.Removal
+) -> bool:
+    """Deletes what interrupted work left in an entry that stays.
+
+    That is what has a name that starts with a dot: a clone or the sources of
+    a commit that were not finished, or that were being deleted.
+
+    Args:
+        directory: The directory of the entry.
+        age: How long ago it was last written, at least, in seconds.
+        removal: What was removed is added to it, even after a failure.
+
+    Returns:
+        Whether there was something to delete.
+
+    Raises:
+        BlockingIOError: Another process is changing the entry.
+        errors.SacristError: The file system has no locks.
+        FileNotFoundError: Another process deleted the entry.
+        OSError: Something cannot be deleted.
+    """
+    leftovers = [
+        leftover
+        for leftover in directory.iterdir()
+        if leftover.name.startswith(".")
+        and _is_old(disk.last_change(leftover), age)
+    ]
+    # A new lock would say that the entry was used now.
+    if not leftovers or not has_lock(directory):
+        return False
+    with (
+        _try_lock(directory / _LOCK, fcntl.LOCK_SH),
+        _try_lock(directory / _CHANGE_LOCK, fcntl.LOCK_EX),
+    ):
+        for leftover in leftovers:
+            disk.remove(leftover, removal)
+        return True
+
+
+def _delete(directory: pathlib.Path, removal: disk.Removal) -> None:
+    """Deletes an entry, whose two locks this process has.
+
+    Args:
+        directory: The directory of the entry.
+        removal: What was removed is added to it, even after a failure.
+
+    Raises:
+        OSError: Something cannot be deleted.
+    """
+    (directory / _COMPLETE).unlink(missing_ok=True)
+    for path in sorted(directory.iterdir()):
+        if path.name not in (_LOCK, _CHANGE_LOCK):
+            disk.remove(path, removal)
+    for name in (_CHANGE_LOCK, _LOCK):
+        (directory / name).unlink()
+    try:
+        size = disk.allocated(directory.stat())
+        directory.rmdir()
+    except FileNotFoundError:
+        # Another process made the entry again, and deleted it.
+        return
+    except OSError as error:
+        # Another process is making the entry again.
+        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+    else:
+        removal.add(0, size)
+
+
+def _is_old(moment: float, age: int) -> bool:
+    """Returns whether a moment was some time ago, in seconds.
+
+    One that is still to come, by another clock, counts as now.
+    """
+    return max(0.0, time.time() - moment) >= age
+
+
+@contextlib.contextmanager
+def _try_lock(path: pathlib.Path, operation: int) -> Iterator[int]:
+    """Locks a file, without waiting for it.
+
+    Args:
+        path: The path of the file, which is created if it is not there.
+        operation: The kind of lock, for flock(2).
+
+    Yields:
+        The file descriptor of the lock.
+
+    Raises:
+        BlockingIOError: Another process has the lock.
+        errors.SacristError: The file system has no locks.
+    """
+    lock = _open(path)
+    try:
+        _flock(lock, operation | fcntl.LOCK_NB, path)
+        yield lock
+    finally:
+        os.close(lock)
+
+
+def _is_file_of(lock: int, path: pathlib.Path) -> bool:
+    """Returns whether the file of a lock is still the one at its path.
+
+    Raises:
+        FileNotFoundError: There is none at the path.
+    """
+    return os.path.samestat(os.fstat(lock), os.stat(path))
 
 
 def _use(directory: pathlib.Path) -> None:
@@ -174,7 +349,7 @@ def _use(directory: pathlib.Path) -> None:
         # Whoever deleted the entry had the lock, and deleted its file too. A
         # lock on that file is worth nothing: others have that of a new one.
         with contextlib.suppress(FileNotFoundError):
-            if os.path.samestat(os.fstat(lock), os.stat(path)):
+            if _is_file_of(lock, path):
                 os.utime(lock)
                 return
         os.close(lock)
