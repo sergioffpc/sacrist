@@ -437,10 +437,10 @@ preset = "strict"
   annotated for it, unused results, shadowed names, unreachable code, global
   objects with a constructor or a destructor, and much more. `"strict"` is the
   only preset.
-- `edition` chooses the version of the list, as in Rust. `"2027"` is the first
-  and so far the only edition, and the one of a package that sets none. The
-  list of an edition never changes: a warning that a newer Clang brings comes
-  with a new edition, which a package moves to when it is ready.
+- `edition` chooses the version of the list. `"2027"` is the first and so far
+  the only edition, and the one of a package that sets none. The list of an
+  edition never changes: a warning that a newer Clang brings comes with a new
+  edition, which a package moves to when it is ready.
 - `warnings` now adds to the list of the preset, and a name that starts with
   `no-` takes a warning out of it. This switches one warning off and keeps the
   rest:
@@ -494,8 +494,8 @@ refused too: use `std::cout`, `std::format` and the standard algorithms.
 
 #### What stops the program
 
-What the compiler cannot refuse is checked while the program runs. Where Rust
-panics, the program stops, with a status that is not zero:
+What the compiler cannot refuse is checked while the program runs. When a
+check fails, the program stops, with a status that is not zero:
 
 - In `dev`, with a message that names a line: an access out of the bounds of a
   container or of an array, an overflow of a signed or an unsigned number, a
@@ -548,16 +548,15 @@ std::uint32_t Hash(std::string_view text) {
 }
 ```
 
-The preset is not a borrow checker, and it only checks thread safety where
-the code is annotated. What it covers, what it cannot check, and every warning
-of Clang that is left out of the list, with the reason, are in the
+The preset does not follow how long an object lives, and it only checks thread
+safety where the code is annotated. What it covers, what it cannot check, and
+every warning of Clang that is left out of the list, with the reason, are in the
 ["Strict preset" section of the design](docs/design.md#strict-preset).
 
 ### Errors as values
 
 A strict package has no exceptions. A function that can fail returns
-`std::expected`, which holds the value or the error, as `Result` does in
-Rust:
+`std::expected`, which holds the value or the error:
 
 ```cpp
 #include <expected>
