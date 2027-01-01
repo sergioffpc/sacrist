@@ -38,6 +38,7 @@ from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import recipes
+from sacrist import timings
 from sacrist import toolchain as toolchain_lib
 
 # CMake's name for the build type of each profile. A library may choose one
@@ -165,12 +166,13 @@ def build(
     project: pathlib.Path,
     locked: bool,
     verbose: bool,
+    recording: timings.Recording,
     purpose: package_lib.Purpose | None = None,
 ) -> Packages:
     """Clones and builds the dependencies of a package.
 
-    Of the dev-dependencies, only those for `purpose` are built. Any other is
-    cloned if the lockfile lacks its commit.
+    Of the dev-dependencies, it clones and builds those for the purpose. Any
+    other is not built, and is only cloned if the lockfile lacks its commit.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
@@ -188,13 +190,13 @@ def build(
         profile_flags: The compiler flags of the profile, for C++ and C.
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
-        project: The generated project of the last build, which may not be
-            there, and may have others in directories beside it. The user is not
-            told again of the builds that they use.
+        project: The directory of the generated project, as the last builds
+            left it. The user is not told again of the builds that it uses.
         locked: Whether to fail if the lockfile needs to change.
         verbose: Whether to show the commands and their output.
-        purpose: What the dev-dependencies to build are for, or None to build
-            none of them.
+        recording: What took how long is added to it.
+        purpose: What is built besides the library and the binaries, if
+            anything.
 
     Returns:
         The CMake packages of each dependency that was built.
@@ -216,14 +218,15 @@ def build(
     git_environment = git_lib.without_repository(toolchain.environment)
 
     def find_sources(dependency: package_lib.Dependency) -> pathlib.Path:
-        return _sources(
-            dependency,
-            lockfile.commit(dependency),
-            package.root,
-            directory / "git",
-            git_environment,
-            verbose,
-        )
+        with recording.sources(dependency.name):
+            return _sources(
+                dependency,
+                lockfile.commit(dependency),
+                package.root,
+                directory / "git",
+                git_environment,
+                verbose,
+            )
 
     needed = package.dependencies_for(purpose)
     sources = {each.name: find_sources(each) for each in needed}
@@ -250,11 +253,12 @@ def build(
         arguments, hardening_files, toolchain, package.stdlib, environment
     )
     used = "".join(
-        file.read_text(encoding="utf-8")
-        for file in project.parent.rglob(project.name)
+        path.read_text(encoding="utf-8")
+        for path in project.rglob("CMakeLists.txt")
     )
     packages = {}
     for dependency in needed:
+        start = recording.now()
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
@@ -266,6 +270,7 @@ def build(
             environment,
             verbose,
         )
+        recording.add_dependency(dependency.name, start, reused)
         if reused and not all(
             _paths(path) in used for path in packages[dependency.name].values()
         ):
@@ -273,8 +278,12 @@ def build(
     return packages
 
 
-def cmake(package: package_lib.Package, packages: Packages) -> str:
-    """Returns the CMake code that finds the dependencies of a package.
+def cmake(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose | None = None,
+) -> str:
+    """Returns the CMake code that finds some dependencies of a package.
 
     The code fails when a dependency lacks a target to link, and
     `missing_targets` then returns the error.
@@ -283,16 +292,22 @@ def cmake(package: package_lib.Package, packages: Packages) -> str:
         package: The package.
         packages: The CMake packages of each dependency, as `build` returns
             them.
+        purpose: What to find the dev-dependencies for, or None to find those
+            of `[dependencies]`.
 
     Returns:
-        The CMake code.
+        The CMake code, for the directory that it is in.
     """
-    if not packages:
+    wanted = package.dependencies
+    if purpose:
+        wanted = package.dependencies_for(purpose)[len(wanted) :]
+    if not wanted:
         return ""
     # A package may look for others, as the isolated builds do.
     lines = ["", *(f"set({name} OFF)" for name in _REGISTRIES_TO_SEARCH)]
     # CMake remembers where a package was when it runs again. A library that
-    # looks for one of the tests would find it, once the tests were built.
+    # looks for a dev-dependency would find it once that was built, although it
+    # is for the tests or the benchmarks alone.
     for dependency in package.dev_dependencies:
         lines += [
             f"unset({name}_DIR CACHE)" for name in dependency.cmake_packages
@@ -304,9 +319,7 @@ def cmake(package: package_lib.Package, packages: Packages) -> str:
         # those of any other target that is defined from here on are too.
         "set_property(DIRECTORY PROPERTY SYSTEM ON)",
     ]
-    for dependency in package.all_dependencies:
-        if dependency.name not in packages:
-            continue
+    for dependency in wanted:
         lines.append("")
         found = packages[dependency.name]
         # CMake remembers where a package was, and looks nowhere else. All of
@@ -340,6 +353,95 @@ def _paths(directory: pathlib.Path) -> str:
     return f"PATHS {cmake_lib.quoted(directory.as_posix())}"
 
 
+def remember(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose,
+    record: pathlib.Path,
+) -> None:
+    """Records the dependencies for a purpose, which CMake found.
+
+    Args:
+        package: The package.
+        packages: The CMake packages of each dependency, as `build` returns
+            them for the purpose.
+        purpose: The purpose.
+        record: The file to record them in.
+    """
+    record.write_text(
+        json.dumps(_description(package, packages, purpose), indent=2),
+        encoding="utf-8",
+    )
+
+
+def recall(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose,
+    record: pathlib.Path,
+) -> Packages | None:
+    """Returns the dependencies for a purpose that a build does not have.
+
+    The generated project can then go on having the tests or the benchmarks, so
+    that clangd knows how to compile them, and nothing of theirs is built. Nor
+    can they make the build fail: CMake got the same the last time, and found
+    everything.
+
+    Args:
+        package: The package.
+        packages: The CMake packages of each dependency that the build has.
+        purpose: The purpose.
+        record: The file that `remember` wrote, which may not be there.
+
+    Returns:
+        The CMake packages of each dependency for the purpose, or None if they
+        are not the recorded ones or are no longer there.
+    """
+    used = package.dependencies_for(purpose)
+    if used == package.dependencies:
+        return packages
+    found = {}
+    try:
+        recorded = json.loads(record.read_text(encoding="utf-8"))
+        for each in used:
+            found[each.name] = packages.get(each.name) or {
+                name: pathlib.Path(directory)
+                for name, directory in recorded[each.name]["packages"].items()
+            }
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+    if recorded != _description(package, found, purpose):
+        return None
+    for directories in found.values():
+        if not all(directory.is_dir() for directory in directories.values()):
+            return None
+    return found
+
+
+def _description(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose,
+) -> dict[str, Any]:
+    """Returns what the record has of each dependency for a purpose.
+
+    That is all that the manifest says of it, the commit in the lockfile, which
+    has to be up to date, and where its CMake packages are.
+    """
+    lockfile = lockfile_lib.Lockfile(package.root)
+    return {
+        each.name: {
+            "manifest": repr(each),
+            "commit": lockfile.commit(each),
+            "packages": {
+                name: directory.as_posix()
+                for name, directory in packages[each.name].items()
+            },
+        }
+        for each in package.dependencies_for(purpose)
+    }
+
+
 def link(
     package: package_lib.Package,
     target: str,
@@ -350,8 +452,8 @@ def link(
     Args:
         package: The package.
         target: A target of the package that has sources.
-        purpose: What the target is for, which adds the dev-dependencies for
-            it. None for the library and the binaries.
+        purpose: What the target is for, if it is linked to the
+            dev-dependencies for that.
 
     Returns:
         The lines. The headers of the dependencies are `SYSTEM` headers:

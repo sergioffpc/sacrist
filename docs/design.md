@@ -41,8 +41,8 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | git, for dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
-- The check runs before `build`, `run` and `test` generate anything. Commands
-  that do not build, such as `new`, do not need the tools.
+- The check runs before `build`, `run`, `test` and `bench` generate anything.
+  Commands that do not build, such as `new`, do not need the tools.
 - The version of each tool is read from the output of its `--version`. A
   compiler whose output does not say `clang version` is not Clang.
 - Clang is asked for the linker, with `-print-prog-name=ld.lld`, because that is
@@ -52,10 +52,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
 - The C compiler is only looked for when the package has a `.c` source, a
-  dependency or a dev-dependency, which may have one, or `CC` is set. Tests and
-  dev-dependencies count for every command, `build` included: a C compiler that
-  comes and goes would have the package built from scratch each time. A wrong
-  `CC` is an error even when nothing is compiled as C.
+  dependency or a dev-dependency, which may have one, or `CC` is set. A wrong
+  `CC` is an error even when nothing is compiled as C. The unit tests, the
+  benchmarks and the dev-dependencies count in every command, also in those that
+  do not build them: a C compiler that comes and goes from one command to the
+  next would have each of them build the package from scratch.
 - git is only looked for when the package has a dependency or a dev-dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
@@ -160,7 +161,7 @@ my-project/
 │   ├── main.cpp           # binary
 │   └── bin/               # more binaries
 ├── tests/                 # integration tests
-├── bench/
+├── bench/                 # benchmarks
 ├── cmake/                 # recipes: <dependency>.cmake and <dependency>/
 └── build/                 # generated, not in git
 ```
@@ -173,7 +174,8 @@ my-project/
 - Two sacrist packages in the graph with the same header path are an error.
 - Internal targets carry the package and the kind in their name, as in
   `net.test.roundtrip`. That of the unit tests is `net.test`, and so is the name
-  of their binary: no other binary can have a `.` in its name.
+  of their binary. A benchmark is built as `<name>.bench`. The name of any other
+  binary has no `.`, so these collide with none.
 
 ### The repository of a new package
 
@@ -213,8 +215,10 @@ Every command, those of later versions included, follows the same rules.
 - `--verbose` and `--locked` are accepted before the command too.
 - The name of an option cannot be cut, or a new option would break the commands
   of those who did.
-- In a command that starts a program, the first argument that is not an option of
-  sacrist and whatever follows it are for the program. So is what follows `--`.
+- In a command that starts a program, what follows `--` is for the program. In
+  `run`, so are the first argument that is not an option of sacrist and whatever
+  follows it. `bench` may start several programs, and refuses an argument before
+  the `--`.
 - A mistake ends with status 2, and says on stderr what it is, the usage of the
   command, and where the help is. Without any command, sacrist shows its help.
 
@@ -808,6 +812,49 @@ it, and says how many files went and the space that they took.
   build would take a CMake directory that lacks files for one that is configured.
 - There is no lock in `build/`: a build that runs at the same time may fail.
 
+### Timing reports
+
+`sacrist build --timings` writes `build/timings/sacrist-timing-<time>.html`, and
+a copy of it as `sacrist-timing.html`. `timings.py` makes the report from:
+
+- what sacrist measures by itself: the sources and the build of each dependency,
+  and CMake;
+- `.ninja_log`, which has the start and the end of each command;
+- what Clang writes beside each object with `-ftime-trace`: the front end, the
+  back end, and each header and template that took more than half a millisecond;
+- `ninja -t deps`, for the number of sources of each header. The trace would
+  miss the sources where the header took less than that. Without the limit, the
+  trace of a source with `<regex>` grows from 0.4 to 58 MB.
+
+The build is one from nothing, in `build/timings/.build/`, which is deleted
+before and after it:
+
+- ccache does not support `-ftime-trace`, and compiles without the cache. In the
+  usual directory, the flag would have every source compiled again, and once
+  more in the next build without it.
+- From nothing, two reports can be compared, and no time is that of an older
+  build.
+- `compile_commands.json` stays a link to the usual build.
+- The dependencies are built as always, without the flag, or their keys would
+  change. The report has the time to get the sources of each one and the time to
+  build it, and nothing of its files.
+
+The time of a header or of a template includes that of what it brings. It is the
+most that could be gained without it: another header may bring the same. So the
+times of a table overlap, and do not add up to the total.
+
+The report is written for a build that fails too, if a source or a dependency
+was compiled. What failed is not in it: Ninja does not record it. A build that
+is interrupted has no report.
+
+The page loads nothing from the network, and the names of files and templates
+are escaped.
+
+As for any build, there is no lock: two reports at the same time of the same
+package get in the way of each other. A profile of the manifest cannot be named
+`timings`, once there are [named profiles](#profiles-and-warnings): the
+directory is taken.
+
 ### Compiler cache
 
 [ccache](https://ccache.dev) speeds up the builds of the sacrist packages. It
@@ -985,15 +1032,16 @@ new package is strict from its first build.
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
   warnings are for their `.c` sources too, where those that are about C++ never
   fire.
-- In the unit tests, `global-constructors` is off, and every other warning of
-  the list is on. `TEST` and the macros like it register a test in a global
-  object, so a test cannot avoid the warning. It is the only one in the way:
-  with GoogleTest 1.17.0, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`,
-  `MOCK_METHOD`, `EXPECT_CALL` and `EXPECT_DEATH` compile with the others, in
-  both profiles. The flag goes to the target of the tests, after those of the
-  preset, so the library and the binaries keep the warning. If `warnings` has
-  `global-constructors`, the tests do not get the flag: what the manifest names
-  wins over the preset there too.
+- In the unit tests and the benchmarks, `global-constructors` is off, and every
+  other warning of the list is on. `TEST`, `BENCHMARK` and the macros like them
+  register a test or a benchmark in a global object, so its code cannot avoid
+  the warning. It is the only one in the way, with Clang 22.1.2: with GoogleTest
+  1.17.0, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `MOCK_METHOD`, `EXPECT_CALL`
+  and `EXPECT_DEATH` compile with the others, in both profiles, and so do the
+  macros and the loop of Google Benchmark 1.9.5. The flag goes to the targets of
+  the tests and the benchmarks, after those of the preset, so the library and
+  the binaries keep the warning. If `warnings` has `global-constructors`, no
+  target gets the flag: what the manifest names wins over the preset there too.
 - The preset hardens the build, so that what the warnings cannot refuse stops
   the program. See [Hardening](#hardening).
 
@@ -1550,9 +1598,10 @@ before C++20 does not have.
 - `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
   a dev-dependency to `test` or `bench`. Without it, it is for both.
 - The library and the binaries of the package are not linked to a
-  dev-dependency, and `build` and `run` do not build it. Both do lock it, and
-  clone it if the lockfile does not have its commit: the lockfile is then the
-  same whatever command wrote it, and `--locked` has one meaning.
+  dev-dependency, and `build` and `run` do not build it. Every command that
+  builds locks all of them, and clones one that it does not need if the lockfile
+  does not have its commit: the lockfile is then the same whatever command wrote
+  it, and `--locked` has one meaning.
 - Tests and benchmarks are linked to `[dependencies]` too. So a library that is
   in both tables is an error: it has one revision, and the second entry could
   only differ in `targets`.
@@ -1565,33 +1614,62 @@ before C++20 does not have.
   binaries, and `build` and `run` do not build the tests. A package without any
   is told so, and nothing is built. In a package with nothing but tests, `test`
   works, and `build` says that there is nothing to build.
-- The tests are in the same generated project as the library and the binaries,
-  as a target outside of `all`, so no command compiles again what another one
-  did.
-- The tests and the `find_package` of their dev-dependencies have a directory of
-  their own in that project, added last. The config of a CMake package may set
-  include directories, definitions or options for the whole directory that it is
-  in, and would otherwise change the library and the binaries, and only after a
-  `test`. For the same reason, the project starts by forgetting where CMake
-  found a dev-dependency the last time: a library of `[dependencies]` may look
-  for it.
-- clangd needs the tests in the project after `build` and `run` too, and their
-  dev-dependencies are not built then. `test` records, in
-  `build/<profile>/.cmake/tests.json`, the CMake packages that the tests were
-  configured with and, for each dependency, what the manifest says of it and its
-  commit. `build` and `run` keep the tests in the project while all of that is
-  the same and the packages are there, and leave them out otherwise. So a dev-dependency that does not build, or that lacks a target,
-  only makes `test` fail.
 - The tests run in the root of the package, so that they find their data, and
   the relative path of a failure is right. A test may crash, so sacrist does not
   hand over to the binary as `run` does: it waits, reports the status or the
-  signal, and ends with status 1, as it does when a build fails. After an
-  interruption from the keyboard, which the tests get too, it waits for them to
-  end, as long as that takes, and ends by the same signal.
+  signal, and ends with status 1, as it does when a build fails.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
 - Binaries run one by one, without CTest, and all of them run even if one fails.
-- Benchmarks are always built in release.
+- Benchmarks are always built in release, so `bench` takes no `--release`.
+  `--bench` selects one. An unknown name is an error that lists them, before
+  anything is built. A package with none is not an error.
+- The benchmarks follow the rules of `src/bin/` for what is one and for its
+  name, and only see `include/`, as the tests in `tests/` do. They run in the
+  root of the package, so that the path of a file of data does not depend on
+  where `bench` is called from.
+- A failure is an exit code that is not zero or a signal. sacrist names each
+  benchmark that failed, and ends with status 1. One that does not compile fails
+  the build, and then none runs.
+- Ctrl-C reaches the tests or the benchmark that runs, and sacrist, which waits
+  for it with no limit: a program may handle the signal to print what it has.
+  sacrist then ends by the signal, and runs no other benchmark.
+- Google Benchmark 1.9.5 needs a recipe, which is in the README. Its tests are
+  on by default, and without GoogleTest beside them its configure step fails.
+  `BUILD_TESTING` does not turn them off: `BENCHMARK_ENABLE_TESTING` does.
+  Version 1.9.4 does not compile with Clang 22, which refuses the `__COUNTER__`
+  in its header under the flags that the library sets for itself.
+
+### One project for all
+
+- The unit tests and the benchmarks are in the same generated project as the
+  library and the binaries, as targets outside of `all`. `test` and `bench` only
+  build theirs and what they need. So `build --release`, `test --release` and
+  `bench` compile the library once, in any order, and none of them deletes what
+  another one built.
+- The tests have a directory of their own in that project, and so have the
+  benchmarks: `tests/` and `bench/`, which `add_subdirectory` adds last. Each
+  has the `find_package` of its dev-dependencies. A CMake package may call
+  `add_compile_options`, `add_compile_definitions` or `include_directories`, or
+  change `CMAKE_CXX_FLAGS`: in the directory of the library, that would change
+  how the library is compiled, whatever the order, and only after a `test` or a
+  `bench`. From its own directory, a dev-dependency still sees the targets of
+  `[dependencies]`, and may need one.
+- CMake remembers, in the cache of the build directory, where it found a
+  package. A library may look for another one that it can do without, and would
+  find a dev-dependency that is not for it. So whatever finds packages, in the
+  project or in one of the two directories, starts by forgetting where the
+  dev-dependencies were.
+- clangd needs the tests and the benchmarks in the project after every command,
+  and only the command for them builds their dev-dependencies. `test` and
+  `bench` record, in `test.json` and `bench.json` in `build/<profile>/.cmake/`,
+  the CMake packages that they were configured with and, for each dependency,
+  what the manifest says of it and its commit. The other commands keep the tests
+  or the benchmarks in the project while all of that is the same and the
+  packages are there, and leave them out otherwise. So a dev-dependency that
+  does not build, or that lacks a target, only makes the command for it fail.
+- `build --timings` has a build directory of its own, without these records, and
+  neither builds nor reports the tests and the benchmarks.
 
 ## Plugins
 
@@ -1663,7 +1741,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `debug`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
-| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
+| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench`, `build --timings` | The project created by `new` comes with a test and a benchmark that run |
 | 0.4 Transitive | provider, `deps`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |

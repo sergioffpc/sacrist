@@ -85,7 +85,7 @@ class ReferenceKind(enum.Enum):
 
 
 class Purpose(enum.Enum):
-    """What a dev-dependency is for. The value is that in `for`."""
+    """What a dev-dependency is for. The value is the one in its `for`."""
 
     TEST = "test"
     BENCH = "bench"
@@ -155,8 +155,8 @@ class Dependency:
             when it names none.
         provides: The CMake packages that the manifest says it has. Empty
             when it says none.
-        purposes: What a dev-dependency is for. Empty for a dependency of the
-            package itself, which everything uses.
+        purposes: What uses it, for a dev-dependency. Empty for one of
+            `[dependencies]`, which everything uses.
     """
 
     name: str
@@ -247,10 +247,15 @@ class Package:
     def dependencies_for(
         self, purpose: Purpose | None
     ) -> tuple[Dependency, ...]:
-        """Returns the dependencies that something of the package is linked to.
+        """Returns the dependencies that a build needs.
 
         Args:
-            purpose: What it is for, or None for the library and the binaries.
+            purpose: What is built besides the library and the binaries, or
+                None for those alone.
+
+        Returns:
+            Those of `[dependencies]`, and then the dev-dependencies for the
+            purpose.
         """
         return (
             *self.dependencies,
@@ -458,7 +463,7 @@ def _dependency(
     Args:
         name: Its name.
         table: Its table. A mistake in it is reported to it.
-        purposes: What it is for, if it is a dev-dependency.
+        purposes: What a dev-dependency is for.
 
     Returns:
         The dependency, or None if the table does not say what to build.
