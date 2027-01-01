@@ -36,6 +36,13 @@ _BUILD_TYPES = {
 # cmake-file-api(7) says.
 _DESCRIPTIONS = pathlib.Path(".cmake", "api", "v1")
 
+# The variables that have find_package search the package registries of CMake,
+# that of the user and that of the system.
+_REGISTRIES_TO_SEARCH = (
+    "CMAKE_FIND_USE_PACKAGE_REGISTRY",
+    "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY",
+)
+
 # The variables that tie git to a repository, as `git rev-parse
 # --local-env-vars` lists them, less those that hold configuration. A hook of
 # git has them set to the repository that it runs for.
@@ -54,19 +61,36 @@ _REPOSITORY_VARIABLES = (
     "GIT_WORK_TREE",
 )
 
+# What the configuration of the user must not change in a clone. What decides
+# which repositories can be reached, and how, stays that of the user.
+_GIT_SETTINGS = {
+    "clone.defaultRemoteName": "origin",
+    "core.autocrlf": "false",
+    # No hook runs, be it of the user or from a template.
+    "core.hooksPath": os.devnull,
+}
+
+# Every branch is fetched at once: git then removes those that are gone, which
+# may be in the way of a new one, as `next` is in that of `next/two`.
+_BRANCHES = "+refs/heads/*:refs/heads/*"
+
 # What git fetches for each kind of reference that a clone does not have. A
-# branch moves, and a tag must not.
+# branch moves, and a tag must not: for a commit, the tags of the repository
+# go beside those of the clone, where one that moved is in no one's way.
 _REFSPECS = {
-    "tag": "refs/tags/{}:refs/tags/{}",
-    "rev": "+refs/heads/*:refs/heads/*",
-    "branch": "+refs/heads/{}:refs/heads/{}",
+    package_lib.ReferenceKind.TAG: ("refs/tags/{}:refs/tags/{}",),
+    package_lib.ReferenceKind.REV: (
+        _BRANCHES,
+        "+refs/tags/*:refs/sacrist/tags/*",
+    ),
+    package_lib.ReferenceKind.BRANCH: (_BRANCHES,),
 }
 
 # How git is asked for the commit of each kind of reference.
 _REVISIONS = {
-    "tag": "refs/tags/{}^{{commit}}",
-    "rev": "{}^{{commit}}",
-    "branch": "refs/heads/{}^{{commit}}",
+    package_lib.ReferenceKind.TAG: "refs/tags/{}^{{commit}}",
+    package_lib.ReferenceKind.REV: "{}^{{commit}}",
+    package_lib.ReferenceKind.BRANCH: "refs/heads/{}^{{commit}}",
 }
 
 
@@ -117,7 +141,9 @@ def build(
 
     Raises:
         errors.SacristError: A dependency cannot be cloned or built, or
-            installs no CMake package. The message names it.
+            installs no CMake package, and the message names it. So it is
+            when there is no directory to keep the dependencies in, as
+            `home` says.
     """
     if not package.dependencies:
         return {}
@@ -154,7 +180,10 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
     Returns:
         The CMake code.
     """
-    lines = []
+    if not packages:
+        return ""
+    # A package may look for others, as the isolated builds do.
+    lines = ["", *(f"set({name} OFF)" for name in _REGISTRIES_TO_SEARCH)]
     for name, directory in packages.items():
         lines += [
             "",
@@ -165,6 +194,23 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
             "  NO_DEFAULT_PATH)",
         ]
     return "".join(f"{line}\n" for line in lines)
+
+
+def link(package: package_lib.Package, target: str) -> list[str]:
+    """Returns the CMake lines that link a target to the dependencies.
+
+    Args:
+        package: The package.
+        target: A target of the package that has sources.
+
+    Returns:
+        The lines. The headers of the dependencies are `SYSTEM` headers,
+        as those of every imported target are.
+    """
+    return [
+        f"target_link_libraries({target} PRIVATE {dependency.target})"
+        for dependency in package.dependencies
+    ]
 
 
 def _checkout(
@@ -195,14 +241,16 @@ def _checkout(
     """
 
     def git(problem: str, *arguments: str | pathlib.Path) -> None:
-        _run(["git", *arguments], dependency, problem, environment)
+        _run(_git_command(*arguments), dependency, problem, environment)
 
     url = dependency.git
     if _is_path(url):
         url = os.path.normpath(root / url)
     entry = clones / f"{dependency.name}-{_digest(url)}"
     repository = entry / "repository"
-    asked = f"the {dependency.kind} {manifest_lib.show(dependency.reference)}"
+    asked = (
+        f"the {dependency.kind.value} {manifest_lib.show(dependency.reference)}"
+    )
 
     commit = None
     if not repository.is_dir():
@@ -215,13 +263,20 @@ def _checkout(
             ),
         )
         commit = _commit(dependency, repository, environment)
-    elif dependency.kind != "branch":
+    elif dependency.kind != package_lib.ReferenceKind.BRANCH:
         commit = _commit(dependency, repository, environment)
     if commit is None:
-        refspec = _REFSPECS[dependency.kind].replace("{}", dependency.reference)
+        refspecs = [
+            refspec.replace("{}", dependency.reference)
+            for refspec in _REFSPECS[dependency.kind]
+        ]
         git(
             f"could not get {asked} from the repository",
-            *("-C", repository, "fetch", url, refspec),
+            _git_dir(repository),
+            # Without the collection of garbage, a commit that was used stays
+            # when its branch is gone.
+            *("fetch", "--prune", "--no-auto-gc"),
+            *(url, *refspecs),
         )
         commit = _commit(dependency, repository, environment)
     if commit is None:
@@ -261,13 +316,34 @@ def _commit(
     """
     revision = _REVISIONS[dependency.kind].format(dependency.reference)
     finished = subprocess.run(
-        ["git", "-C", repository, "rev-parse", "--verify", "--quiet", revision],
+        _git_command(
+            _git_dir(repository), "rev-parse", "--verify", "--quiet", revision
+        ),
         check=False,
         env=environment,
         capture_output=True,
         text=True,
     )
     return None if finished.returncode else finished.stdout.strip()
+
+
+def _git_command(*arguments: str | pathlib.Path) -> list[str | pathlib.Path]:
+    """Returns a command of git, with the settings that a clone needs.
+
+    git passes the settings on to the commands that it runs in submodules.
+    """
+    command: list[str | pathlib.Path] = ["git"]
+    for key, value in _GIT_SETTINGS.items():
+        command += ["-c", f"{key}={value}"]
+    return [*command, *arguments]
+
+
+def _git_dir(repository: pathlib.Path) -> str:
+    """Returns the option that runs git in a bare repository.
+
+    git may be configured to refuse one that is not named this way.
+    """
+    return f"--git-dir={repository}"
 
 
 def _build(
@@ -307,8 +383,11 @@ def _build(
     build_dir, prefix = entry / "build", entry / "install"
     if not prefix.is_dir():
         _say(f"building {dependency.name}")
-    # CMake describes the targets last: without that, it did not finish.
+    # CMake describes the targets last: without that, it did not finish. What
+    # it found out until then may not be so any more.
     if not _has_description(build_dir):
+        if build_dir.is_dir():
+            shutil.rmtree(build_dir)
         query = build_dir / _DESCRIPTIONS / "query" / "codemodel-v2"
         query.parent.mkdir(parents=True, exist_ok=True)
         query.touch()
@@ -432,6 +511,11 @@ def _configure_arguments(
         "BUILD_SHARED_LIBS": "OFF",
         # The tests of a library are for its authors.
         "BUILD_TESTING": "OFF",
+        # What one library registers, another would find. The first one is for
+        # the policies of CMake before 3.15, and the second for the others.
+        "CMAKE_EXPORT_NO_PACKAGE_REGISTRY": "ON",
+        "CMAKE_EXPORT_PACKAGE_REGISTRY": "OFF",
+        **dict.fromkeys(_REGISTRIES_TO_SEARCH, "OFF"),
     }
     return [f"-D{name}={value}" for name, value in variables.items()]
 

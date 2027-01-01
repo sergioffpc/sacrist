@@ -74,11 +74,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   for ccache to report at each build, in its own words, and is not remembered
   as a ccache that cannot be used.
 - libc++ is checked for a package with the strict preset that has C++, or a
-  dependency, to compile with it. Clang has to compile and link a program that includes
-  `<version>`, which takes the headers, `libc++` and `libc++abi`. Without the
-  preset nothing is checked, even with `stdlib = "libc++"`: what is missing is
-  left for the compiler to report. The error of the check quotes the first
-  mistake of the compiler, and names the packages of Ubuntu 26.04.
+  dependency, to compile with it. Clang has to compile and link a program that
+  includes `<version>`, which takes the headers, `libc++` and `libc++abi`.
+  Without the preset nothing is checked, even with `stdlib = "libc++"`: what is
+  missing is left for the compiler to report. The error of the check quotes the
+  first mistake of the compiler, and names the packages of Ubuntu 26.04.
 - The record keeps the `libc++.so` and the `libc++abi.so` that Clang finds, as
   it keeps the tools. The headers are not followed. A record without the two
   does not count for a package that is checked for libc++, so a change of
@@ -243,7 +243,9 @@ A mistake in the manifest is an error before CMake runs:
   hash of a commit, which may be cut to 7 digits.
 - A `git` that is a path may be relative to the root of the package.
 - A tag or a commit that the clone has is not looked for again. A tag in the
-  clone is never moved. A branch is fetched at every build.
+  clone is never moved. For a commit that the clone does not have, the branches
+  and the tags of the repository are fetched, and these tags are kept apart. A
+  branch is fetched at every build.
 - There is no semver. The lockfile keeps the exact commit, and only the root's
   lockfile counts.
 - `sacrist update [name]` resolves again what the manifest says. A tag that has
@@ -309,6 +311,14 @@ and installs it in the cache. The generated project gets its CMake package with
 - The variables that tie git to a repository, such as `GIT_DIR`, are removed
   from the environment: in a hook of git, they would have the clone of a
   dependency change the repository of the user. `DESTDIR` is removed too.
+- git runs with the configuration of the user, which may hold credentials and
+  says which protocols are allowed. What would break a clone or change its
+  files is overridden: the name of the remote, hooks and the ends of lines.
+- The package registries of CMake, that of the user and that of the system,
+  are neither written nor searched, or a library would find what another one
+  left there. The generated project does not search them either.
+- After a configure step that failed, the next one starts from an empty build
+  directory: what CMake had found out may have changed.
 - The output of git, CMake and the compiler is only shown when they fail. The
   error names the dependency.
 - Ninja decides what is out of date in the build of a dependency, at every
@@ -401,7 +411,11 @@ warning.
   library installs in `install/`.
 - The key covers the commit, recipe, options, profile, standard, Clang version
   and target, standard library and its version, and the keys of the dependencies.
+  So far it is the hash of the directory of the sources, what CMake is given to
+  configure the library, and the files of the compilers.
 - Each entry has a lock, and is only valid once its final marker is written.
+  Neither is there yet: Ninja looks at each entry at every build, and two
+  sacrist processes must not build the same entry at the same time.
 - Entries contain absolute paths and cannot be moved.
 - `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
   what is unused. `sacrist clean` only cleans the project's `build/`.

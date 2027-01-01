@@ -211,8 +211,9 @@ that start with `error:` and returns a status that is not zero.
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
-[dependencies](#dependencies), [the environment](#environment), [warnings](#warnings),
-[errors as values](#errors-as-values), [the manifest](#manifest), [debugging](#debugging) and
+[dependencies](#dependencies), [the environment](#environment),
+[warnings](#warnings), [errors as values](#errors-as-values),
+[the manifest](#manifest), [debugging](#debugging) and
 [the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):

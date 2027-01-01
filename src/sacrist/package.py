@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 import dataclasses
+import enum
 import os
 import pathlib
 import re
@@ -24,9 +25,9 @@ LIBCXX = "libc++"
 # The standard libraries that `stdlib` accepts.
 STDLIBS = (LIBSTDCXX, LIBCXX)
 
-# The name of a package or of a binary ends up in file names and in CMake
-# target names. No file that sacrist or CMake generates has a name of this
-# form with no extension.
+# The name of a package, of a binary or of a dependency ends up in file names
+# and in CMake target names. No file that sacrist or CMake generates has a name
+# of this form with no extension.
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NAME_RULE = "have only letters, digits, '-' and '_', and start with a letter"
 
@@ -61,28 +62,37 @@ _BIN_KEYS = {
     ),
 }
 
-# The keys of a dependency that say which commit to build: one of them is
-# needed.
-_REFERENCES = ("tag", "rev", "branch")
+
+class ReferenceKind(enum.Enum):
+    """What says which commit of a dependency to build.
+
+    The value is its key in the manifest. A dependency has one of them.
+    """
+
+    TAG = "tag"
+    REV = "rev"
+    BRANCH = "branch"
+
+
+def _is_argument(value: object) -> bool:
+    """Returns whether a value is text that git can get as an argument."""
+    return isinstance(value, str) and value != "" and value.isprintable()
+
 
 _DEPENDENCY_KEYS = {
     "git": manifest_lib.Key(
         "the URL or the path of a git repository",
-        lambda value: _is_argument(value),
+        _is_argument,
         required=True,
     ),
-    "tag": manifest_lib.Key(
-        "the name of a tag", lambda value: _is_argument(value)
-    ),
+    "tag": manifest_lib.Key("the name of a tag", _is_argument),
     "rev": manifest_lib.Key(
         "the hash of a commit, with at least 7 digits",
         lambda value: (
             isinstance(value, str) and _HASH.fullmatch(value) is not None
         ),
     ),
-    "branch": manifest_lib.Key(
-        "the name of a branch", lambda value: _is_argument(value)
-    ),
+    "branch": manifest_lib.Key("the name of a branch", _is_argument),
 }
 
 
@@ -94,13 +104,13 @@ class Dependency:
         name: The name of the dependency, which is that of its CMake
             package.
         git: The URL or the path of its repository, as the manifest has it.
-        kind: What `reference` is: "tag", "rev" or "branch".
+        kind: What `reference` is.
         reference: The tag, the hash of the commit or the branch to build.
     """
 
     name: str
     git: str
-    kind: str
+    kind: ReferenceKind
     reference: str
 
     @property
@@ -265,11 +275,6 @@ def read_package(
     )
 
 
-def _is_argument(value: object) -> bool:
-    """Returns whether a value is text that git can get as an argument."""
-    return isinstance(value, str) and value != "" and value.isprintable()
-
-
 def _dependencies(
     manifest: manifest_lib.Manifest,
 ) -> tuple[Dependency, ...]:
@@ -287,19 +292,20 @@ def _dependencies(
         "dependencies", _DEPENDENCY_KEYS, is_name, _NAME_RULE
     )
     for name, table in tables.items():
-        given = [key for key in _REFERENCES if table.has(key)]
+        given = [kind for kind in ReferenceKind if table.has(kind.value)]
         if not given:
             table.report(
                 "tag", "is missing: one of tag, rev and branch must be set"
             )
         elif len(given) > 1:
+            others = " and ".join(kind.value for kind in given[1:])
             table.report(
-                given[0],
-                f"is set beside {' and '.join(given[1:])}: only one of tag, "
-                "rev and branch must be set",
+                given[0].value,
+                f"is set beside {others}: only one of tag, rev and branch "
+                "must be set",
             )
         else:
-            git, reference = table.get("git"), table.get(given[0])
+            git, reference = table.get("git"), table.get(given[0].value)
             if git is not None and reference is not None:
                 dependencies.append(Dependency(name, git, given[0], reference))
     return tuple(dependencies)

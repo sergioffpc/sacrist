@@ -3,7 +3,7 @@
 import pathlib
 
 from sacrist import cmake as cmake_lib
-from sacrist import errors
+from sacrist import dependencies, errors
 from sacrist import package as package_lib
 
 SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c")
@@ -197,7 +197,7 @@ def cmake(
             f"target_include_directories({name} PRIVATE {src})",
             # A library with no sources has nothing to link: whatever uses
             # its headers is linked to the dependencies itself.
-            *link_dependencies(package, name),
+            *dependencies.link(package, name),
         ]
         scope = "PUBLIC"
     if include.is_dir():
@@ -206,23 +206,6 @@ def cmake(
             f"{cmake_lib.quoted(include.as_posix())})"
         )
     return "\n".join(lines) + "\n"
-
-
-def link_dependencies(package: package_lib.Package, target: str) -> list[str]:
-    """Returns the CMake lines that link a target to the dependencies.
-
-    Args:
-        package: The package.
-        target: A target of the package that has sources.
-
-    Returns:
-        The lines. The headers of the dependencies are `SYSTEM` headers,
-        as those of every imported target are.
-    """
-    return [
-        f"target_link_libraries({target} PRIVATE {dependency.target})"
-        for dependency in package.dependencies
-    ]
 
 
 def _target(package: package_lib.Package) -> str:

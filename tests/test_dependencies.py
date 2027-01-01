@@ -107,13 +107,6 @@ def _git(repository: pathlib.Path, *args: str) -> str:
     return finished.stdout.strip()
 
 
-def _write(root: pathlib.Path, path: str, content: str) -> None:
-    """Writes a file, given its path from a root."""
-    file = root / path
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(content, encoding="utf-8")
-
-
 def _commit(repository: pathlib.Path, files: dict[str, str]) -> str:
     """Commits files to a repository, which is created if it is not there.
 
@@ -128,7 +121,7 @@ def _commit(repository: pathlib.Path, files: dict[str, str]) -> str:
         repository.mkdir()
         _git(repository, "init", "--initial-branch=main")
     for path, content in files.items():
-        _write(repository, path, content)
+        helpers.write(repository, path, content)
     _git(repository, "add", "--all")
     _git(repository, "commit", "--message=Change")
     return _git(repository, "rev-parse", "HEAD")
@@ -382,13 +375,13 @@ def test_the_library_and_every_binary_are_linked_to_the_dependency(
     _set_dependencies(package, f'greet = {{ git = "{greet}", tag = "v1" }}')
     # The library is the only one to use the dependency in one binary, and
     # the other binary uses it directly.
-    _write(
+    helpers.write(
         package,
         "include/hello/twice.h",
         "#pragma once\n\n#include <string>\n\n"
         "namespace hello {\n\nstd::string Twice();\n\n}  // namespace hello\n",
     )
-    _write(
+    helpers.write(
         package,
         "src/twice.cpp",
         '#include "hello/twice.h"\n\n#include "greet/greet.h"\n\n'
@@ -402,7 +395,7 @@ def test_the_library_and_every_binary_are_linked_to_the_dependency(
             "greet::Greeting", "hello::Twice"
         ),
     )
-    _write(package, "src/bin/direct.cpp", _MAIN)
+    helpers.write(package, "src/bin/direct.cpp", _MAIN)
 
     for profile in ([], ["--release"]):
         for binary, output in (("hello", "oneone\n"), ("direct", "one\n")):
@@ -417,7 +410,7 @@ def test_a_header_only_package_has_a_dependency(tmp_path: pathlib.Path) -> None:
         tmp_path, f'greet = {{ git = "{greet}", tag = "v1" }}'
     )
     (package / "src" / "main.cpp").unlink()
-    _write(
+    helpers.write(
         package,
         "include/hello/again.h",
         '#pragma once\n\n#include "greet/greet.h"\n',
@@ -454,7 +447,7 @@ def test_the_headers_of_a_dependency_give_no_warnings(
     assert "greet.h" not in built.stderr
 
     # The same header is refused as one of the package.
-    _write(package, "src/own.h", _NOISY_GREET_H)
+    helpers.write(package, "src/own.h", _NOISY_GREET_H)
     helpers.write_main(package, main.replace("greet/greet.h", "own.h"))
     built = helpers.sacrist("build", cwd=package)
     assert "own.h" in built.stderr
@@ -725,6 +718,185 @@ def test_a_compiler_replaced_at_the_same_path_builds_the_dependency_again(
     assert "building greet\n" in built.stderr
 
 
+def test_a_commit_of_a_new_tag_alone_is_found(tmp_path: pathlib.Path) -> None:
+    greet = _greet(tmp_path)
+    package = _new_package(tmp_path, 'greet = { git = "../greet", tag = "v1" }')
+    assert _run(package) == "one\n"
+
+    # The commit is in no branch, and a tag that the clone has moved.
+    _git(greet, "checkout", "--detach")
+    tagged = _commit(greet, {"greet.cpp": _greet_cpp("tagged")})
+    _git(greet, "tag", "v2")
+    _git(greet, "tag", "--force", "v1")
+    _git(greet, "switch", "main")
+    _set_dependencies(
+        package, f'greet = {{ git = "../greet", rev = "{tagged}" }}'
+    )
+    assert _run(package) == "tagged\n"
+
+    _set_dependencies(package, 'greet = { git = "../greet", tag = "v1" }')
+    assert _run(package) == "one\n"
+
+
+@pytest.mark.parametrize("by_commit", [False, True])
+def test_a_branch_takes_the_place_of_a_directory_of_branches(
+    tmp_path: pathlib.Path, by_commit: bool
+) -> None:
+    greet = _greet(tmp_path)
+    _git(greet, "branch", "next")
+    package = _new_package(
+        tmp_path, 'greet = { git = "../greet", branch = "next" }'
+    )
+    assert _run(package) == "one\n"
+
+    _git(greet, "branch", "--delete", "next")
+    _git(greet, "switch", "--create", "next/two")
+    commit = _commit(greet, {"greet.cpp": _greet_cpp("two")})
+    reference = f'rev = "{commit}"' if by_commit else 'branch = "next/two"'
+    _set_dependencies(package, f'greet = {{ git = "../greet", {reference} }}')
+
+    assert _run(package) == "two\n"
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "clone.defaultRemoteName=upstream",
+        "core.autocrlf=true",
+        "core.hooksPath={hooks}",
+        "fetch.prune=true",
+        "fetch.pruneTags=true",
+        "fetch.recurseSubmodules=true",
+        "init.templateDir={template}",
+        "safe.bareRepository=explicit",
+        "submodule.recurse=true",
+    ],
+)
+def test_the_git_configuration_of_the_user_does_not_break_a_clone(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    inner, middle = tmp_path / "inner", tmp_path / "middle"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+    _commit(inner, {"text.h": '#define TEXT "inner"\n'})
+    _commit(middle, {"README": "middle\n"})
+    _git(middle, "submodule", "add", "../inner", "inner")
+    _git(middle, "commit", "--message=Add inner")
+    greet = _greet(tmp_path)
+    _git(greet, "submodule", "add", "../middle", "middle")
+    source = '#include "middle/inner/text.h"\n' + _greet_cpp("x").replace(
+        '"x"', "TEXT"
+    )
+    check_lines = (
+        "file(READ greet.cpp text HEX)\n"
+        'if(text MATCHES "0d0a")\n'
+        '  message(FATAL_ERROR "the ends of the lines changed")\n'
+        "endif()\n"
+    )
+    _commit(
+        greet,
+        {"greet.cpp": source, "CMakeLists.txt": _CMAKELISTS + check_lines},
+    )
+    package = _new_package(
+        tmp_path, 'greet = { git = "../greet", branch = "main" }'
+    )
+    hooks, template = tmp_path / "hooks", tmp_path / "template"
+    for directory in (hooks, template / "hooks"):
+        directory.mkdir(parents=True)
+        for hook in ("post-checkout", "reference-transaction"):
+            helpers.script(directory / hook, "exit 1")
+    key, value = setting.format(hooks=hooks, template=template).split("=")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", key)
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", value)
+
+    assert _run(package) == "inner\n"
+
+    # The hooks would stop the commit of the test too.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    _commit(greet, {"greet.cpp": _greet_cpp("newer")})
+    _git(greet, "tag", "v2")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    assert _run(package) == "newer\n"
+    for tag, greeting in (("v2", "newer\n"), ("v1", "one\n")):
+        _set_dependencies(
+            package, f'greet = {{ git = "../greet", tag = "{tag}" }}'
+        )
+        assert _run(package) == greeting
+
+
+def test_a_library_is_configured_from_scratch_after_a_failure(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    greet = _greet(tmp_path)
+    _commit(
+        greet,
+        {
+            "CMakeLists.txt": _CMAKELISTS
+            + "include(CheckIncludeFileCXX)\n"
+            + "check_include_file_cxx(of_the_system.h HAS_HEADER)\n"
+            + "if(NOT HAS_HEADER)\n"
+            + '  message(FATAL_ERROR "the header is missing")\n'
+            + "endif()\n"
+        },
+    )
+    package = _new_package(
+        tmp_path, 'greet = { git = "../greet", branch = "main" }'
+    )
+    system = tmp_path / "system"
+    system.mkdir()
+    monkeypatch.setenv("CPLUS_INCLUDE_PATH", str(system))
+    built = helpers.sacrist("build", cwd=package)
+    assert "the header is missing" in built.stderr
+
+    (system / "of_the_system.h").touch()
+
+    assert _run(package) == "one\n"
+
+
+def test_the_package_registry_of_cmake_is_left_alone(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(user))
+    other = tmp_path / "other"
+    helpers.write(other, "other-config.cmake", "")
+    registered = ".cmake/packages/other/registered"
+    helpers.write(user, registered, f"{other}\n")
+    search = (
+        "find_package(other CONFIG QUIET)\n"
+        "if(other_FOUND)\n"
+        '  message(FATAL_ERROR "found in the registry")\n'
+        "endif()\n"
+    )
+    greet = _greet(tmp_path)
+    _commit(
+        greet,
+        {
+            # The policies of CMake 3.5 have export(PACKAGE) write to it.
+            "CMakeLists.txt": _CMAKELISTS.replace(
+                "VERSION 3.25", "VERSION 3.5"
+            ).replace("FILE greet-config.cmake", "FILE greet-targets.cmake")
+            + "install(FILES greet-config.cmake DESTINATION lib/cmake/greet)\n"
+            + "export(PACKAGE greet)\n"
+            + search,
+            # The package that is generated reads this one.
+            "greet-config.cmake": "include(\n"
+            "  ${CMAKE_CURRENT_LIST_DIR}/greet-targets.cmake)\n" + search,
+        },
+    )
+    package = _new_package(
+        tmp_path, 'greet = { git = "../greet", branch = "main" }'
+    )
+
+    assert _run(package) == "one\n"
+
+    assert [path for path in user.rglob("*") if path.is_file()] == [
+        user / registered
+    ]
+
+
 def _errors(package: pathlib.Path) -> list[str]:
     """Builds a package, which must fail, and returns what the errors say."""
     built = helpers.sacrist("build", cwd=package)
@@ -743,15 +915,15 @@ def _errors(package: pathlib.Path) -> list[str]:
         (
             'greet = { git = "../greet" }',
             (
-                "[dependencies.greet]: tag is missing: one of tag, rev and branch "
-                "must be set"
+                "[dependencies.greet]: tag is missing: one of tag, rev and "
+                "branch must be set"
             ),
         ),
         (
             'greet = { git = "../greet", tag = "v1", branch = "main" }',
             (
-                "[dependencies.greet]: tag is set beside branch: only one of tag, "
-                "rev and branch must be set"
+                "[dependencies.greet]: tag is set beside branch: only one of "
+                "tag, rev and branch must be set"
             ),
         ),
         (
@@ -760,22 +932,22 @@ def _errors(package: pathlib.Path) -> list[str]:
                 'tag = "b" }'
             ),
             (
-                "[dependencies.greet]: tag is set beside rev and branch: only one "
-                "of tag, rev and branch must be set"
+                "[dependencies.greet]: tag is set beside rev and branch: only "
+                "one of tag, rev and branch must be set"
             ),
         ),
         (
             'greet = { tag = "v1" }',
             (
-                "[dependencies.greet]: git is missing: it must be the URL or the "
-                "path of a git repository"
+                "[dependencies.greet]: git is missing: it must be the URL or "
+                "the path of a git repository"
             ),
         ),
         (
             'greet = { git = "", tag = "v1" }',
             (
-                '[dependencies.greet]: git is "", but must be the URL or the path '
-                "of a git repository"
+                '[dependencies.greet]: git is "", but must be the URL or the '
+                "path of a git repository"
             ),
         ),
         (
@@ -792,8 +964,8 @@ def _errors(package: pathlib.Path) -> list[str]:
         (
             'greet = { git = "../greet", rev = "main" }',
             (
-                '[dependencies.greet]: rev is "main", but must be the hash of a '
-                "commit, with at least 7 digits"
+                '[dependencies.greet]: rev is "main", but must be the hash of '
+                "a commit, with at least 7 digits"
             ),
         ),
         (
@@ -810,8 +982,8 @@ def _errors(package: pathlib.Path) -> list[str]:
         (
             '"gr eet" = { git = "../greet", tag = "v1" }',
             (
-                '[dependencies]: "gr eet" is not a valid name: it must have only '
-                "letters, digits, '-' and '_', and start with a letter"
+                '[dependencies]: "gr eet" is not a valid name: it must have '
+                "only letters, digits, '-' and '_', and start with a letter"
             ),
         ),
     ],
@@ -833,8 +1005,8 @@ def test_dependencies_has_to_be_a_table(tmp_path: pathlib.Path) -> None:
 
     assert _errors(tmp_path) == [
         (
-            'sacrist.toml: dependencies is ["greet"], but must be a table, as in '
-            "[dependencies]"
+            'sacrist.toml: dependencies is ["greet"], but must be a table, as '
+            "in [dependencies]"
         )
     ]
 
@@ -862,18 +1034,18 @@ def test_a_clone_that_fails_names_the_dependency(
 
 
 @pytest.mark.parametrize(
-    ("reference", "shown"),
+    ("reference", "error"),
     [
-        ('tag = "v9"', 'the tag "v9"'),
+        ('tag = "v9"', 'could not get the tag "v9" from the repository'),
         # A branch is not a tag, and the other way around.
-        ('tag = "main"', 'the tag "main"'),
-        ('branch = "v1"', 'the branch "v1"'),
-        ('branch = "--all"', 'the branch "--all"'),
+        ('tag = "main"', 'could not get the tag "main" from the repository'),
+        ('branch = "v1"', 'the repository does not have the branch "v1"'),
+        ('branch = "--all"', 'the repository does not have the branch "--all"'),
     ],
 )
 @pytest.mark.parametrize("cloned", [False, True])
 def test_a_reference_that_does_not_exist_names_the_dependency(
-    tmp_path: pathlib.Path, reference: str, shown: str, cloned: bool
+    tmp_path: pathlib.Path, reference: str, error: str, cloned: bool
 ) -> None:
     _greet(tmp_path)
     package = _new_package(tmp_path, 'greet = { git = "../greet", tag = "v1" }')
@@ -881,9 +1053,7 @@ def test_a_reference_that_does_not_exist_names_the_dependency(
         assert _run(package) == "one\n"
     _set_dependencies(package, f'greet = {{ git = "../greet", {reference} }}')
 
-    assert _errors(package) == [
-        f"dependency greet: could not get {shown} from the repository"
-    ]
+    assert _errors(package) == [f"dependency greet: {error}"]
 
 
 def test_a_commit_that_does_not_exist_names_the_dependency(
