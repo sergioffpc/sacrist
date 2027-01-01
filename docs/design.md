@@ -219,8 +219,9 @@ Every command, those of later versions included, follows the same rules.
   of those who did.
 - In a command that starts a program, what follows `--` is for the program. In
   `run`, so are the first argument that is not an option of sacrist and whatever
-  follows it. `bench` may start several programs, and refuses an argument before
-  the `--`.
+  follows it. `test` and `bench` may start several programs, and take their
+  arguments after the `--` alone. Before it, `test` takes one argument, the
+  filter, and `bench` takes none.
 - A mistake ends with status 2, and says on stderr what it is, the usage of the
   command, and where the help is. Without any command, sacrist shows its help.
 
@@ -1803,11 +1804,26 @@ before C++20 does not have.
   the relative path of a failure is right. A test may crash, so sacrist does not
   hand over to the binary as `run` does: it waits, reports the status or the
   signal, and ends with status 1, as it does when a build fails.
-- `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
-  Whatever follows `--` is passed through untouched.
+- `sacrist test <filter>` runs the tests with the filter in their names. That
+  of GoogleTest has to match the whole name, so `Hello` becomes
+  `--gtest_filter=*Hello*`. A filter with a `*`, a `?`, a `:` or a `-` is in the
+  syntax of GoogleTest and is passed as it is. The name of a test has none of
+  these, but for a typed test whose types are named by the user's own code. One
+  that starts with `-` would look like an option, and is refused: it goes after
+  `--`.
+- Every binary that runs gets the filter, and nothing finds out first which ones
+  have a test for it. GoogleTest 1.17 warns when none of its tests matches, and
+  succeeds, so sacrist does too and adds nothing. A binary of another framework
+  gets the same argument, which it may refuse.
+- `--test` selects an integration test by its name, as `--bench` does a
+  benchmark, and only that one is built. An unknown name is an error that lists
+  them, before anything is built. The unit tests have no name, so nothing
+  selects them alone.
+- Whatever follows `--` is passed to each binary untouched, after the filter. Of
+  two `--gtest_filter`, GoogleTest takes the last one: that of the user.
 - Binaries run one by one, without CTest, and all of them run even if one fails:
-  the unit tests first, then those in `tests/` by name. If one does not compile,
-  none runs.
+  the unit tests first, then those in `tests/` by name. If one of those to run
+  does not compile, none runs.
 - Each binary that fails is an error, which has its status or its signal. If
   there was more than one to run, a last error names those that failed, where
   "unit tests" stands for the binary of these. Nothing is said when all pass:

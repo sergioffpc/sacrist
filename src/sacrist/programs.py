@@ -97,6 +97,40 @@ def collect(
     return found
 
 
+def select(
+    programs: Sequence[Program], name: str | None, kind: str, directory: str
+) -> list[Program]:
+    """Chooses the tests or the benchmarks of a package to run.
+
+    Args:
+        programs: The tests or the benchmarks of the package.
+        name: The name of the only one that the user asked for, or None.
+        kind: What an error calls one with a name, such as "benchmark".
+        directory: Where those with a name are, such as "bench/".
+
+    Returns:
+        The one with the name, or all of them without a name.
+
+    Raises:
+        errors.SacristError: None has the name.
+    """
+    if name is None:
+        return list(programs)
+    named = [program for program in programs if program.title is not None]
+    chosen = [program for program in named if program.binary.name == name]
+    if not chosen:
+        available = ", ".join(program.binary.name for program in named)
+        raise errors.SacristError(
+            f"the package has no {kind} named {name} "
+            + (
+                f"(available: {available})"
+                if available
+                else f"({directory} has none)"
+            )
+        )
+    return chosen
+
+
 def cmake(
     package: package_lib.Package,
     programs: Sequence[Program],
