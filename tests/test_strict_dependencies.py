@@ -644,6 +644,7 @@ def test_a_dependency_keeps_its_exceptions_and_its_type_information(
     )
     helpers.git(greet, "tag", "--force", "v1")
     package = helpers.new_package(tmp_path, _TAG)
+    _replace(package / "sacrist.toml", "cxx = 23", "cxx = 23\nrtti = false")
     # An object of the package, which has no type information, in the hands of
     # the library.
     helpers.write_main(
@@ -666,6 +667,93 @@ def test_a_dependency_keeps_its_exceptions_and_its_type_information(
 
         assert ran.returncode == 0, ran.stderr
         assert ran.stdout == "mine\n"
+
+
+# Classes that the package and the library both compile, with their virtual
+# tables, and functions of the library that need the type of an object.
+_TYPES_H = """\
+#pragma once
+
+#include <any>
+
+namespace greet {
+
+class Shape {
+ public:
+  virtual ~Shape() = default;
+  virtual int Sides() const { return 0; }
+};
+
+class Square : public Shape {
+ public:
+  int Sides() const override { return 4; }
+};
+
+bool IsSquare(const Shape& shape);
+
+// Uses no object of the caller.
+bool OwnIsSquare();
+
+// Returns -1 if there is no int in it.
+int Number(const std::any& value);
+
+}  // namespace greet
+"""
+
+_TYPES_CPP = """\
+#include "greet/greet.h"
+
+bool greet::IsSquare(const Shape& shape) {
+  return dynamic_cast<const Square*>(&shape) != nullptr;
+}
+
+bool greet::OwnIsSquare() {
+  const Square own;
+  return IsSquare(own);
+}
+
+int greet::Number(const std::any& value) {
+  const int* number = std::any_cast<int>(&value);
+  return number != nullptr ? *number : -1;
+}
+"""
+
+_TYPES_MAIN = """\
+#include <any>
+#include <iostream>
+
+#include "greet/greet.h"
+
+int main() {
+  const greet::Square square;
+  std::cout << square.Sides() << std::endl;
+  std::cout << greet::OwnIsSquare() << std::endl;
+  std::cout << greet::IsSquare(square) << greet::IsSquare(greet::Shape())
+            << std::endl;
+  std::cout << greet::Number(std::any(3)) << std::endl;
+  return 0;
+}
+"""
+
+
+@pytest.mark.parametrize("profile", ["debug", "release"])
+@pytest.mark.parametrize("stdlib", ["libc++", "libstdc++"])
+def test_a_dependency_finds_the_type_of_an_object_that_the_package_uses_too(
+    tmp_path: pathlib.Path, stdlib: str, profile: str
+) -> None:
+    greet = helpers.greet(tmp_path)
+    helpers.commit(
+        greet, {"include/greet/greet.h": _TYPES_H, "greet.cpp": _TYPES_CPP}
+    )
+    helpers.git(greet, "tag", "--force", "v1")
+    package = helpers.new_package(tmp_path, _TAG)
+    _set_stdlib(package, stdlib)
+    helpers.write_main(package, _TYPES_MAIN)
+
+    ran = _run(package, *(("--release",) if profile == "release" else ()))
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "4\n1\n10\n3\n"
 
 
 def _greet_with_its_own_include(tmp_path: pathlib.Path, command: str) -> None:

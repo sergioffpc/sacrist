@@ -980,17 +980,23 @@ new package is strict from its first build.
 | --- | --- | --- |
 | Data is only used under its lock | libc++, whose mutexes the thread-safety warnings know | `stdlib = "libstdc++"` |
 | Errors are values | `-fno-exceptions`: a function returns `std::expected` | `exceptions = true` |
-| No type information at run time | `-fno-rtti` | `rtti = true` |
 
-- The preset only changes the defaults of the three keys: what the manifest
+- The preset only changes the defaults of the two keys: what the manifest
   sets always wins, with the preset and without it.
 - `exceptions = true` is for code that wraps a library that throws: it catches
   every exception and returns `std::expected`. It is for the whole package.
   Opting in per target is left for when a package needs it.
-- The two flags are for C++ alone. A `.c` source does not get them.
-- `throw`, `try` and `typeid` do not compile, nor does a `dynamic_cast` that
-  has to look at the object. One to a base class does: the compiler knows the
-  answer.
+- `throw` and `try` do not compile.
+- RTTI stays on, because the dependencies of the package have it, unless they
+  turn it off themselves, and
+  [the two settings do not mix](#what-changes-the-binary-interface). It does not
+  depend on whether there are dependencies: adding one would then change which
+  code of the package compiles.
+- `rtti = false` is `-fno-rtti`, with the preset and without it. `typeid` does
+  not compile then, nor does a `dynamic_cast` that has to look at the object.
+  One to a base class does: the compiler knows the answer.
+- `-fno-exceptions` and `-fno-rtti` are for C++ alone. A `.c` source does not
+  get them.
 - With libc++, the compiler gets `_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS`.
   Only the frozen headers of libc++ for C++98, which a build has to ask for,
   read it: in the others the annotations are always on.
@@ -1150,7 +1156,7 @@ So what changes it has to be the same in the package and in its dependencies:
 | `_LIBCPP_HARDENING_MODE` | No. "Setting a hardening mode does not affect the ABI", and its ABI tags "allow translation units built with different hardening modes to interact with each other without causing ODR violations" | [Hardening in libc++ 22.1.2](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.2/libcxx/docs/Hardening.rst), and `_LIBCPP_ODR_SIGNATURE` in its `__config` |
 | `_LIBCPP_ABI_BOUNDED_ITERATORS` and the other `_LIBCPP_ABI_BOUNDED_*` | Yes. They are for whoever builds libc++, and sacrist sets none | The same page |
 | `-fno-rtti` | Yes, with both libraries, and for the classes of a dependency too: see below | Programs with Clang 22.1.2, and `__functional/function.h` of libc++ 22 |
-| The other flags of the preset | No: they change the code of functions, and no type | - |
+| The flags of the preset | No: they change the code of functions, and no type | - |
 
 - The modes of libc++ were tried too, with the 22.1.2 of the devcontainer. The
   1437 classes that the compiler lays out for 26 containers, iterators and
@@ -1161,13 +1167,14 @@ So what changes it has to be the same in the package and in its dependencies:
 - The mode is the same in the whole graph all the same, and in the key: a check
   that the package asks for is for its dependencies too.
 
-A strict package has `-fno-rtti`, and its dependencies do not, as they may need
-type information. The two settings do not mix everywhere:
+`rtti = false` gives a package `-fno-rtti`, and its dependencies do not get it,
+as they may need type information. The two settings do not mix everywhere, which
+is why the preset leaves RTTI on:
 
 | What a library with type information does | With a package without it |
 | --- | --- |
 | Uses `dynamic_cast` on an object of its own, of a class whose virtual functions are all inline in a header | It crashes if the package makes objects of the class too, with both standard libraries |
-| Calls `target` or `target_type` of a `std::function` | With libc++, it crashes if the package made the object. It may crash for one that the library made, if the package makes one of the same type from the same type of function. With libstdc++ it works |
+| Calls `target` or `target_type` of a `std::function` | With libc++, it crashes if the package made the object. It may crash for one that the library made, if the package makes one of the same type from the same type of function. With libstdc++, `target` works and `target_type` gives the wrong type |
 | Calls `std::any_cast` for a `std::any` that the package made | With libc++, it gets a null pointer, or `std::bad_any_cast`. With libstdc++ it works |
 
 - The reason for the crashes is that the virtual table of such a class is in
@@ -1175,8 +1182,19 @@ type information. The two settings do not mix everywhere:
   type information, and with libc++ it also lacks the last two functions of a
   `std::function`. So it also depends on the order of the link, and on what the
   optimizer removes.
-- All of it was seen in both profiles. With `rtti = true` in `[package]`, every
-  one of these cases works.
+- All of it was seen in both profiles. With RTTI in the package, every one of
+  these cases works.
+- A library may also be built without RTTI by its own `CMakeLists.txt`, and then
+  the package with RTTI is the one in trouble:
+  - A class that derives from one of the library may not link, for lack of the
+    type information of the base. `rtti = false` in the package avoids it.
+  - With libc++, `std::any_cast` in the package gives a null pointer for a
+    `std::any` that the library made. `rtti = false` avoids it too.
+  - A `dynamic_cast` in the package, on an object that the library made, may
+    crash in `release` if the virtual functions of its class are all inline.
+    With `rtti = false` it does not compile.
+- sacrist does not warn about `rtti = false` in a package with dependencies: it
+  cannot tell whether a library needs the type of an object.
 
 #### The dependencies of a strict package
 
@@ -1189,7 +1207,7 @@ style:
 | The flags of the two tables above, of the compiler and of the linker | Yes | Yes, but for the sanitizers |
 | The mode of the standard library | That of the profile | The same |
 | Sanitizers in `debug` | `undefined`, `integer`, `implicit-conversion`, `nullability`, `local-bounds`, `float-divide-by-zero` | `undefined`, `local-bounds` |
-| Warnings, `-fno-exceptions`, `-fno-rtti` | Yes | No |
+| Warnings, `-fno-exceptions`, and `-fno-rtti` with `rtti = false` | Yes | No |
 | `-Wno-macro-redefined` in `release` | No | Yes: a library may set a level of `_FORTIFY_SOURCE` itself, and have its warnings as errors |
 
 - A dependency gets the checks for undefined behaviour. What it is not checked
