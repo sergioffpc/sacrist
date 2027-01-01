@@ -392,8 +392,9 @@ and installs it in the cache. The generated project gets its CMake package with
   left there. The generated project does not search them either.
 - After a configure step that failed, the next one starts from an empty build
   directory: what CMake had found out may have changed.
-- The output of git, CMake and the compiler is only shown when they fail. The
-  error names the dependency.
+- The output of git, CMake and the compiler is only shown when they fail, or
+  with `--verbose`, which also shows their commands. The error names the
+  dependency.
 - Ninja decides what is out of date in the build of a dependency, at every
   build, as it does for the package.
 

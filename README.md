@@ -210,12 +210,25 @@ the package is created without a repository, and a warning says why.
 | `sacrist run -- a b` | Passes whatever follows `--` to the program |
 | `sacrist run --release` | Builds in release, then runs the binary |
 | `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
+| `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program. A command that fails prints lines
 that start with `error:` and returns a status that is not zero.
+
+#### The commands of a build
+
+A build shows its progress and what the compiler has to say. With `-v`, or
+`--verbose`, it also shows each command that builds the package and its
+dependencies, and all that it prints: those of git and of CMake, which start
+with `+`, and those of the compiler and the linker, with every flag. Only what
+the build has to do is shown: to see the command of a source that is up to date,
+look for it in `compile_commands.json`.
+
+All of it goes to stderr, so with `sacrist run -v` stdout still has only what the
+program prints. The option changes nothing in what is built.
 
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),

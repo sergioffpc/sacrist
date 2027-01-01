@@ -9,7 +9,15 @@ import subprocess
 import sys
 
 from sacrist import binaries as binaries_lib
-from sacrist import cmake, dependencies, errors, hardening, library, profiles
+from sacrist import (
+    cmake,
+    dependencies,
+    errors,
+    hardening,
+    library,
+    process,
+    profiles,
+)
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
 
@@ -70,6 +78,7 @@ def build(
     profile: profiles.Profile,
     binaries: list[binaries_lib.Binary],
     locked: bool,
+    verbose: bool,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
@@ -86,6 +95,8 @@ def build(
             them.
         locked: Whether to fail if the lockfile of the package needs to
             change.
+        verbose: Whether to show the commands of git, CMake, the compiler
+            and the linker, and all that they print.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
@@ -145,6 +156,7 @@ def build(
         # whole graph has the same.
         (f"-stdlib={package.stdlib}", *macros),
         locked,
+        verbose,
     )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
@@ -185,16 +197,13 @@ def build(
 
     # Ninja runs CMake again by itself when the generated project changes.
     if not (build_dir / "build.ninja").is_file():
-        configure = subprocess.run(
+        output = process.output_of_failure(
             ["cmake", "-S", project_dir, "-B", build_dir, "-G", "Ninja"],
-            check=False,
-            env=toolchain.environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+            toolchain.environment,
+            verbose,
         )
-        if configure.returncode:
-            sys.stderr.write(configure.stdout)
+        if output is not None:
+            sys.stderr.write(output)
             raise errors.SacristError("CMake could not configure the project")
 
     # Linked before the build, so that clangd works on code that does not
@@ -203,8 +212,12 @@ def build(
 
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
+    command: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
+    if verbose:
+        command.append("--verbose")
+        process.show(command)
     compile_and_link = subprocess.run(
-        ["cmake", "--build", build_dir],
+        command,
         check=False,
         env=toolchain.environment,
         stdout=sys.stderr,

@@ -73,6 +73,13 @@ def main(argv: list[str] | None = None) -> int:
             help="fail if sacrist.lock needs to change; it holds the exact "
             "commit of each dependency and is to be committed",
         )
+        profile_parser.add_argument(
+            "-v",
+            "--verbose",
+            action="store_true",
+            help="show the commands of git, CMake, the compiler and the "
+            "linker, and all that they print",
+        )
     args = parser.parse_args(argv)
     if program_args and args.command != "run":
         parser.error(f"`sacrist {args.command}` takes no arguments after `--`")
@@ -82,7 +89,9 @@ def main(argv: list[str] | None = None) -> int:
             new.new_package(args.path, new.Vcs(args.vcs))
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            build_lib.build(package, args.profile, binaries, args.locked)
+            build_lib.build(
+                package, args.profile, binaries, args.locked, args.verbose
+            )
         elif args.command == "run":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             # A binary that cannot be chosen fails before anything is built.
@@ -90,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
             if binaries:
                 binaries_lib.select(binaries, args.bin)
             outputs = build_lib.build(
-                package, args.profile, binaries, args.locked
+                package, args.profile, binaries, args.locked, args.verbose
             )
             binary = outputs[binaries_lib.select(binaries, args.bin).name]
             # The program replaces sacrist, so its exit code and its signals
