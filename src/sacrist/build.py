@@ -1,5 +1,6 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
+from collections.abc import Sequence
 import hashlib
 import os
 import pathlib
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+from sacrist import benchmarks as benchmarks_lib
 from sacrist import binaries as binaries_lib
 from sacrist import cmake
 from sacrist import dependencies
@@ -84,11 +86,14 @@ def build(
     binaries: list[binaries_lib.Binary],
     locked: bool,
     verbose: bool,
+    benchmarks: Sequence[binaries_lib.Binary] = (),
+    chosen: Sequence[binaries_lib.Binary] = (),
     recording: timings.Recording | None = None,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
-    The dependencies of the package are cloned and built first.
+    With benchmarks, it builds those and the library, and leaves the binaries
+    as they are. The dependencies of the package are cloned and built first.
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
@@ -104,12 +109,16 @@ def build(
             change.
         verbose: Whether to show the commands of git, CMake, the compiler
             and the linker, and all that they print.
+        benchmarks: The benchmarks of the package, as `benchmarks.find`
+            returns them. All of them are in the generated project, so that
+            clangd knows them and none that was built is removed.
+        chosen: Those to build, in place of the binaries.
         recording: What took how long is added to it, and ccache is not
             used. None for the usual build.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
-        library alone.
+        library alone. With benchmarks, those of the chosen ones.
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
@@ -119,7 +128,7 @@ def build(
             or CMake or the compiler failed.
     """
     sources = library.find_sources(package)
-    if not (binaries or sources or library.has_headers(package)):
+    if not (binaries or benchmarks or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
             "do other binaries, library sources in src/ or headers in "
@@ -137,18 +146,24 @@ def build(
         recording = timings.Recording(package.root)
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
+    purpose = package_lib.Purpose.BENCH if benchmarks else None
+    needed = package.dependencies_for(purpose)
     toolchain = toolchain_lib.check(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
-        # A dependency may have sources of either language.
+        # A dependency may have sources of either language. What this build has
+        # no use for counts too, a benchmark or a dependency: if the C compiler
+        # came and went from one command to the next, each would build the
+        # package from scratch.
         needs_c=library.has_c(sources)
         or binaries_lib.has_c(binaries)
-        or bool(package.dependencies),
+        or benchmarks_lib.has_c(package)
+        or bool(package.all_dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
         and (
             library.has_cxx(sources)
-            or binaries_lib.has_cxx(binaries)
-            or bool(package.dependencies)
+            or binaries_lib.has_cxx([*binaries, *benchmarks])
+            or bool(needed)
         ),
         needs_git=bool(package.all_dependencies),
     )
@@ -171,10 +186,11 @@ def build(
         # Both change the binary interface of the standard library, so the
         # whole graph has the same.
         (f"-stdlib={package.stdlib}", *macros),
-        usual_dir / ".cmake" / "project" / "CMakeLists.txt",
+        usual_dir / ".cmake" / "project",
         locked,
         verbose,
         recording,
+        purpose,
     )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
@@ -202,16 +218,24 @@ def build(
             )
         ),
     )
-    cmakelists += dependencies.cmake(package, packages)
+    cmakelists += dependencies.cmake(package.dependencies, packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
+    if benchmarks:
+        only_dev = [each for each in needed if each.purposes]
+        cmakelists += _scope(
+            project_dir,
+            "bench",
+            dependencies.cmake(only_dev, packages)
+            + benchmarks_lib.cmake(package, benchmarks, toolchain.cc),
+        )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
     outputs = {binary.name: output_dir / binary.name for binary in binaries}
-    library_name = library.output_name(package, sources)
-    _remove_stale_outputs(
-        output_dir, {*outputs, *([library_name] if library_name else [])}
-    )
+    produced = {*outputs, *map(benchmarks_lib.output_name, benchmarks)}
+    if library_name := library.output_name(package, sources):
+        produced.add(library_name)
+    _remove_stale_outputs(output_dir, produced)
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -221,7 +245,7 @@ def build(
     # dependencies, it does that before the build: a target that one of them
     # lacks is an error of sacrist, and not of CMake.
     is_configured = (build_dir / "build.ninja").is_file()
-    if package.dependencies or not is_configured:
+    if needed or not is_configured:
         with recording.step(timings.Kind.SETUP, "CMake"):
             output = process.output_of_failure(
                 ["cmake", "--build", build_dir, "--target", "build.ninja"]
@@ -249,6 +273,13 @@ def build(
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
     command: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
+    if chosen:
+        command.append("--target")
+        command += [benchmarks_lib.target(package, each) for each in chosen]
+        outputs = {
+            each.name: output_dir / benchmarks_lib.output_name(each)
+            for each in chosen
+        }
     if verbose:
         command.append("--verbose")
         process.show(command)
@@ -305,7 +336,7 @@ def build_and_report(
         print(f"timing report saved to {path}", file=sys.stderr)
 
     try:
-        build(package, profile, binaries, locked, verbose, recording)
+        build(package, profile, binaries, locked, verbose, recording=recording)
         report(failed=False)
     except errors.SacristError:
         if recording.has_compiled:
@@ -671,6 +702,27 @@ def _file_named_by_content(
     if file is not None and content is not None:
         _write_if_changed(file, content)
     return file
+
+
+def _scope(project_dir: pathlib.Path, name: str, code: str) -> str:
+    """Puts CMake code in a directory of its own in the generated project.
+
+    The CMake package of a dependency may set flags, definitions and include
+    directories for its whole directory. From there, they do not reach the
+    library and the binaries, while the code still sees what comes before it.
+
+    Args:
+        project_dir: The directory of the generated project, which exists.
+        name: The name of the directory.
+        code: The code.
+
+    Returns:
+        The CMake command that runs the code.
+    """
+    directory = project_dir / name
+    directory.mkdir(exist_ok=True)
+    _write_if_changed(directory / "CMakeLists.txt", code)
+    return f"\nadd_subdirectory({name})\n"
 
 
 def _compile_options(flags: tuple[str, ...]) -> str:
