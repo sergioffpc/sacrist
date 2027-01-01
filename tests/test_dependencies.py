@@ -97,6 +97,159 @@ def test_a_package_follows_a_branch(tmp_path: pathlib.Path) -> None:
     assert _run(package) == "newer\n"
 
 
+@pytest.mark.parametrize("name", ["trunk", "next/one"])
+def test_a_package_uses_the_default_branch_without_a_reference(
+    tmp_path: pathlib.Path, name: str
+) -> None:
+    greet = _greet(tmp_path)
+    _git(greet, "switch", "--create", name)
+    _commit(greet, {"greet.cpp": _greet_cpp("default")})
+    package = _new_package(tmp_path, 'greet = { git = "../greet" }')
+
+    assert _run(package) == "default\n"
+
+    _commit(greet, {"greet.cpp": _greet_cpp("newer")})
+    assert _run(package) == "default\n"
+    _unlock(package)
+    assert _run(package) == "newer\n"
+
+
+def test_a_repository_may_choose_another_default_branch(
+    tmp_path: pathlib.Path,
+) -> None:
+    greet = _greet(tmp_path)
+    package = _new_package(tmp_path, 'greet = { git = "../greet" }')
+    assert _run(package) == "one\n"
+
+    # The old one goes on, and then it is gone.
+    _git(greet, "switch", "--create", "next/two")
+    _commit(greet, {"greet.cpp": _greet_cpp("two")})
+    _git(greet, "switch", "main")
+    _commit(greet, {"greet.cpp": _greet_cpp("old")})
+    _git(greet, "switch", "next/two")
+    _unlock(package)
+    assert _run(package) == "two\n"
+
+    _git(greet, "branch", "--delete", "--force", "main")
+    # The new one may also be rewritten, and take a name that was in the way.
+    _git(greet, "reset", "--hard", "v1")
+    _commit(greet, {"greet.cpp": _greet_cpp("three")})
+    _git(greet, "branch", "--move", "next")
+    _unlock(package)
+    assert _run(package) == "three\n"
+
+
+def test_a_detached_head_is_used_as_the_default_branch(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    greet = _greet(tmp_path)
+    _git(greet, "checkout", "--detach")
+    _commit(greet, {"greet.cpp": _greet_cpp("detached")})
+    # git clones a path with every commit in it, and a URL without the others.
+    package = _new_package(tmp_path, f'greet = {{ git = "{greet.as_uri()}" }}')
+    assert _run(package) == "detached\n"
+
+    monkeypatch.setenv("SACRIST_HOME", str(tmp_path / "another-home"))
+    assert _run(package) == "detached\n"
+
+    _git(greet, "checkout", "--detach", "main")
+    _unlock(package)
+    assert _run(package) == "one\n"
+
+
+@pytest.mark.parametrize("protocol", ["0", "2"])
+def test_a_shallow_repository_is_followed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.version")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", protocol)
+    (tmp_path / "upstream").mkdir()
+    whole = _greet(tmp_path / "upstream")
+    _commit(whole, {"greet.cpp": _greet_cpp("two")})
+    greet = tmp_path / "greet"
+    _git(tmp_path, "clone", "--depth=1", whole.as_uri(), str(greet))
+    package = _new_package(tmp_path, 'greet = { git = "../greet" }')
+    assert _run(package) == "two\n"
+
+    # git copies what a shallow repository has in its branches, and no more.
+    _commit(greet, {"greet.cpp": _greet_cpp("three")})
+    _unlock(package)
+    assert _run(package) == "three\n"
+
+    _git(greet, "checkout", "--detach")
+    _commit(greet, {"greet.cpp": _greet_cpp("detached")})
+    _unlock(package)
+    assert _run(package) == "detached\n"
+
+
+@pytest.mark.parametrize("reference", ["", ', branch = "main"'])
+def test_a_tag_that_nobody_asks_for_is_in_no_one_s_way(
+    tmp_path: pathlib.Path, reference: str
+) -> None:
+    greet = _greet(tmp_path)
+    package = _new_package(
+        tmp_path, f'greet = {{ git = "../greet"{reference} }}'
+    )
+    assert _run(package) == "one\n"
+
+    # git cannot have both v1 and v1/two.
+    _git(greet, "tag", "--delete", "v1")
+    _commit(greet, {"greet.cpp": _greet_cpp("two")})
+    _git(greet, "tag", "v1/two")
+    _unlock(package)
+
+    assert _run(package) == "two\n"
+
+
+@pytest.mark.parametrize("protocol", ["0", "2"])
+@pytest.mark.parametrize("cloned", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_a_default_branch_that_does_not_exist_names_the_dependency(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    protocol: str,
+    cloned: bool,
+    empty: bool,
+) -> None:
+    # With the old protocol, git does not know which branch is missing, and
+    # takes the one that a new repository of the user would have.
+    for number, (key, value) in enumerate(
+        (("protocol.version", protocol), ("init.defaultBranch", "main"))
+    ):
+        monkeypatch.setenv("GIT_CONFIG_COUNT", str(number + 1))
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{number}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{number}", value)
+    greet = _greet(tmp_path)
+    package = _new_package(tmp_path, 'greet = { git = "../greet" }')
+    if cloned:
+        assert _run(package) == "one\n"
+        _unlock(package)
+    whole = tmp_path / "whole"
+    if empty:
+        greet.rename(whole)
+        greet.mkdir()
+        _git(greet, "init", "--initial-branch=main")
+    else:
+        _git(greet, "symbolic-ref", "HEAD", "refs/heads/gone")
+
+    # The second time, the repository is cloned.
+    for _ in range(2):
+        assert _errors(package) == [
+            (
+                "dependency greet: could not get the default branch from the "
+                "repository"
+            )
+        ]
+    assert not (package / "sacrist.lock").exists()
+
+    if empty:
+        _git(greet, "pull", str(whole), "main")
+    else:
+        _git(greet, "symbolic-ref", "HEAD", "refs/heads/main")
+    assert _run(package) == "one\n"
+
+
 def test_a_change_of_the_manifest_takes_effect_on_the_next_build(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -675,6 +828,12 @@ def test_the_git_configuration_of_the_user_does_not_break_a_clone(
             package, f'greet = {{ git = "../greet", tag = "{tag}" }}'
         )
         assert _run(package) == greeting
+    # With the clone and without it.
+    _set_dependencies(package, 'greet = { git = "../greet" }')
+    assert _run(package) == "newer\n"
+    _unlock(package)
+    monkeypatch.setenv("SACRIST_HOME", str(tmp_path / "another-home"))
+    assert _run(package) == "newer\n"
 
 
 def test_a_library_is_configured_from_scratch_after_a_failure(
@@ -752,17 +911,10 @@ def test_the_package_registry_of_cmake_is_left_alone(
     ("dependency", "error"),
     [
         (
-            'greet = { git = "../greet" }',
-            (
-                "[dependencies.greet]: tag is missing: one of tag, rev and "
-                "branch must be set"
-            ),
-        ),
-        (
             'greet = { git = "../greet", tag = "v1", branch = "main" }',
             (
                 "[dependencies.greet]: tag is set beside branch: only one of "
-                "tag, rev and branch must be set"
+                "tag, rev and branch may be set"
             ),
         ),
         (
@@ -772,7 +924,7 @@ def test_the_package_registry_of_cmake_is_left_alone(
             ),
             (
                 "[dependencies.greet]: tag is set beside rev and branch: only "
-                "one of tag, rev and branch must be set"
+                "one of tag, rev and branch may be set"
             ),
         ),
         (

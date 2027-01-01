@@ -429,7 +429,7 @@ together: `sacrist run --release --bin client`.
 
 The `[dependencies]` table of `sacrist.toml` names the libraries that the
 package uses. Each one comes from a git repository, and `tag`, `rev` or
-`branch` says which commit:
+`branch` may say which commit:
 
 ```toml
 [dependencies]
@@ -448,13 +448,17 @@ library and the binaries of the package.
 
 - `git` is whatever `git clone` takes, with the credentials that git has. A
   path of the machine may be relative to the package root.
-- One of these is needed, and only one:
+- With `git` alone, the dependency is the default branch of the repository,
+  whatever its name is. In a repository of the machine, that is what is checked
+  out there. The first build uses its last commit, and the builds after it that
+  same one: see [the lockfile](#the-lockfile).
+- To choose something else, set one of these, and only one:
   - `tag` is the name of a tag.
   - `rev` is the hash of a commit, whole or cut to at least 7 digits. The commit
     has to be in the history of a branch or of a tag. The hash of an annotated
     tag is not that of its commit, and is an error.
   - `branch` is the name of a branch. The first build uses its last commit, and
-    the builds after it that same one: see [the lockfile](#the-lockfile).
+    the builds after it that same one, as with the default branch.
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
   target `fmt::fmt`. A library that installs no CMake package with that name
@@ -543,12 +547,13 @@ has moved. A build that changes nothing in the file does not write it, and a
 commit that is already in `~/.sacrist` is used without reaching its repository.
 
 - After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
-  `sacrist.toml`, the next build finds the commit of that dependency again and
-  leaves the others as they are. A dependency that is added or removed is added
-  to the file or removed from it.
+  `sacrist.toml`, or after one of them is added or taken out, the next build
+  finds the commit of that dependency again and leaves the others as they are. A
+  dependency that is added or removed is added to the file or removed from it.
 - To move a dependency to the last commit of its branch, delete its
   `[[package]]` from `sacrist.lock` and build. Delete the file to do it for all
-  of them. A tag that was cloned on this machine stays where it was.
+  of them. With `git` alone, that is the branch that is the default one by then.
+  A tag that was cloned on this machine stays where it was.
 - With `--locked`, `sacrist build` and `sacrist run` fail if the file needs to
   change, before anything is cloned, and say what would change. Use it in
   continuous integration, where nobody commits the new file:
@@ -574,7 +579,7 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
 | `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
 | `[[package]]` | array of tables | One for each dependency, sorted by name |
 | `name` | string | The name of the dependency |
-| `source` | table | `git` and one of `tag`, `rev` and `branch`, as `sacrist.toml` has them |
+| `source` | table | `git` and, if there is one, the `tag`, `rev` or `branch`, as `sacrist.toml` has them |
 | `commit` | string | The whole hash of the commit, in lowercase |
 
 A file with anything else in it, such as the marks of a merge conflict, is an
@@ -876,7 +881,7 @@ all the tables and keys that it takes:
 | `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
-| `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | one is required | The tag, the hash of the commit or the branch to build |
+| `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |
 | `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
 
 `[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:

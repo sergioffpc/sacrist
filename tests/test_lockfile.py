@@ -307,6 +307,60 @@ def test_locked_fails_if_the_lockfile_needs_to_change(
     assert locked.stderr == f"{header}  remove one\n  remove two\n"
 
 
+def test_the_lockfile_has_git_alone_for_the_default_branch(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _library(tmp_path, "one", "old")
+    package = _package(tmp_path, 'one = { git = "../one" }')
+    assert helpers.run(package) == "old\n"
+    lock = f"""\
+version = 1
+
+[[package]]
+name = "one"
+source = {{ git = "../one" }}
+commit = "{old}"
+"""
+    assert _lock(package) == lock
+
+    # The commit counts, and not what the default branch is by now.
+    helpers.git(tmp_path / "one", "switch", "--create", "next")
+    _library(tmp_path, "one", "new")
+    _new_home(tmp_path, monkeypatch)
+    ran = helpers.sacrist("run", "--locked", cwd=package)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "old\n"
+    assert _lock(package) == lock
+
+
+def test_to_name_the_branch_or_not_changes_the_entry(
+    tmp_path: pathlib.Path,
+) -> None:
+    alone, named = '{ git = "../one" }', '{ git = "../one", branch = "main" }'
+    shown = {
+        alone: 'the default branch of "../one"',
+        named: 'the branch "main" of "../one"',
+    }
+    _library(tmp_path, "one", "0")
+    package = _package(tmp_path, f"one = {alone}")
+    locked = helpers.sacrist("build", "--locked", cwd=package)
+    assert locked.returncode == 1
+    assert locked.stderr.endswith(f":\n  add one, at {shown[alone]}\n")
+    assert helpers.run(package) == "0\n"
+
+    for text, before, after in (("1", alone, named), ("2", named, alone)):
+        commit = _library(tmp_path, "one", text)
+        helpers.set_dependencies(package, f"one = {after}")
+        locked = helpers.sacrist("build", "--locked", cwd=package)
+        assert locked.returncode == 1
+        assert locked.stderr.endswith(
+            f":\n  change one, from {shown[before]} to {shown[after]}\n"
+        )
+
+        assert helpers.run(package) == f"{text}\n"
+        assert _commits(package) == {"one": commit}
+
+
 def test_locked_builds_with_a_lockfile_that_needs_no_change(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -670,8 +724,8 @@ _COMMIT_RULE = "but must be the whole hash of a commit, in lowercase"
         (
             "version = 1\n" + _ENTRY.replace("{ git", '{ tag = "v1", git'),
             (
-                ": the source of [[package]] #1: it must have one of tag, rev "
-                "and branch"
+                ": the source of [[package]] #1: only one of tag, rev and "
+                "branch may be set"
             ),
         ),
         (
