@@ -1,129 +1,15 @@
 """End-to-end tests of `sacrist test`: the unit tests of a package.
 
-There is no network, so a small library stands in for GoogleTest. Its `TEST`
-registers a test in a global variable too, and its `main` is in a library of its
-own.
+There is no network, so a small library of `helpers` stands in for GoogleTest.
 """
 
 import json
-import os
 import pathlib
 import shutil
 import signal
-import subprocess
-import sys
-import threading
 
 import helpers
 import pytest
-
-_CHECK_CMAKELISTS = """\
-cmake_minimum_required(VERSION 3.25)
-project(check LANGUAGES CXX)
-add_library(check check.cpp)
-target_include_directories(check PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>)
-add_library(check_main main.cpp)
-target_link_libraries(check_main PUBLIC check)
-install(TARGETS check check_main EXPORT check-targets)
-install(DIRECTORY include/ DESTINATION include)
-install(EXPORT check-targets
-  FILE check-config.cmake
-  NAMESPACE check::
-  DESTINATION lib/cmake/check)
-"""
-
-_CHECK_H = """\
-#pragma once
-
-namespace check {
-
-class Registration {
- public:
-  Registration(const char* name, void (*body)());
-};
-
-void Expect(bool condition, const char* text);
-
-int RunAll();
-
-}  // namespace check
-
-#define TEST(suite, name)                                       \\
-  static void suite##_##name();                                 \\
-  static const check::Registration registration_##suite##_##name( \\
-      #suite "." #name, suite##_##name);                        \\
-  static void suite##_##name()
-
-#define EXPECT(condition) check::Expect(condition, #condition)
-"""
-
-_CHECK_CPP = """\
-#include "check/check.h"
-
-#include <cstdio>
-#include <vector>
-
-namespace check {
-namespace {
-
-struct Test {
-  const char* name;
-  void (*body)();
-};
-
-std::vector<Test>& Tests() {
-  static auto* const tests = new std::vector<Test>;
-  return *tests;
-}
-
-bool failed = false;
-
-// Flushed at once: the next test may end the program.
-void Print(const char* what, const char* text) {
-  std::printf("%s %s\\n", what, text);
-  std::fflush(stdout);
-}
-
-}  // namespace
-
-Registration::Registration(const char* name, void (*body)()) {
-  Tests().push_back({name, body});
-}
-
-void Expect(bool condition, const char* text) {
-  if (!condition) {
-    failed = true;
-    Print("expected", text);
-  }
-}
-
-int RunAll() {
-  int failures = 0;
-  for (const Test& test : Tests()) {
-    failed = false;
-    Print("run", test.name);
-    test.body();
-    Print(failed ? "FAILED" : "ok", test.name);
-    failures += failed ? 1 : 0;
-  }
-  return failures == 0 ? 0 : 1;
-}
-
-}  // namespace check
-"""
-
-_CHECK_MAIN = """\
-#include "check/check.h"
-
-int main() { return check::RunAll(); }
-"""
-
-_CHECK = (
-    'check = { git = "../check", tag = "v1", targets = ["check::check_main"], '
-    'for = ["test"] }'
-)
 
 _LENGTH_H = """\
 #pragma once
@@ -157,7 +43,7 @@ def _new_package(
     tmp_path: pathlib.Path,
     files: dict[str, str],
     manifest: str = "",
-    dev_dependencies: str = _CHECK,
+    dev_dependencies: str = helpers.CHECK,
 ) -> pathlib.Path:
     """Creates a strict package, and the library that its tests use.
 
@@ -172,17 +58,7 @@ def _new_package(
     Returns:
         The root of the package.
     """
-    library = tmp_path / "check"
-    helpers.commit(
-        library,
-        {
-            "CMakeLists.txt": _CHECK_CMAKELISTS,
-            "include/check/check.h": _CHECK_H,
-            "check.cpp": _CHECK_CPP,
-            "main.cpp": _CHECK_MAIN,
-        },
-    )
-    helpers.git(library, "tag", "v1")
+    helpers.check(tmp_path)
     package = tmp_path / "hello"
     _write_manifest(
         package,
@@ -409,7 +285,7 @@ def test_the_tests_of_a_package_without_the_preset_have_its_warnings(
         "\n"
     )
     package = _new_package(tmp_path, {"src/unused_test.cpp": source})
-    dev_dependencies = f"[dev-dependencies]\n{_CHECK}\n"
+    dev_dependencies = f"[dev-dependencies]\n{helpers.CHECK}\n"
     _write_manifest(package, dev_dependencies)
 
     warned = helpers.sacrist("test", cwd=package)
@@ -442,7 +318,8 @@ def test_only_the_tests_get_the_dev_dependencies_for_tests(
     package = _new_package(
         tmp_path,
         _WITH_A_LIBRARY,
-        dev_dependencies=f'{_CHECK}\ngreet = {{ {greet}, for = ["bench"] }}',
+        dev_dependencies=f"{helpers.CHECK}\n"
+        f'greet = {{ {greet}, for = ["bench"] }}',
     )
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
@@ -500,15 +377,6 @@ def test_the_tests_are_linked_to_the_dependencies_of_the_package(
     assert tested.stdout == "run Greeting.IsOne\nok Greeting.IsOne\n"
 
 
-def _compiled(stderr: str) -> list[str]:
-    """Returns the sources that a build compiled, in order."""
-    return sorted(
-        line.rpartition("/")[2].removesuffix(".o")
-        for line in stderr.splitlines()
-        if line.startswith("[") and " Building " in line
-    )
-
-
 def _with_compile_commands(package: pathlib.Path) -> list[str]:
     """Returns the sources that clangd has a command for, in order."""
     commands = json.loads(
@@ -541,7 +409,7 @@ def test_build_run_and_test_do_not_undo_the_work_of_each_other(
     tested = helpers.sacrist("test", cwd=package)
     assert tested.returncode == 0, tested.stderr
     # The tests do not need the binary.
-    assert _compiled(tested.stderr) == [
+    assert helpers.compiled(tested.stderr) == [
         "another_test.cpp",
         "length.cpp",
         "length_test.cpp",
@@ -550,12 +418,12 @@ def test_build_run_and_test_do_not_undo_the_work_of_each_other(
 
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
-    assert _compiled(built.stderr) == ["main.cpp"]
+    assert helpers.compiled(built.stderr) == ["main.cpp"]
 
     for command in ("test", "run", "test", "build"):
         again = helpers.sacrist(command, cwd=package)
         assert again.returncode == 0, again.stderr
-        assert _compiled(again.stderr) == [], command
+        assert helpers.compiled(again.stderr) == [], command
         assert "check" not in again.stderr, command
         assert _with_compile_commands(package) == _SOURCES
 
@@ -566,17 +434,20 @@ def test_a_build_before_any_test_keeps_what_it_compiled(
     package = _new_package(tmp_path, _WITH_A_BINARY)
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
-    assert _compiled(built.stderr) == ["length.cpp", "main.cpp"]
+    assert helpers.compiled(built.stderr) == ["length.cpp", "main.cpp"]
 
     tested = helpers.sacrist("test", cwd=package)
 
     assert tested.returncode == 0, tested.stderr
-    assert _compiled(tested.stderr) == ["another_test.cpp", "length_test.cpp"]
+    assert helpers.compiled(tested.stderr) == [
+        "another_test.cpp",
+        "length_test.cpp",
+    ]
 
     for command in ("build", "test"):
         again = helpers.sacrist(command, cwd=package)
         assert again.returncode == 0, again.stderr
-        assert _compiled(again.stderr) == [], command
+        assert helpers.compiled(again.stderr) == [], command
 
 
 def test_a_test_in_c_alone_does_not_have_the_package_built_again(
@@ -591,48 +462,9 @@ def test_a_test_in_c_alone_does_not_have_the_package_built_again(
     for command in ("build", "test", "build", "test"):
         done = helpers.sacrist(command, cwd=package)
         assert done.returncode == 0, done.stderr
-        compiled.append(_compiled(done.stderr))
+        compiled.append(helpers.compiled(done.stderr))
 
     assert compiled == [["main.cpp"], ["c_test.c"], [], []]
-
-
-def _interrupt(package: pathlib.Path, *lines: str) -> tuple[int, str, str]:
-    """Interrupts `sacrist test` as a terminal does, one or more times.
-
-    Args:
-        package: The root of the package.
-        *lines: What the tests print before each interruption.
-
-    Returns:
-        The exit code of sacrist, and what was printed on stdout and on stderr
-        after the last interruption. The tests are over by then, as nobody has
-        their stdout open.
-    """
-    with subprocess.Popen(
-        [sys.executable, "-m", "sacrist", "test"],
-        cwd=package,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    ) as process:
-        # The end of the group also ends the wait for a line.
-        limit = threading.Timer(60, os.killpg, (process.pid, signal.SIGKILL))
-        limit.start()
-        try:
-            assert process.stdout is not None
-            for line in lines:
-                assert process.stdout.readline() == f"{line}\n"
-                # A terminal interrupts every process of the group.
-                os.killpg(process.pid, signal.SIGINT)
-            try:
-                stdout, stderr = process.communicate(timeout=20)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                pytest.fail("the tests go on after the interruption")
-        finally:
-            limit.cancel()
-    return process.returncode, stdout, stderr
 
 
 def _plain_package(
@@ -666,7 +498,7 @@ def test_an_interruption_stops_the_tests_and_sacrist(
         },
     )
 
-    status, stdout, stderr = _interrupt(package, "started")
+    status, stdout, stderr = helpers.interrupt(package, "test", "started")
 
     assert status == -signal.SIGINT
     assert stdout == ""
@@ -718,7 +550,9 @@ int main() {
         },
     )
 
-    status, stdout, stderr = _interrupt(package, "started", "one interruption")
+    status, stdout, stderr = helpers.interrupt(
+        package, "test", "started", "one interruption"
+    )
 
     assert status == -signal.SIGINT
     assert stdout == "cleaned up\n"
@@ -755,7 +589,7 @@ def _check_with_config(config: str) -> dict[str, str]:
         config: What the file has after the targets of the library.
     """
     return {
-        "CMakeLists.txt": _CHECK_CMAKELISTS.replace(
+        "CMakeLists.txt": helpers.CHECK_CMAKELISTS.replace(
             "FILE check-config.cmake", "FILE check-targets.cmake"
         )
         + "install(FILES check-config.cmake DESTINATION lib/cmake/check)\n"
@@ -789,7 +623,7 @@ def test_the_config_of_a_dev_dependency_changes_nothing_but_the_tests(
     for command in ("build", "test", "build", "test"):
         done = helpers.sacrist(command, cwd=package)
         assert done.returncode == 0, done.stderr
-        compiled.append(_compiled(done.stderr))
+        compiled.append(helpers.compiled(done.stderr))
     assert compiled == [
         ["length.cpp", "main.cpp"],
         ["another_test.cpp", "length_test.cpp"],
@@ -846,7 +680,7 @@ endif()
     for command in ("build", "test"):
         done = helpers.sacrist(command, cwd=package)
         assert done.returncode == 0, done.stderr
-        assert _compiled(done.stderr) == []
+        assert helpers.compiled(done.stderr) == []
 
 
 def test_a_dev_dependency_may_need_a_dependency_of_the_package(
@@ -976,7 +810,7 @@ def test_a_test_file_that_comes_or_goes_changes_the_next_run(
     tested = helpers.sacrist("test", cwd=package)
     assert tested.returncode == 0, tested.stderr
     assert "ok Another.Passes\n" in tested.stdout
-    assert _compiled(tested.stderr) == ["another_test.cpp"]
+    assert helpers.compiled(tested.stderr) == ["another_test.cpp"]
 
     (package / "src" / "text" / "another_test.cpp").unlink()
     (package / "src" / "text" / "length_test.cpp").unlink()
@@ -1165,7 +999,7 @@ def test_a_mistake_in_a_dev_dependency_only_fails_the_tests(
     package = _new_package(
         tmp_path,
         _WITH_A_BINARY,
-        dev_dependencies=_CHECK.replace("check_main", "missing"),
+        dev_dependencies=helpers.CHECK.replace("check_main", "missing"),
     )
 
     for _ in range(2):
