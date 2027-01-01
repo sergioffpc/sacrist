@@ -339,10 +339,7 @@ def test_a_recipe_gets_the_options(tmp_path: pathlib.Path) -> None:
 def test_the_options_of_a_dev_dependency_do_not_change_a_build(
     tmp_path: pathlib.Path,
 ) -> None:
-    """They are read, and the lockfile does not have them.
-
-    That is all there is to see: `build` builds no dev-dependency.
-    """
+    """`build` builds no dev-dependency, and the lockfile has no options."""
     _greet(tmp_path)
     package = helpers.new_package(
         tmp_path, f"\n[dev-dependencies]\n{_greet_with('GREET_A = true')}"
@@ -360,6 +357,22 @@ def test_the_options_of_a_dev_dependency_do_not_change_a_build(
     built = helpers.sacrist("build", "--locked", cwd=package)
     assert built.returncode == 0, built.stderr
     assert built.stderr == "ninja: no work to do.\n"
+
+
+def test_the_options_of_a_dev_dependency_reach_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    _greet(tmp_path)
+    package = helpers.new_package(
+        tmp_path, f"\n[dev-dependencies]\n{_greet_with('GREET_A = true')}"
+    )
+    helpers.write_main(package, "int main() { return 0; }\n")
+    helpers.write(package, "bench/greet.cpp", helpers.GREET_MAIN)
+
+    ran = helpers.sacrist("bench", cwd=package)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "ON\nb\nc\n"
 
 
 @pytest.mark.parametrize(
