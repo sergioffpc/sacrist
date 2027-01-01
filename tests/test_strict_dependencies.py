@@ -734,6 +734,121 @@ def test_a_library_may_include_a_file_of_its_own_beside_the_hardening(
     assert _CHECKED in _dependency_commands()["greet.cpp"]
 
 
+# Two ways to build a library with a recipe: from its sources, and from the
+# `CMakeLists.txt` that it has. The file of its own that CMake included in its
+# `project` has to be included here: that is only done for the first `project`.
+_RECIPES = {
+    "sources": """\
+add_library(greet ${greet_SOURCE_DIR}/greet.cpp)
+target_include_directories(greet PUBLIC ${greet_SOURCE_DIR}/include)
+""",
+    "add_subdirectory": """\
+include(${greet_SOURCE_DIR}/own.cmake)
+add_subdirectory(${greet_SOURCE_DIR} upstream)
+""",
+}
+
+
+@pytest.mark.parametrize("profile", ["debug", "release"])
+@pytest.mark.parametrize("recipe", _RECIPES)
+def test_a_recipe_hardens_a_library_that_the_hardening_does_not_reach(
+    tmp_path: pathlib.Path, profile: str, recipe: str
+) -> None:
+    _greet_with_its_own_include(
+        tmp_path, "set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES own.cmake)"
+    )
+    helpers.commit(
+        tmp_path / "greet",
+        {
+            "include/greet/greet.h": _RISKY_H.replace("@HEADER@", _DEFINED),
+            "greet.cpp": _RISKY_CPP.replace("@SOURCE@", "return value + 1;"),
+        },
+    )
+    helpers.git(tmp_path / "greet", "tag", "--force", "v1")
+    package = helpers.new_package(tmp_path, _TAG)
+    options = ("--release",) if profile == "release" else ()
+    _call(package, "InHeader", _MAX)
+    refused = helpers.sacrist("build", *options, cwd=package)
+    assert "the hardening of the strict preset did not" in refused.stderr
+
+    helpers.write(package, "cmake/greet.cmake", _RECIPES[recipe])
+
+    # The header is that of a dependency, in the directory of the sources.
+    ran = _run(package, *options)
+    assert ran.returncode == 0, ran.stderr
+    (entry,) = (helpers.home() / "build").glob("*/complete")
+    flags = _flags(_commands(entry.parent / "build")["greet.cpp"])
+    expected = [*_HARDENED, *_HARDENED_IN[profile], "-fPIC"]
+    flags = [re.sub("(?<=ignorelist=).*/", "", flag) for flag in flags]
+    assert [flag for flag in expected if flag not in flags] == []
+
+    _call(package, "InSource", _MAX)
+    ran = _run(package, *options)
+    if profile == "release":
+        assert ran.returncode == 0, ran.stderr
+        return
+    assert ran.returncode != 0
+    found = re.search(
+        r"^(.*/source/greet\.cpp):6:\d+: runtime error: signed integer",
+        ran.stderr,
+        re.MULTILINE,
+    )
+    assert found, ran.stderr
+    assert pathlib.Path(found[1]).is_file()
+
+
+@pytest.mark.parametrize("profile", ["debug", "release"])
+def test_a_library_without_cmake_is_hardened_with_a_recipe(
+    tmp_path: pathlib.Path, profile: str
+) -> None:
+    helpers.commit(
+        tmp_path / "greet",
+        {
+            "include/greet/greet.h": _RISKY_H.replace("@HEADER@", _DEFINED),
+            "greet.cpp": _RISKY_CPP.replace("@SOURCE@", "return value + 1;"),
+        },
+    )
+    helpers.git(tmp_path / "greet", "tag", "v1")
+    package = helpers.new_package(tmp_path, _TAG)
+    helpers.write(package, "cmake/greet.cmake", _RECIPES["sources"])
+    # Only position-independent code can go in a shared library.
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write('\n[lib]\ntype = "shared"\n')
+    helpers.write(
+        package, "include/hello/call.h", "#pragma once\n\nint Call();\n"
+    )
+    helpers.write(
+        package,
+        "src/call.cpp",
+        '#include "hello/call.h"\n\n#include "greet/greet.h"\n\n'
+        "int Call() { return greet::InSource(1) + greet::InHeader(0); }\n",
+    )
+    _call(package, "InSource", _MAX)
+    options = ("--release",) if profile == "release" else ()
+
+    ran = _run(package, *options)
+
+    flags = _flags(_dependency_commands()["greet.cpp"])
+    flags = [re.sub("(?<=ignorelist=).*/", "", flag) for flag in flags]
+    hardened = [*_HARDENED, *_HARDENED_IN[profile]]
+    assert flags[-len(hardened) :] == hardened
+    assert "-fPIC" in flags
+    if profile == "release":
+        assert ran.returncode == 0, ran.stderr
+    else:
+        assert ran.returncode != 0
+        assert re.search(
+            r"/source/greet\.cpp:6:\d+: runtime error: signed integer",
+            ran.stderr,
+        ), ran.stderr
+
+    # Without the preset, the same recipe gives another build.
+    _drop_preset(package)
+    ran = _run(package, *options)
+    assert ran.returncode == 0, ran.stderr
+    assert len(_builds()) == 2
+
+
 def _builds() -> set[str]:
     """Returns the names of the builds in the home."""
     return {path.name for path in (helpers.home() / "build").iterdir()}

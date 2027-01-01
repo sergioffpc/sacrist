@@ -1238,6 +1238,12 @@ style:
   `hardening.cmake` leaves a file beside it when it runs. If that is not there
   once the library is configured, it is an error that asks for a recipe, and
   nothing is built. `list(APPEND)` keeps both values, and works.
+- A library with a [recipe](#recipes) is hardened in the same way. The
+  `project()` that counts is then that of the generated project, which comes
+  before the recipe, so the flags reach the targets that the recipe defines and
+  those of a library that it brings with `add_subdirectory`. CMake does not
+  include the files of `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` again there: a recipe
+  for a library that sets it has to include the library's own file.
 - A project without the preset gives its dependencies none of this, and does not
   share their builds with a strict one.
 

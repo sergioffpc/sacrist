@@ -107,6 +107,23 @@ def test_cache_shows_the_space_of_the_clones_and_of_the_builds(
         assert _bytes(text) == pytest.approx(size, abs=0.06 * (1 << 20))
 
 
+def test_what_hardens_a_library_counts_and_goes_with_its_build(
+    tmp_path: pathlib.Path,
+) -> None:
+    _built_package(tmp_path)
+    before = _cache(tmp_path)
+    # The files of sacrist there are too small to show.
+    data = _entry("build") / "hardening" / "data"
+    data.write_bytes(os.urandom(4 << 20))
+
+    sizes = [_bytes(shown.split()[-1]) for shown in (before, _cache(tmp_path))]
+    assert sizes[1] - sizes[0] == pytest.approx(4 << 20, abs=0.2 * (1 << 20))
+
+    _cache(tmp_path, "--prune", "0d")
+
+    assert not list((helpers.home() / "build").iterdir())
+
+
 @pytest.mark.parametrize("options", [[], ["--prune", "0d"]])
 def test_a_home_that_does_not_exist_is_an_empty_cache(
     tmp_path: pathlib.Path,

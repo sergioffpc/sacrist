@@ -608,7 +608,9 @@ C++ leaves undefined, such as a signed overflow or an access out of the bounds
 of an array, [stops the program](#what-stops-the-program) with a message that
 names its source and the line. What is defined does not stop it, in the sources
 of the library nor in its headers: an unsigned number that wraps around, or an
-implicit conversion that loses a value.
+implicit conversion that loses a value. A library whose `CMakeLists.txt` keeps
+sacrist from hardening it is an error, and builds with a
+[recipe](#libraries-without-a-cmake-package).
 
 What a library needs to find, such as another library, it looks for on the
 machine: dependencies of a dependency cannot be declared yet.
