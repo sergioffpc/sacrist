@@ -477,10 +477,7 @@ library and the binaries of the package.
 - `targets` names the CMake targets to link, in place of that one. See
   [Choosing the targets](#choosing-the-targets).
 - The headers of a dependency are system headers: they give no warnings,
-  whatever `[lints]` says. In the `debug` profile of a package with the
-  [strict preset](#strict-preset), the inline code in them is checked as that
-  of the package is, so an unsigned number that wraps around there stops the
-  program.
+  whatever `[lints]` says.
 
 #### Choosing the targets
 
@@ -598,13 +595,22 @@ builds the library again. Two projects with the same recipe share the build.
 Each library is built by itself, apart from the package, with CMake and Ninja.
 It gets the compiler, the standard library and its `hardening`, and the flags
 of [the profile](#profiles) from the package, and the C++ standard too, unless
-it sets its own. It does not get the warnings of `[lints]`, nor what else the
-[strict preset](#strict-preset) turns on: it may use exceptions and RTTI, and
-its own code is not checked while the program runs. It is a static library,
-with position-independent code. Only what the library installs is built, so its
-tests and examples are not. The output of its build is only shown when it
-fails. A library with a [recipe](#libraries-without-a-cmake-package) is built in
-the same way, except that nothing is installed.
+it sets its own. It does not get the warnings of `[lints]`, and it may use
+exceptions and RTTI. It is a static library, with position-independent code.
+Only what the library installs is built, so its tests and examples are not. The
+output of its build is only shown when it fails. A library with a
+[recipe](#libraries-without-a-cmake-package) is built in the same way, except
+that nothing is installed.
+
+The libraries of a package with the [strict preset](#strict-preset) are hardened
+as the package is. In the `debug` profile, a library that does something that
+C++ leaves undefined, such as a signed overflow or an access out of the bounds
+of an array, [stops the program](#what-stops-the-program) with a message that
+names its source and the line. What is defined does not stop it, in the sources
+of the library nor in its headers: an unsigned number that wraps around, or an
+implicit conversion that loses a value. A library whose `CMakeLists.txt` keeps
+sacrist from hardening it is an error, and builds with a
+[recipe](#libraries-without-a-cmake-package).
 
 What a library needs to find, such as another library, it looks for on the
 machine: dependencies of a dependency cannot be declared yet.
@@ -621,7 +627,7 @@ The clones and the builds are kept in `~/.sacrist`, outside the package:
 | Directory | What it holds |
 | --- | --- |
 | `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
-| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library. A package with the strict preset and one without it do not share a build |
 
 `SACRIST_HOME` names another directory in its place. It may be relative to the
 directory sacrist is started in. Its file system needs to have locks, which
@@ -859,7 +865,9 @@ check fails, the program stops, with a status that is not zero:
   pointer that is used, a division by zero, and the rest of what Clang's
   undefined behaviour sanitizer finds. A check of a container names the line in
   the header of the standard library.
-- These checks are for the code of the package, its headers included. What
+- These checks are for the code of the package, its headers included. A
+  [dependency](#how-a-library-is-built) only has those for what C++ leaves
+  undefined, so an unsigned overflow in it does not stop the program. What
   happens inside a header of the standard library is not reported, such as the
   overflow of a `std::accumulate` over numbers of type `int`.
 - In `release`, an access out of the bounds of a container, and the other
