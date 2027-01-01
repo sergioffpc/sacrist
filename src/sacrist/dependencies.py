@@ -28,7 +28,7 @@ from sacrist import toolchain as toolchain_lib
 # CMake's name for the build type of each profile. A library may choose one
 # by itself when there is none, and with it the flags that CMake gives it.
 _BUILD_TYPES = {
-    profiles.Profile.DEV: "Debug",
+    profiles.Profile.DEBUG: "Debug",
     profiles.Profile.RELEASE: "Release",
 }
 

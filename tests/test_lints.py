@@ -57,7 +57,7 @@ def test_with_no_lints_table_the_all_and_extra_warnings_are_on(
     assert "[-Wunused-variable]" in built.stderr
     assert "main.cpp:1" in built.stderr
     assert "[-Wunused-parameter]" in built.stderr
-    assert (package / "build" / "dev" / "hello").is_file()
+    assert (package / "build" / "debug" / "hello").is_file()
 
 
 def test_a_warning_can_be_switched_off_by_name(tmp_path: pathlib.Path) -> None:
@@ -123,7 +123,7 @@ def test_deny_turns_warnings_into_errors_and_fails_the_build(
         assert "[-Werror,-Wunused-variable]" in result.stderr
         assert "[-Werror,-Wunused-parameter]" in result.stderr
         assert "Traceback" not in result.stderr
-    assert not (package / "build" / "dev" / "hello").exists()
+    assert not (package / "build" / "debug" / "hello").exists()
 
 
 def test_deny_does_not_fail_a_build_with_no_warnings(

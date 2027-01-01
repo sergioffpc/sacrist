@@ -15,7 +15,7 @@ from sacrist import toolchain as toolchain_lib
 
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
-    profiles.Profile.DEV: "-O0 -g",
+    profiles.Profile.DEBUG: "-O0 -g",
     profiles.Profile.RELEASE: "-O3 -DNDEBUG",
 }
 

@@ -23,13 +23,13 @@
     "source=sacrist-claude,target=/home/dev/.claude,type=volume"
   ],
 
-  "postCreateCommand": "git config core.hooksPath .githooks",
+  // The sacrist command runs the code of this checkout, from any directory.
+  "postCreateCommand": "git config core.hooksPath .githooks && uv tool install --editable .",
 
   "customizations": {
     "vscode": {
       "extensions": [
-        "ms-python.python",
-        "tamasfe.even-better-toml"
+        "ms-python.python"
       ]
     }
   }
