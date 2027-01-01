@@ -142,3 +142,25 @@ def test_a_failure_is_shown_once(tmp_path: pathlib.Path) -> None:
     assert built.stderr.endswith(
         "\nerror: dependency greet: the build of the library failed\n"
     )
+
+
+def test_a_missing_target_is_told_apart_from_the_commands(
+    tmp_path: pathlib.Path,
+) -> None:
+    helpers.commit(tmp_path / "greet", _GREET)
+    package = _with_greet(tmp_path)
+    helpers.set_dependencies(
+        package,
+        'greet = { git = "../greet", branch = "main", '
+        'targets = ["greet::no"] }',
+    )
+
+    built = helpers.sacrist("build", "-v", cwd=package)
+
+    assert built.returncode == 1
+    # The commands that only look for the targets to list are not shown.
+    assert not _commands(built.stderr, "--trace-expand")
+    assert built.stderr.endswith(
+        "\nerror: dependency greet: the library exports no target to link "
+        'named "greet::no" (available: "greet::greet")\n'
+    )

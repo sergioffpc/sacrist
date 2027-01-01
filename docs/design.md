@@ -372,11 +372,31 @@ recipe in the whole graph.
 
 ### Linking
 
-- By default, `<name>::<name>` is linked. `targets` replaces that rule.
+- By default, `<name>::<name>` is linked. `targets` replaces that rule: it is a
+  list of names, with at least one and none repeated. A name has only the
+  characters that CMake takes in the name of a target, and does not start with
+  `-`, so that it can be neither CMake code nor a flag of the linker.
+- CMake decides whether a target can be linked. The generated project asks it,
+  right after the `find_package` of each dependency, whether the target exists
+  and of which type it is. A `MODULE` library, an executable without
+  `ENABLE_EXPORTS` and a custom target are refused, as a target that does not
+  exist is. Without the check, CMake would take a name with no `::` for a
+  library of the machine.
+- So a target that the CMake package brings from elsewhere, such as
+  `Threads::Threads`, can be named in `targets`, and so can one of a dependency
+  that comes earlier in the manifest. One of a later dependency cannot.
+- The error names the dependency and lists the targets to choose from. Only then
+  does CMake run once more, with `--trace-expand`: it has no property that lists
+  the aliases, nor one that says which package a target is from. The list has
+  the libraries that a file of the dependency defines, and may miss one that is
+  defined in another way. It never decides what can be linked.
 - Dependencies are private. `public = true` propagates the headers to whoever
   depends on the package.
 - Third-party libraries are built static, unless their options say otherwise,
-  and their headers are `SYSTEM` headers.
+  and their headers are `SYSTEM` headers. The generated project sets that on
+  every target that it finds: a CMake package may define one that is not
+  imported, also through `add_subdirectory`, or one exported with
+  `EXPORT_NO_SYSTEM`.
 - The library of the package and each of its binaries are linked to every
   dependency. A library with no sources is not: whatever uses its headers is.
 
