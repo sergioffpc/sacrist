@@ -6,6 +6,7 @@ import pathlib
 import re
 import sys
 
+from sacrist import benchmarks as benchmarks_lib
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
 from sacrist import dependencies
@@ -48,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     command = commands[args.command]
     if unknown:
         command.error(f"unexpected argument '{unknown[0]}' found")
-    if after_separator[1:] and args.command != "run":
+    if after_separator[1:] and args.command not in ("run", "bench"):
         command.error(f"`sacrist {args.command}` takes no arguments after `--`")
 
     try:
@@ -80,6 +81,24 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
             sys.stderr.flush()
             os.execv(binary, [str(binary), *program_args])
+        elif args.command == "bench":
+            package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            benchmarks = benchmarks_lib.find(package)
+            # One that cannot be chosen fails before anything is built.
+            chosen = benchmarks_lib.select(benchmarks, args.bench)
+            if not chosen:
+                print("no benchmarks to run: bench/ has none", file=sys.stderr)
+                return 0
+            outputs = build_lib.build(
+                package,
+                profiles.Profile.RELEASE,
+                binaries,
+                args.locked,
+                args.verbose,
+                benchmarks,
+                chosen,
+            )
+            benchmarks_lib.run(package, chosen, outputs, after_separator[1:])
         elif args.command == "clean":
             package, manifest = package_lib.read_package(pathlib.Path.cwd())
             manifest.check()
@@ -169,6 +188,30 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     )
     program_args.required = False
     _add_options(run_parser, has_bin=True)
+
+    bench_parser = command(
+        "bench",
+        "[OPTIONS] [-- [ARGS]...]",
+        "Build the benchmarks in release and run them",
+    )
+    # Only the help needs it: nothing but what follows `--` is for them.
+    bench_args = bench_parser.add_argument_group("Arguments").add_argument(
+        "bench_args",
+        metavar="[ARGS]...",
+        nargs=argparse.SUPPRESS,
+        help="The arguments of each benchmark",
+    )
+    bench_args.required = False
+    options = bench_parser.add_argument_group("Options")
+    _add_verbose(options, default=argparse.SUPPRESS)
+    _add_help(options)
+    bench_parser.add_argument_group("Target Selection").add_argument(
+        "--bench", metavar="<NAME>", help="The only benchmark to run"
+    )
+    _add_locked(
+        bench_parser.add_argument_group("Manifest Options"),
+        default=argparse.SUPPRESS,
+    )
 
     clean_parser = command(
         "clean", "[OPTIONS]", "Delete the build directory of the package"

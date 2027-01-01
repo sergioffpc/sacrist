@@ -13,7 +13,7 @@ Everything is kept in the directory that `home` returns:
 Each `<name>-<hash>` is an entry of the cache, with the files of `cache` in it.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import contextlib
 import dataclasses
 import hashlib
@@ -165,11 +165,12 @@ def build(
     project: pathlib.Path,
     locked: bool,
     verbose: bool,
+    purpose: package_lib.Purpose | None = None,
 ) -> Packages:
     """Clones and builds the dependencies of a package.
 
-    The dev-dependencies are not built: only tests and benchmarks use them.
-    One is cloned if the lockfile lacks its commit.
+    Of the dev-dependencies, it clones and builds those for the purpose. Any
+    other is not built, and is only cloned if the lockfile lacks its commit.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
@@ -187,10 +188,12 @@ def build(
         profile_flags: The compiler flags of the profile, for C++ and C.
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
-        project: The generated project of the last build, which may not be
-            there. The user is not told again of the builds that it uses.
+        project: The directory of the generated project, as the last builds
+            left it. The user is not told again of the builds that it uses.
         locked: Whether to fail if the lockfile needs to change.
         verbose: Whether to show the commands and their output.
+        purpose: What is built besides the library and the binaries, if
+            anything.
 
     Returns:
         The CMake packages of each dependency that was built.
@@ -221,13 +224,17 @@ def build(
             verbose,
         )
 
-    sources = {each.name: find_sources(each) for each in package.dependencies}
+    needed = package.dependencies_for(purpose)
+    sources = {each.name: find_sources(each) for each in needed}
     # The directory of the sources has the name of their commit.
     commits = {name: path.name for name, path in sources.items()}
     for each in package.dev_dependencies:
-        commits[each.name] = lockfile.commit(each) or find_sources(each).name
+        if each not in needed:
+            commits[each.name] = (
+                lockfile.commit(each) or find_sources(each).name
+            )
     lockfile.update(package.all_dependencies, commits)
-    if not package.dependencies:
+    if not needed:
         return {}
     environment = cache_lib.build_environment(git_environment, toolchain)
     arguments = _configure_arguments(
@@ -241,9 +248,12 @@ def build(
     shared_key = cache_lib.shared_key(
         arguments, hardening_files, toolchain, package.stdlib, environment
     )
-    used = project.read_text(encoding="utf-8") if project.is_file() else ""
+    used = "".join(
+        path.read_text(encoding="utf-8")
+        for path in project.rglob("CMakeLists.txt")
+    )
     packages = {}
-    for dependency in package.dependencies:
+    for dependency in needed:
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
@@ -262,21 +272,21 @@ def build(
     return packages
 
 
-def cmake(package: package_lib.Package, packages: Packages) -> str:
-    """Returns the CMake code that finds the dependencies of a package.
+def cmake(wanted: Sequence[package_lib.Dependency], packages: Packages) -> str:
+    """Returns the CMake code that finds some dependencies of a package.
 
     The code fails when a dependency lacks a target to link, and
     `missing_targets` then returns the error.
 
     Args:
-        package: The package.
+        wanted: The dependencies, in the order of the manifest.
         packages: The CMake packages of each dependency, as `build` returns
             them.
 
     Returns:
-        The CMake code.
+        The CMake code, for the directory that it is in.
     """
-    if not packages:
+    if not wanted:
         return ""
     # A package may look for others, as the isolated builds do.
     lines = ["", *(f"set({name} OFF)" for name in _REGISTRIES_TO_SEARCH)]
@@ -287,7 +297,7 @@ def cmake(package: package_lib.Package, packages: Packages) -> str:
         # those of any other target that is defined from here on are too.
         "set_property(DIRECTORY PROPERTY SYSTEM ON)",
     ]
-    for dependency in package.dependencies:
+    for dependency in wanted:
         lines.append("")
         found = packages[dependency.name]
         # CMake remembers where a package was, and looks nowhere else. All of
@@ -321,19 +331,25 @@ def _paths(directory: pathlib.Path) -> str:
     return f"PATHS {cmake_lib.quoted(directory.as_posix())}"
 
 
-def link(package: package_lib.Package, target: str) -> list[str]:
+def link(
+    package: package_lib.Package,
+    target: str,
+    purpose: package_lib.Purpose | None = None,
+) -> list[str]:
     """Returns the CMake lines that link a target to the dependencies.
 
     Args:
         package: The package.
         target: A target of the package that has sources.
+        purpose: What the target is for, if it is linked to the
+            dev-dependencies for that.
 
     Returns:
         The lines. The headers of the dependencies are `SYSTEM` headers:
         the code that `cmake` returns sees to that.
     """
     lines = []
-    for dependency in package.dependencies:
+    for dependency in package.dependencies_for(purpose):
         for linked in dependency.targets:
             lines.append(f"target_link_libraries({target} PRIVATE {linked})")
     return lines
@@ -382,7 +398,9 @@ def missing_targets(
     trace.unlink()
     report.unlink()
 
-    (dependency,) = (each for each in package.dependencies if each.name == name)
+    (dependency,) = (
+        each for each in package.all_dependencies if each.name == name
+    )
     problem = "the library exports no target to link named " + " or ".join(
         map(manifest_lib.show, missing)
     )

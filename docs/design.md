@@ -52,8 +52,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
 - The C compiler is only looked for when the package has a `.c` source or a
-  dependency to build, which may have one, or `CC` is set. A wrong `CC` is an
-  error even when nothing is compiled as C.
+  dependency, which may have one, or `CC` is set. A wrong `CC` is an error even
+  when nothing is compiled as C. A dev-dependency and a `.c` source in `bench/`
+  count in every command, also in those that do not build them: otherwise
+  `build --release` and `bench` would each find another record, and build the
+  package from scratch.
 - git is only looked for when the package has a dependency or a dev-dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
@@ -158,7 +161,7 @@ my-project/
 │   ├── main.cpp           # binary
 │   └── bin/               # more binaries
 ├── tests/                 # integration tests
-├── bench/
+├── bench/                 # benchmarks
 ├── cmake/                 # recipes: <dependency>.cmake and <dependency>/
 └── build/                 # generated, not in git
 ```
@@ -210,8 +213,10 @@ Every command, those of later versions included, follows the same rules.
 - `--verbose` and `--locked` are accepted before the command too.
 - The name of an option cannot be cut, or a new option would break the commands
   of those who did.
-- In a command that starts a program, the first argument that is not an option of
-  sacrist and whatever follows it are for the program. So is what follows `--`.
+- In a command that starts a program, what follows `--` is for the program. In
+  `run`, so are the first argument that is not an option of sacrist and whatever
+  follows it. `bench` may start several programs, and refuses an argument before
+  the `--`.
 - A mistake ends with status 2, and says on stderr what it is, the usage of the
   command, and where the help is. Without any command, sacrist shows its help.
 
@@ -422,7 +427,8 @@ recipe in the whole graph.
   `EXPORT_NO_SYSTEM`.
 - The library of the package and each of its binaries are linked to all of
   `[dependencies]`. A library with no sources is not: whatever uses its headers
-  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks).
+  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks): only
+  the tests and the benchmarks are.
 
 ### Isolated builds
 
@@ -974,6 +980,10 @@ new package is strict from its first build.
   manifest after those of the preset, and the later one wins. `everything`
   and `no-everything` are refused beside a preset: they would replace the
   fixed list by whatever the installed compiler has, or switch it all off.
+- The sources in `bench/` get `-Wno-global-constructors` after everything else,
+  unless `warnings` names `global-constructors`: `BENCHMARK` registers a
+  benchmark in a global variable. It was the only warning of the list that the
+  macros and the loop of Google Benchmark 1.9.5 gave with Clang 22.1.2.
 - A package without `[lints]`, or without `preset`, is built as before: `all`
   and `extra`, not as errors.
 - An unknown preset or edition is an error that lists the ones there are.
@@ -1537,9 +1547,10 @@ before C++20 does not have.
 - `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
   a dev-dependency to `test` or `bench`. Without it, it is for both.
 - The library and the binaries of the package are not linked to a
-  dev-dependency, and `build` and `run` do not build it. Both do lock it, and
-  clone it if the lockfile does not have its commit: the lockfile is then the
-  same whatever command wrote it, and `--locked` has one meaning.
+  dev-dependency, and `build` and `run` do not build it. Every command that
+  builds locks all of them, and clones one that it does not need if the lockfile
+  does not have its commit: the lockfile is then the same whatever command wrote
+  it, and `--locked` has one meaning.
 - Tests and benchmarks are linked to `[dependencies]` too. So a library that is
   in both tables is an error: it has one revision, and the second entry could
   only differ in `targets`.
@@ -1548,7 +1559,39 @@ before C++20 does not have.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
 - Binaries run one by one, without CTest, and all of them run even if one fails.
-- Benchmarks are always built in release.
+- Benchmarks are always built in release, so `bench` takes no `--release`.
+  `--bench` selects one. An unknown name is an error that lists them, before
+  anything is built. A package with none is not an error.
+- The benchmarks follow the rules of `src/bin/` for what is one and for its
+  name, and only see `include/`, as the tests in `tests/` do. They run in the
+  root of the package, so that the path of a file of data does not depend on
+  where `bench` is called from.
+- A failure is an exit code that is not zero or a signal. sacrist names each
+  benchmark that failed, and ends with status 1. One that does not compile fails
+  the build, and then none runs.
+- Ctrl-C reaches the benchmark and sacrist, which waits for it with no limit, as
+  a benchmark may handle the signal to print what it has. sacrist then ends by
+  the signal, and runs no other benchmark.
+- A benchmark is built as `build/release/<name>.bench`. No binary has a `.` in
+  its name, so the two cannot collide.
+- `bench` generates the same project as `build --release`, in the same build
+  directory, with the dev-dependencies and the benchmarks added to it, and only
+  builds the benchmarks and what they need. The library is compiled once for
+  both, and going from one command to the other compiles nothing again: CMake
+  leaves the objects of a target that is gone, and Ninja remembers them. Only
+  the link of the benchmarks is repeated, because `build` removes their files.
+- The `find_package` of those dev-dependencies and the targets of the benchmarks
+  are in a directory of their own in the generated project, `bench/`, which
+  `add_subdirectory` adds last. A CMake package may call `add_compile_options`,
+  `add_compile_definitions` or `include_directories`, or change
+  `CMAKE_CXX_FLAGS`: in the directory of the library, that would change how the
+  library is compiled, whatever the order. From `bench/`, the targets of
+  `[dependencies]` can still be seen, and a dev-dependency may need one.
+- Google Benchmark 1.9.5 needs a recipe, which is in the README. Its tests are
+  on by default, and without GoogleTest beside them its configure step fails.
+  `BUILD_TESTING` does not turn them off: `BENCHMARK_ENABLE_TESTING` does.
+  Version 1.9.4 does not compile with Clang 22, which refuses the `__COUNTER__`
+  in its header under the flags that the library sets for itself.
 
 ## Plugins
 

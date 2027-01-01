@@ -84,6 +84,13 @@ class ReferenceKind(enum.Enum):
     BRANCH = "branch"
 
 
+class Purpose(enum.Enum):
+    """What a dev-dependency is for. The value is the one in its `for`."""
+
+    TEST = "test"
+    BENCH = "bench"
+
+
 def _is_argument(value: object) -> bool:
     """Returns whether a value is text that git can get as an argument."""
     return isinstance(value, str) and value != "" and value.isprintable()
@@ -148,6 +155,8 @@ class Dependency:
             when it names none.
         provides: The CMake packages that the manifest says it has. Empty
             when it says none.
+        purposes: What uses it, for a dev-dependency. Empty for one of
+            `[dependencies]`, which everything uses.
     """
 
     name: str
@@ -156,6 +165,7 @@ class Dependency:
     reference: str
     chosen_targets: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
+    purposes: tuple[Purpose, ...] = ()
 
     @property
     def cmake_packages(self) -> tuple[str, ...]:
@@ -233,6 +243,28 @@ class Package:
     def all_dependencies(self) -> tuple[Dependency, ...]:
         """Every dependency, whatever uses it: what the lockfile has."""
         return (*self.dependencies, *self.dev_dependencies)
+
+    def dependencies_for(
+        self, purpose: Purpose | None
+    ) -> tuple[Dependency, ...]:
+        """Returns the dependencies that a build needs.
+
+        Args:
+            purpose: What is built besides the library and the binaries, or
+                None for those alone.
+
+        Returns:
+            Those of `[dependencies]`, and then the dev-dependencies for the
+            purpose.
+        """
+        return (
+            *self.dependencies,
+            *(
+                each
+                for each in self.dev_dependencies
+                if purpose in each.purposes
+            ),
+        )
 
     @property
     def main(self) -> pathlib.Path:
@@ -392,7 +424,19 @@ def _dependencies(
     dev_tables = manifest.chosen_tables(
         "dev-dependencies", _DEV_DEPENDENCY_KEYS, is_name, _NAME_RULE
     )
-    dev = [_dependency(name, table) for name, table in dev_tables.items()]
+    dev = [
+        _dependency(
+            name,
+            table,
+            tuple(
+                purpose
+                for purpose in Purpose
+                if purpose.value
+                in table.get("for", [each.value for each in Purpose])
+            ),
+        )
+        for name, table in dev_tables.items()
+    ]
     for name in dev_tables:
         if name in tables:
             manifest.report(
@@ -404,12 +448,15 @@ def _dependencies(
     return tuple(filter(None, used)), tuple(filter(None, dev))
 
 
-def _dependency(name: str, table: manifest_lib.Table) -> Dependency | None:
+def _dependency(
+    name: str, table: manifest_lib.Table, purposes: tuple[Purpose, ...] = ()
+) -> Dependency | None:
     """Reads a dependency.
 
     Args:
         name: Its name.
         table: Its table. A mistake in it is reported to it.
+        purposes: What a dev-dependency is for.
 
     Returns:
         The dependency, or None if the table does not say what to build.
@@ -437,7 +484,7 @@ def _dependency(name: str, table: manifest_lib.Table) -> Dependency | None:
     git = table.get("git")
     if git is None or reference is None:
         return None
-    return Dependency(name, git, kind, reference, targets, provides)
+    return Dependency(name, git, kind, reference, targets, provides, purposes)
 
 
 def _check_provided(tables: list[tuple[str, manifest_lib.Table]]) -> None:
