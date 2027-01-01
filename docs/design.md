@@ -38,7 +38,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | lld | 22 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
-| git, for dependencies | 2.29 or later | `git` in `PATH` |
+| git, to clone dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
 - The check runs before `build`, `run`, `test` and `bench` generate anything.
@@ -57,7 +57,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   benchmarks and the dev-dependencies count in every command, also in those that
   do not build them: a C compiler that comes and goes from one command to the
   next would have each of them build the package from scratch.
-- git is only looked for when the package has a dependency or a dev-dependency.
+- git is only looked for when something may have to be cloned: a dependency that
+  the command needs, or one whose commit the lockfile lacks. So `run` works in a
+  new package without git, and `test` does not. A record that has git counts for
+  a command that does not need it, so the tools are not asked again each time
+  that the two kinds of command alternate.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
 - A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
@@ -178,6 +182,52 @@ my-project/
   tests are named as their targets, and a benchmark is built as `<name>.bench`.
   The name of a package, a binary, a test or a benchmark has no `.`, so none of
   these files collides with another, and a test may have the name of the package.
+
+### A new package
+
+`sacrist new` writes a package that shows how each part is done, and where it
+goes: a library with one function, a binary that calls it, a unit test and a
+benchmark of it, with GoogleTest and Google Benchmark in `[dev-dependencies]`.
+It has nothing else, because it is the first thing that a user reads.
+
+- The first `run` is quick, and needs neither the network nor git. `build` and
+  `run` do not build the dev-dependencies, but clone one whose commit is not in
+  [the lockfile](#the-lockfile). So `sacrist new` writes the lockfile too, with
+  the commits of the two tags, which are in `new.py` beside them. It is the file
+  that a build would write, and the next commands leave it as it is, with
+  `--locked` or without it.
+- It also means that every new package of one version of sacrist has the same
+  two libraries, even if a tag moves. Nothing of them comes with sacrist: the
+  first `test` and the first `bench` clone them, as any other dependency.
+- The header is public, in `include/<package>/`, because a benchmark only sees
+  those.
+- The sources are the same with each preset.
+- The files of the library and its namespace have the name of the package, by
+  decision of the maintainer on 2027-01-01: `include/hello/hello.h`,
+  `src/hello.cpp`, `src/hello_test.cpp`, `bench/hello_bench.cpp` and
+  `hello::Hello`. A `-` in the name is a `_`, and several in a row are one,
+  because C++ reserves a name with two together. The directory in `include/`
+  keeps them all, as in any package.
+- Some names cannot name all of that. The files and the namespace are then
+  `<name>_lib`, and the directory in `include/` and the binary stay as they
+  were. These are:
+  - `main`, whose source is that of the binary, and a name that ends in `_test`,
+    whose source would be a test;
+  - `gtest`, `gmock` and `benchmark`, whose header would hide
+    `<gtest/gtest.h>` and the like;
+  - the keywords of C++, and whatever the headers that the sources, GoogleTest
+    and Google Benchmark include declare in the global namespace or define as a
+    macro, such as `log`, `signal` and `errno`. In a source that has both, a
+    namespace of that name does not compile.
+- The last group has about 4000 names, listed by Clang with each standard
+  library, on x86-64 and on arm64. Two thirds of them have a few forms, such as
+  macros, with no lowercase letter, and types that end in `_t`. Those go by their
+  form, in `namespaces.py`, which takes some free names too: a package named `SDL`
+  has `SDL_lib`. The other names are in a list there, and
+  `tools/taken_names.py` writes it again.
+- No test of sacrist has the network, so none knows whether the commits are
+  those of the tags. CI does: it creates a package, deletes the lockfile, and
+  compares the one that `test` and `bench` write, with the real libraries.
 
 ### The repository of a new package
 
@@ -1733,8 +1783,9 @@ with each Clang, and the list of an edition does not.
   `warnings`, of `deny` or of the list now refuses is refused: the object
   that an earlier build left in the cache is never the answer.
 
-The `main.cpp` that `sacrist new` writes is the same with each preset, and
-builds without a warning under the list in every standard that `cxx` accepts.
+The sources that `sacrist new` writes are the same with each preset, and build
+without a warning under the list from C++17 on, which `std::string_view` and
+GoogleTest ask for.
 
 ### What is left out
 
@@ -1769,7 +1820,7 @@ before C++20 does not have.
 ## Tests and benchmarks
 
 - GoogleTest and Google Benchmark are ordinary `[dev-dependencies]`, written by
-  `sacrist new`. Nothing is bundled with the tool.
+  [`sacrist new`](#a-new-package). Nothing is bundled with the tool.
 - `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
   a dev-dependency to `test` or `bench`. Without it, it is for both.
 - The library and the binaries of the package are not linked to a

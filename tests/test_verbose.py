@@ -24,9 +24,7 @@ def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    return tmp_path / "hello"
+    return helpers.hello_world(tmp_path)
 
 
 def _commands(stderr: str, *words: str) -> list[str]:

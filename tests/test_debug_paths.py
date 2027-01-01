@@ -43,8 +43,7 @@ def _new_package(
         The root of the package.
     """
     parent.mkdir(parents=True, exist_ok=True)
-    helpers.sacrist("new", "--preset", preset, "hello", cwd=parent)
-    package = parent / "hello"
+    package = helpers.hello_world(parent, preset=preset)
     helpers.write_main(package, _MAIN_CPP.replace("{marker}", marker))
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 0, built.stderr
@@ -174,8 +173,7 @@ def test_the_objects_do_not_depend_on_where_the_package_is(
 
 
 def test_file_macro_is_relative_to_the_root(tmp_path: pathlib.Path) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     (package / "src" / "greeting.h").write_text(
         "#pragma once\n\ninline const char* HeaderFile() { return __FILE__; }\n"
     )

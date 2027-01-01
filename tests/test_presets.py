@@ -69,15 +69,12 @@ def _new_package(
     Args:
         tmp_path: The directory to create the package in.
         lints: What the manifest holds after the `[package]` table.
-        main: The source of the binary. Defaults to what `sacrist new`
-            writes.
+        main: The source of the binary. Defaults to one that says hello.
 
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     _write_manifest(package, lints)
     if main is not None:
         helpers.write_main(package, main)
@@ -284,8 +281,7 @@ def test_everything_is_refused_beside_each_preset(
 def test_a_change_of_preset_leaves_nothing_of_the_strict_one_behind(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "--preset", "strict", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path, preset="strict")
     strict = helpers.sacrist("build", cwd=package)
     assert strict.returncode == 0, strict.stderr
 

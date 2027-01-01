@@ -196,8 +196,8 @@ def check(
             compiler is only checked when `CC` chooses one.
         needs_libcxx: Whether the package has the strict preset and C++ to
             compile with libc++. Without it, libc++ is not looked for.
-        needs_git: Whether the package has dependencies to clone. Without
-            it, git is not looked for.
+        needs_git: Whether there may be a dependency to clone. Without it,
+            git is not looked for, and a record that has it still counts.
 
     Returns:
         The tools to build with.
@@ -220,6 +220,9 @@ def check(
 
     recorded = _read(record)
     ccache_version = (recorded or {}).pop(_CCACHE_VERSION, None)
+    if recorded and not needs_git:
+        # The last command may have needed it, and the next one may too.
+        recorded.pop(_GIT.key, None)
     # The compiler is what looks up the linker, and that takes running it.
     # As long as nothing else has changed, the linker is where it was.
     remembered = paths | {

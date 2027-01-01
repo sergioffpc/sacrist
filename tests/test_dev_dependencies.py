@@ -36,9 +36,7 @@ def _new_package(
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     helpers.write_main(package, main)
     _set_tables(package, tables)
     return package

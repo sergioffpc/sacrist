@@ -368,15 +368,12 @@ def _new_package(
     Args:
         tmp_path: The directory to create the package in.
         manifest: The whole manifest.
-        main: The source of the binary. Defaults to what `sacrist new`
-            writes.
+        main: The source of the binary. Defaults to one that says hello.
 
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     (package / "sacrist.toml").write_text(manifest, encoding="utf-8")
     if main is not None:
         helpers.write_main(package, main)

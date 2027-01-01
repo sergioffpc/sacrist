@@ -165,6 +165,28 @@ def home() -> pathlib.Path:
     return pathlib.Path(path) if chosen else pathlib.Path(path) / ".sacrist"
 
 
+def may_clone(
+    package: package_lib.Package, purpose: package_lib.Purpose | None
+) -> bool:
+    """Returns whether `build` may have to clone a dependency.
+
+    That is one that it needs, even if its clone is there, or one whose commit
+    the lockfile lacks.
+
+    Args:
+        package: The package.
+        purpose: What is built besides the library and the binaries, if
+            anything.
+
+    Raises:
+        errors.SacristError: The lockfile cannot be used.
+    """
+    lockfile = lockfile_lib.Lockfile(package.root)
+    return bool(package.dependencies_for(purpose)) or any(
+        lockfile.commit(each) is None for each in package.dev_dependencies
+    )
+
+
 def build(
     package: package_lib.Package,
     profile: profiles.Profile,

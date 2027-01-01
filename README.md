@@ -72,22 +72,27 @@ it. To build projects, it needs these tools:
 | lld | 22 | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
-| git, for a package with [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
+| git, to clone [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
 
 `sacrist build`, `run`, `test` and `bench` check them first, and report in one
 message every tool that is missing, of another version or does not answer. A
 check that passed is remembered in `build/`, and is only repeated when a tool or
 one of `CC`, `CXX` and `PATH` changes.
 
-A package from `sacrist new` needs nothing else. One with the
+git is only needed by a command that uses a dependency, or has to find the commit
+of one for [the lockfile](#the-lockfile). In a new package, `sacrist test` and
+`sacrist bench` need it, and `sacrist build` and `sacrist run` do not.
+
+A package from `sacrist new` needs these and nothing else. One with the
 [strict preset](#strict-preset) also needs libc++ 22, the standard library of
 LLVM, and the sanitizer runtimes of Clang 22. The same check says when libc++ is
 missing. A strict package that sets `stdlib = "libstdc++"` does not need it. Any
 other package only needs it for `stdlib = "libc++"`, and the check does not look
 for it.
 
-A package with `[dependencies]` also needs the C compiler, whether it has `.c`
-sources or not: a dependency may have some.
+A package with `[dependencies]` or `[dev-dependencies]`, as a new one has, also
+needs the C compiler, whether it has `.c` sources or not: a dependency may have
+some.
 
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
@@ -177,24 +182,50 @@ cache. The clone, if there is one, is an ordinary directory.
 sacrist new hello
 cd hello
 sacrist run
+sacrist test
+sacrist bench
 ```
 
-`sacrist new hello` creates the directory `hello/` with a manifest, a source,
-a `.gitignore` and a git repository:
+`sacrist new hello` creates the directory `hello/`, with a git repository and a
+package that has one function, and a test and a benchmark of it:
 
 ```
 hello/
 ├── .git/
 ├── .gitignore
-├── sacrist.toml
-└── src/
-    └── main.cpp
+├── sacrist.toml           # the manifest
+├── sacrist.lock           # the commits of the dependencies
+├── include/hello/
+│   └── hello.h
+├── src/
+│   ├── hello.cpp          # the library
+│   ├── hello_test.cpp     # a unit test of the library
+│   └── main.cpp           # the binary
+└── bench/
+    └── hello_bench.cpp    # a benchmark of the library
 ```
 
-`sacrist run` builds the package and runs its binary, which prints
-`Hello, world!`. The binary is `build/debug/hello`. From here, edit
-`src/main.cpp`, add sources beside it, and run again: only what changed is
-compiled.
+The files of the library and its namespace have the name of the package, with a
+`-` as a `_`: the function is `hello::Hello`. If a keyword, a macro, a function of
+the C library or another file has that name, they are called `<name>_lib`. In a
+package named `log`, the function is `log_lib::Hello`.
+
+- `sacrist run` builds the library and the binary, `build/debug/hello`, and runs
+  it: it prints `Hello, world!`.
+- `sacrist test` builds and runs the [unit tests](#unit-tests), with
+  [GoogleTest](https://github.com/google/googletest).
+- `sacrist bench` builds and runs the [benchmarks](#benchmarks), with
+  [Google Benchmark](https://github.com/google/benchmark).
+
+The two libraries are
+[dependencies](#dependencies-for-tests-and-benchmarks) like any other. The first
+`sacrist test` clones and builds one, and the first `sacrist bench` the other.
+`sacrist run` needs neither of them, nor the network. From here, edit the
+sources, add others beside them, and run again: only what changed is compiled.
+
+An [editor](#editor) with clangd sees what the last command built: it finds the
+headers of GoogleTest after `sacrist test`, and those of Google Benchmark after
+`sacrist bench`.
 
 The package has the [default preset](#presets): the usual compiler warnings,
 which do not fail the build. In place of the first command above,
@@ -354,7 +385,8 @@ Without `stdlib`, a package with the [strict preset](#strict-preset) gets
 libc++, and any other package gets libstdc++.
 
 GNU extensions are off: the compiler gets `-std=c++23`, not `-std=gnu++23`. A
-change to either field takes effect on the next build.
+change to either field takes effect on the next build. The sources that
+`sacrist new` writes need C++17 or later, and so does GoogleTest.
 
 ### Editor
 
@@ -373,9 +405,9 @@ flags as the build. `sacrist new` lists the link in `.gitignore`. A
 ```
 hello/
 ├── sacrist.toml
-├── include/hello/    # public headers: #include "hello/greeting.h"
+├── include/hello/    # public headers: #include "hello/hello.h"
 └── src/
-    ├── greeting.cpp  # the library, with its private headers
+    ├── hello.cpp     # the library, with its private headers
     └── main.cpp      # the binary, linked to the library
 ```
 
@@ -489,32 +521,27 @@ together: `sacrist run --release --bin client`.
 
 ### Unit tests
 
-```
-hello/
-├── sacrist.toml
-└── src/
-    ├── greeting.cpp
-    ├── greeting_test.cpp  # a unit test
-    └── main.cpp
-```
-
 The sources in `src/` and its subdirectories whose name ends in `_test`, such as
-`greeting_test.cpp`, are the unit tests of the package. `sacrist test` builds all
-of them as one binary and runs it. The framework is a library like any other,
-in `[dev-dependencies]`. This one is GoogleTest, with its `main`:
-
-```toml
-[dev-dependencies]
-googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], for = ["test"] }
-```
+`hello_test.cpp`, are the unit tests of the package. `sacrist test` builds all of
+them as one binary and runs it. The one that `sacrist new` writes is this:
 
 ```cpp
-#include "greeting.h"
+#include "hello/hello.h"
 
 #include <gtest/gtest.h>
 
-TEST(Greeting, SaysHello) { EXPECT_EQ(Greeting(), "Hello"); }
+namespace hello {
+namespace {
+
+TEST(HelloTest, GreetsByName) { EXPECT_EQ(Hello("world"), "Hello, world!"); }
+
+}  // namespace
+}  // namespace hello
 ```
+
+The framework is a library like any other, which the package names in
+[`[dev-dependencies]`](#dependencies-for-tests-and-benchmarks). That of a new
+package is GoogleTest, with its `main`.
 
 - The tests include the headers of `src/`, the private ones too, and those of
   `include/`. They are linked to the library of the package, to its
@@ -570,7 +597,8 @@ differences:
 - A source that a `[[bin]]` table declares is a binary and not a test, and is not
   part of the test whose directory it is in.
 
-Each test is a program of its own, with its own `main` or that of a library:
+Each test is a program of its own, with its own `main` or that of a library.
+`sacrist new` writes none, but the GoogleTest of a new package is for them too:
 
 ```cpp
 // tests/roundtrip.cpp
@@ -650,8 +678,8 @@ hello/
 ├── include/hello/
 ├── src/
 └── bench/
-    ├── length.cpp    # the benchmark length
-    └── sort/         # the benchmark sort, made of every source here
+    ├── hello_bench.cpp  # the benchmark hello_bench
+    └── sort/            # the benchmark sort, made of every source here
         ├── main.cpp
         └── data.cpp
 ```
@@ -684,38 +712,30 @@ and leave those files where they are. `bench` does not build the binaries of the
 package. It compiles nothing again that a build in `release` has compiled, and
 the other way round.
 
-With [Google Benchmark](https://github.com/google/benchmark), whose
-`benchmark_main` has the `main`, a benchmark is this:
+The one that `sacrist new` writes uses Google Benchmark, which has the `main`:
 
 ```cpp
-// bench/length.cpp
 #include <benchmark/benchmark.h>
 
-#include "hello/length.h"
+#include "hello/hello.h"
 
+namespace hello {
 namespace {
 
-void BM_Length(benchmark::State& state) {
+void BM_Hello(benchmark::State& state) {
   for (auto _ : state) {
-    benchmark::DoNotOptimize(hello::Length("one two three"));
+    benchmark::DoNotOptimize(Hello("world"));
   }
 }
 
-BENCHMARK(BM_Length);
+BENCHMARK(BM_Hello);
 
 }  // namespace
+}  // namespace hello
 ```
 
-```toml
-[dev-dependencies]
-benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], options = { BENCHMARK_ENABLE_TESTING = false }, for = ["bench"] }
-```
-
-The library looks for GoogleTest, to build its own tests, unless
-[its option](#setting-the-cmake-options) says not to.
-
-`sacrist bench -- --benchmark_filter=Length` then runs the benchmarks with a name
-that has `Length` in it. Version 1.9.4 does not build with Clang 22.
+`sacrist bench -- --benchmark_filter=Hello` runs the benchmarks with a name that
+has `Hello` in it.
 
 ### Dependencies
 
@@ -965,12 +985,19 @@ builds the library again. Two projects with the same recipe share the build.
 #### Dependencies for tests and benchmarks
 
 `[dev-dependencies]` names the libraries that only the tests and the benchmarks
-of the package need, with the keys of `[dependencies]` and one more, `for`:
+of the package need, with the keys of `[dependencies]` and one more, `for`.
+`sacrist new` writes these two:
 
 ```toml
 [dev-dependencies]
 googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], for = ["test"] }
+benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], options = { BENCHMARK_ENABLE_TESTING = false }, for = ["bench"] }
 ```
+
+They can be changed or taken out like any other. Google Benchmark has to be
+1.9.5 or later: 1.9.4 does not build with Clang 22. Its option is there because
+it needs GoogleTest unless
+[its own tests are off](#setting-the-cmake-options).
 
 - The library and the binaries of the package are not linked to them and do not
   find their headers. `sacrist build` and `sacrist run` do not build them.
@@ -1066,11 +1093,12 @@ built again.
 
 #### The lockfile
 
-The first build writes `sacrist.lock`, beside `sacrist.toml`, with the exact
-commit of each dependency. Commit it to the repository of the package: every
-build after that, on any machine, uses those commits, even if a branch or a tag
-has moved. A build that changes nothing in the file does not write it, and a
-commit that is already in `~/.sacrist` is used without reaching its repository.
+`sacrist.lock`, beside `sacrist.toml`, has the exact commit of each dependency.
+`sacrist new` writes it, and a build adds what it lacks. Commit it to the
+repository of the package: every build after that, on any machine, uses those
+commits, even if a branch or a tag has moved. A build that changes nothing in the
+file does not write it, and a commit that is already in `~/.sacrist` is used
+without reaching its repository.
 
 - After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
   `sacrist.toml`, or after one of them is added or taken out, the next build
@@ -1207,7 +1235,7 @@ writes `"default"`, or the one that `--preset` names:
 
 ### Strict preset
 
-`sacrist new --preset strict` writes this manifest:
+The manifest that `sacrist new --preset strict` writes starts with this:
 
 ```toml
 [package]

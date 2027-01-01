@@ -20,7 +20,7 @@ def _errors(
     """
     package = tmp_path / "hello"
     if not package.exists():
-        assert helpers.sacrist("new", "hello", cwd=tmp_path).returncode == 0
+        helpers.hello_world(tmp_path)
     path = package / "sacrist.toml"
     path.write_text(manifest, encoding="utf-8")
 
@@ -47,11 +47,11 @@ def test_invalid_toml_reports_the_file_the_line_and_the_column(
 
 
 def test_a_manifest_that_is_not_utf8_is_refused(tmp_path: pathlib.Path) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    path = tmp_path / "hello" / "sacrist.toml"
+    package = helpers.hello_world(tmp_path)
+    path = package / "sacrist.toml"
     path.write_bytes(b'[package]\nname = "hell\xff"\n')
 
-    built = helpers.sacrist("build", cwd=tmp_path / "hello")
+    built = helpers.sacrist("build", cwd=package)
 
     assert built.returncode == 1
     assert "Traceback" not in built.stderr
@@ -140,8 +140,7 @@ def test_a_key_outside_any_table_is_an_error(tmp_path: pathlib.Path) -> None:
 
 
 def test_package_metadata_is_ignored(tmp_path: pathlib.Path) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write(
             "\n[package.metadata]\nanything = 1\n"
@@ -494,8 +493,7 @@ def test_a_long_name_or_value_is_shortened_with_a_mark(
 def test_the_mistakes_of_a_bin_table_that_need_the_files_come_with_the_rest(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     (package / "tools").mkdir()
     (package / "src" / "bin").mkdir()
     for path in ("tools/a.cpp", "tools/a;b.cpp", "tools/a.h"):
@@ -551,8 +549,7 @@ def test_the_mistakes_of_a_bin_table_that_need_the_files_come_with_the_rest(
 def test_a_declared_binary_named_as_one_found_in_src_is_a_mistake(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     (package / "tools").mkdir()
     (package / "src" / "bin").mkdir()
     (package / "tools" / "a.cpp").write_text("int main() { return 0; }\n")

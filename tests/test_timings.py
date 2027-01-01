@@ -112,9 +112,7 @@ def _new_package(
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path, preset=preset)
     helpers.write(package, "src/tower.h", _TOWER_H)
     helpers.write(package, "src/tiny.h", _TINY_H)
     helpers.write(
