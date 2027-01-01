@@ -9,6 +9,8 @@ Everything is kept in the directory that `home` returns:
     build/<name>-<hash>/build       the CMake build directory of a library
     build/<name>-<hash>/install     what the library installs
     build/<name>-<hash>/hardening   what hardens it, for a strict package
+    build/<name>-<hash>/unused-options
+                                    the options that it does not use, if any
 
 Each `<name>-<hash>` is an entry of the cache, with the files of `cache` in it.
 """
@@ -34,6 +36,7 @@ from sacrist import git as git_lib
 from sacrist import hardening
 from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
+from sacrist import options as options_lib
 from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
@@ -51,6 +54,11 @@ _BUILD_TYPES = {
 # Where CMake describes a build directory to other programs, in it, as
 # cmake-file-api(7) says.
 _DESCRIPTIONS = pathlib.Path(".cmake", "api", "v1")
+
+# The file of an entry with the name of each option that the library did not
+# use when it was configured, one in each line. It is there before the entry is
+# complete. A build without such options has none.
+_UNUSED_OPTIONS = "unused-options"
 
 # The variables that have find_package search the package registries of CMake,
 # that of the user and that of the system.
@@ -268,13 +276,10 @@ def build(
             hardening_files,
             shared_key,
             environment,
+            used,
             verbose,
         )
         recording.add_dependency(dependency.name, start, reused)
-        if reused and not all(
-            _paths(path) in used for path in packages[dependency.name].values()
-        ):
-            _say(f"reusing the build of {dependency.name}")
     return packages
 
 
@@ -388,7 +393,7 @@ def missing_targets(
     # is from. So it runs again, and writes down its commands with the file
     # that each one is in.
     trace = build_dir / "trace.json"
-    process.output_of_failure(
+    process.output_of(
         [
             *("cmake", build_dir, "--trace-expand", "--trace-format=json-v1"),
             f"--trace-redirect={trace}",
@@ -581,7 +586,7 @@ def _checkout(
         # Many servers still give it to whoever names it.
         refspec = f"{locked}:{_COMMITS}/{locked}"
         fetch = ("fetch", "--no-auto-gc", "--no-tags", url, refspec)
-        process.output_of_failure(
+        process.output_of(
             _git_command(_git_dir(repository), *fetch), environment, verbose
         )
         commit = _commit(dependency, repository, environment)
@@ -686,12 +691,17 @@ def _build(
     hardening_files: dict[str, str],
     shared_key: dict[str, Any],
     environment: dict[str, str],
+    used: str,
     verbose: bool,
 ) -> tuple[dict[str, pathlib.Path], bool]:
     """Builds a library and its CMake packages, unless they are there.
 
     With a recipe, there is one package, in the build directory. Without one,
     they are what the library installs, beside its build.
+
+    The user is told of a build that is there if the package did not have it,
+    and of the options that the library does not use. That comes before its
+    packages are looked for: one may be missing because of such an option.
 
     Args:
         dependency: The dependency.
@@ -703,6 +713,7 @@ def _build(
             by its name. Empty for a package without the strict preset.
         shared_key: The part of the key that any dependency has.
         environment: The environment to run CMake in.
+        used: The generated project of the last builds of the package.
         verbose: Whether to show the commands and their output.
 
     Returns:
@@ -770,6 +781,14 @@ def _build(
                     lock,
                 )
                 entry.complete()
+    # The project has the directory of each package in quotes.
+    start = cmake_lib.quoted(f"{entry.directory.as_posix()}/")[:-1]
+    if reused and start not in used:
+        _say(f"reusing the build of {dependency.name}")
+        with contextlib.suppress(FileNotFoundError):
+            record = entry.directory / _UNUSED_OPTIONS
+            unused = record.read_text(encoding="utf-8").splitlines()
+            _warn_of_unused(dependency, unused)
     if recipe is None:
         return _installed_packages(dependency, prefix), reused
     if any(
@@ -896,6 +915,10 @@ def _install(
     its tests and examples may not even compile here. With a recipe, they are
     the ones that it exports, which are used from the build directory.
 
+    The options that the library does not use are recorded beside the build
+    directory. The user is told of them before the library is compiled, which
+    may fail because of them.
+
     Args:
         dependency: The dependency.
         project: The directory of its sources, or of the project around its
@@ -919,10 +942,12 @@ def _install(
     query.parent.mkdir(parents=True)
     query.touch()
 
-    def run(problem: str, *command: str | pathlib.Path) -> None:
+    def run(
+        problem: str, *command: str | pathlib.Path, is_read: bool = False
+    ) -> str:
         # A relative path in the environment would start from the directory of
         # sacrist, which is not in the key.
-        _run(
+        return _run(
             [*command],
             dependency,
             problem,
@@ -930,9 +955,10 @@ def _install(
             verbose,
             build_dir,
             lock,
+            is_read,
         )
 
-    run(
+    configured = run(
         "CMake could not configure the library"
         f"{_with_choices(dependency, recipe)}",
         *("cmake", "-S", project, "-B", build_dir, "-G", "Ninja"),
@@ -945,7 +971,16 @@ def _install(
             if hardening_project is not None
             else []
         ),
+        is_read=bool(dependency.options),
     )
+    unused = options_lib.unused(
+        dependency.options, configured, build_dir.parent
+    )
+    if unused:
+        (build_dir.parent / _UNUSED_OPTIONS).write_text(
+            "".join(f"{name}\n" for name in unused), encoding="utf-8"
+        )
+        _warn_of_unused(dependency, unused)
     # A variable of the same name in the library hides that of sacrist.
     if (
         hardening_project is not None
@@ -977,10 +1012,10 @@ def _install(
             )
     if targets:
         run(failed, *compile_all, "--target", *targets)
-    failure = process.output_of_failure(
+    is_installed, _ = process.output_of(
         install, environment, verbose, build_dir, lock
     )
-    if failure is not None:
+    if not is_installed:
         # A file that no installed target needs, such as a generated header,
         # is only there once everything is built.
         run(failed, *compile_all)
@@ -1089,7 +1124,8 @@ def _run(
     verbose: bool,
     directory: pathlib.Path | None = None,
     lock: int | None = None,
-) -> None:
+    is_read: bool = False,
+) -> str:
     """Runs a command for a dependency, and shows its output if it fails.
 
     Args:
@@ -1100,16 +1136,22 @@ def _run(
         verbose: Whether to show the command, and its output as it runs.
         directory: The directory to run it in, if not the current one.
         lock: The file descriptor of a lock that the command gets, if any.
+        is_read: Whether the output is needed although the user sees it.
+
+    Returns:
+        What the command printed, as `process.output_of` does.
 
     Raises:
         errors.SacristError: The command failed.
     """
-    output = process.output_of_failure(
-        command, environment, verbose, directory, lock
+    succeeded, output = process.output_of(
+        command, environment, verbose, directory, lock, is_read
     )
-    if output is not None:
-        sys.stderr.write(output)
+    if not succeeded:
+        if not verbose:
+            sys.stderr.write(output)
         raise _error(dependency, problem)
+    return output
 
 
 def _create(path: pathlib.Path, fill: Callable[[pathlib.Path], None]) -> None:
@@ -1150,6 +1192,18 @@ def _digest(text: str) -> str:
 def _say(message: str) -> None:
     """Tells the user what takes long, on stderr."""
     print(message, file=sys.stderr, flush=True)
+
+
+def _warn_of_unused(
+    dependency: package_lib.Dependency, names: Sequence[str]
+) -> None:
+    """Warns of the options that a library does not use, if there are any."""
+    if names:
+        which = "option" if len(names) == 1 else "options"
+        _say(
+            f"warning: dependency {dependency.name} does not use the {which} "
+            f"{', '.join(names)}"
+        )
 
 
 def _error(

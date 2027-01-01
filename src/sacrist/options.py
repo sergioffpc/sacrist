@@ -1,7 +1,8 @@
 """The `options` of a dependency: the CMake options of its build."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 import dataclasses
+import pathlib
 import re
 from typing import Any
 import unicodedata
@@ -62,6 +63,17 @@ _DIRECTORY = re.compile(r"CMAKE_(INSTALL_.*DIR|.+_OUTPUT_DIRECTORY(_.+)?)")
 # another name.
 _RELATIVE_PATH = re.compile(r"(?!/)(?!(.*/)?\.\.(/|$))[A-Za-z0-9 _.+/-]*")
 
+# What CMake prints once it has configured a project, whatever the log level.
+_CONFIGURED = "-- Configuring done"
+
+# What it prints after that of the variables of its command line that nothing
+# used. CMake has no translations, and the text is the same from 3.25 to 4.2.
+_UNUSED = re.compile(
+    r"^  Manually-specified variables were not used by the project:\n\n"
+    r"((?:    .+\n)+)",
+    re.MULTILINE,
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class Option:
@@ -117,6 +129,44 @@ def from_manifest(table: manifest.Table, name: str) -> tuple[Option, ...]:
         for each, value in sorted(values.items())
         if _NAME.fullmatch(each) and _is_value(value)
     )
+
+
+def unused(
+    options: Sequence[Option], output: str, directory: pathlib.Path
+) -> list[str]:
+    """Finds the options that a library did not use when it was configured.
+
+    Args:
+        options: The options that the library got.
+        output: What CMake printed while it configured the library.
+        directory: The directory that has all the files of the library.
+
+    Returns:
+        The names of the options, in order. Empty if CMake does not say what
+        was not used. CMake does not count all uses, and two kinds of options
+        are left out: its own variables, and those that a file of the library
+        asks about with `DEFINED` or `$CACHE`.
+    """
+    # A library may run CMake for another project while it is configured.
+    found = _UNUSED.search(output.rpartition(_CONFIGURED)[2])
+    listed = set(map(str.strip, found[1].splitlines())) if found else set()
+    names = [
+        option.name
+        for option in options
+        if option.name in listed and not option.name.startswith("CMAKE_")
+    ]
+    if not names:
+        return []
+    asked = re.compile(
+        r"(?:\bDEFINED\s+\"?(?:CACHE\{)?|\$CACHE\{)"
+        rf"({'|'.join(map(re.escape, names))})(?![\w/.+-])"
+    )
+    for pattern in ("CMakeLists.txt", "*.cmake"):
+        for file in directory.rglob(pattern):
+            if file.is_file():
+                text = file.read_text(encoding="utf-8", errors="replace")
+                listed.difference_update(asked.findall(text))
+    return [name for name in names if name in listed]
 
 
 def _problems(values: Mapping[str, Any]) -> Iterator[str]:

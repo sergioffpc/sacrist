@@ -673,7 +673,7 @@ benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targe
 - A [recipe](#libraries-without-a-cmake-package) gets the options too, as
   variables, and so does a library that it adds with `add_subdirectory`.
 - A variable that the library sets itself, with a plain `set`, hides the option,
-  and CMake says nothing. A relative path for a variable that the library
+  and there is no warning. A relative path for a variable that the library
   declares as a `PATH` or a `FILEPATH` starts from its build directory, as with
   `-D`.
 - The options of CMake that are known to break what the package and its libraries
@@ -691,10 +691,18 @@ benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targe
 - `CMAKE_INSTALL_LIBDIR` and the like take a relative path with no `..`, such as
   `"lib64"`. A library that would install files outside its directory in the cache
   is an error, whatever its options are called.
-- CMake only warns of an option that the library does not have, and its output is
-  not shown when it works. After `building <name>`, `sacrist build --verbose`
-  shows it, under "Manually-specified variables were not used by the project".
-  Some that sacrist sets may be there too.
+- An option that the library does not use is a warning, and the build goes on:
+
+  ```
+  warning: dependency benchmark does not use the option BENCHMARK_ENABLE_TESTNG
+  ```
+
+  It may have a mistake in its name, or the library may only look at it in some
+  cases, such as on another system. The warning comes after `building <name>` or
+  `reusing the build of <name>`, when the package gets a build of the library
+  that it did not have, and is not repeated in the builds after that. To see it
+  again, run `sacrist clean` and build. The variables of CMake itself, whose
+  names start with `CMAKE_`, are never in it.
 
 When the library cannot be configured or built, or installs no CMake package, the
 error has the options:
