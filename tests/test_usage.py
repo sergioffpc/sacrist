@@ -38,6 +38,8 @@ Arguments:
 Options:
       --vcs <VCS>        The repository to create, unless the directory is in \
 one [default: git] [possible values: git, none]
+      --bin              Use a binary (application) template [default]
+      --lib              Use a library template
       --preset <PRESET>  The preset of the warnings and the checks of the \
 package [default: default] [possible values: default, strict]
   -h, --help             Print help
@@ -185,6 +187,17 @@ def test_the_help(
             "unexpected argument '--rel' found",
             "sacrist build [OPTIONS]",
         ),
+        # The one that comes last is the mistake, wherever the path is.
+        (
+            ["new", "--bin", "--lib", "hello"],
+            "argument --lib: not allowed with argument --bin",
+            "sacrist new [OPTIONS] <PATH>",
+        ),
+        (
+            ["new", "--lib", "hello", "--bin"],
+            "argument --bin: not allowed with argument --lib",
+            "sacrist new [OPTIONS] <PATH>",
+        ),
         (
             ["run", "--bin"],
             "argument --bin: expected one argument",
@@ -228,6 +241,7 @@ def test_a_mistake_shows_the_usage_of_the_command(
         f"error: {message}\n\nUsage: {usage}\n\n"
         "For more information, try '--help'.\n"
     )
+    assert list(tmp_path.iterdir()) == []
 
 
 def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:

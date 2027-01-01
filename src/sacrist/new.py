@@ -145,19 +145,23 @@ class Vcs(enum.Enum):
     NONE = "none"
 
 
-def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
+def new_package(
+    path: pathlib.Path, vcs: Vcs, preset: str, is_library: bool
+) -> None:
     """Creates a package in a new directory.
 
-    The package has a library with one function, a binary that calls it, a
-    unit test and a benchmark of it, and a lockfile. It has the newest
-    edition, and its sources pass each preset without a warning. It gets a git
-    repository too, unless it is already inside one. If git cannot create it,
-    the package is created all the same, with a warning on stderr.
+    The package has a library with one function, a unit test and a benchmark of
+    it, a lockfile and, unless it is a library alone, a binary that calls the
+    function. It has the newest edition, and its sources pass each preset
+    without a warning. It gets a git repository too, unless it is already
+    inside one. If git cannot create it, the package is created all the same,
+    with a warning on stderr.
 
     Args:
         path: The directory to create. Its last component names the package.
         vcs: The repository to create.
         preset: The preset of its `[lints]`, one of `editions.PRESETS`.
+        is_library: Whether it is a library alone, with no binary.
 
     Raises:
         errors.SacristError: The path already exists, or its last component
@@ -180,7 +184,7 @@ def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
     # With the class that writes it after a build, the file is the same.
     package, _ = package_lib.read_package(path)
     lockfile.Lockfile(path).update(package.all_dependencies, _COMMITS)
-    _write_sources(path, _LIBRARY | _MAIN)
+    _write_sources(path, _LIBRARY if is_library else _LIBRARY | _MAIN)
     (path / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
     if vcs is Vcs.NONE:
         return
