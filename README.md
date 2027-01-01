@@ -38,7 +38,8 @@ sacrist answers them once:
 - **The same build everywhere.** sacrist sets every flag itself, ignores
   `CXXFLAGS` and `LDFLAGS`, and makes the paths in the objects relative to the
   package: two checkouts of a package produce the same objects, and share them
-  through ccache.
+  through ccache. Only the tests that [run its binaries](#running-the-binaries)
+  have the path of the package in them.
 - **One toolchain, checked.** Clang, lld, CMake and Ninja, tested before every
   build that could be affected, with one message that names everything that
   is missing or too old.
@@ -256,7 +257,7 @@ the package is created without a repository, and a warning says why.
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist build --timings` | Builds from nothing, and reports [where the time goes](#where-the-time-of-a-build-goes) |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
-| `sacrist test` | Builds the [unit tests](#unit-tests) and the [integration tests](#integration-tests) of the package, then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
+| `sacrist test` | Builds the [unit tests](#unit-tests) and the [integration tests](#integration-tests) of the package, with the [binaries that these may run](#running-the-binaries), then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
 | `sacrist test Hello` | Runs the tests with `Hello` in their names, or those that a [GoogleTest filter](#choosing-the-tests-to-run) matches |
 | `sacrist test --test <name>` | Builds and runs one integration test |
 | `sacrist test -- a b` | Passes `a b` to each test binary |
@@ -548,8 +549,8 @@ package is GoogleTest, with its `main`.
   `[dependencies]` and to the
   [`[dev-dependencies]` for tests](#dependencies-for-tests-and-benchmarks).
 - They are not linked to `src/main.cpp`, nor to any other source of a binary:
-  what is to be tested goes in the library. `sacrist test` does not build the
-  binaries.
+  what is to be tested goes in the library. `sacrist test` only builds the
+  binaries for the [integration tests](#running-the-binaries).
 - One of the tests, or a library, has to have the `main`. The tests fail if it
   returns anything but 0.
 - The tests run in the root of the package, wherever sacrist is started. What
@@ -633,11 +634,40 @@ TEST(Message, SurvivesARoundTrip) {
   tests share: `tests/roundtrip.cpp` includes `"common/files.h"`, and
   `tests/server/main.cpp` includes `"../common/files.h"`. A source there is part
   of no test, so what the tests share has to be in the headers.
-- In a package of binaries alone, there is no library to test. `sacrist test`
-  does not build the binaries, so a test cannot count on them being there.
 
 A test is built as `<package>.test.<name>` in `build/debug/` or `build/release/`,
 so it may have the name of a binary, of a benchmark or of the package.
+
+#### Running the binaries
+
+An integration test can run the [binaries](#binaries) of the package, which is
+how a command-line tool is tested. `sacrist test` builds them first, in the same
+profile, and each test has a macro with the path of each one:
+
+```cpp
+// tests/cli.cpp
+#include <cstdlib>
+
+int main() { return std::system(SACRIST_BIN_EXE_hello) == 0 ? 0 : 1; }
+```
+
+- The macro is `SACRIST_BIN_EXE_<name>`, with the name of the binary as it is
+  written, but for each `-`, which becomes `_`: that of `port-scan` is
+  `SACRIST_BIN_EXE_port_scan`. A mistake in the name does not compile.
+- It is a string literal with the absolute path, so the test also works when it
+  is started by hand, in a debugger, or from another directory. A shell, such as
+  that of `std::system`, splits a path with a space in it, unless it is quoted:
+  `"'" SACRIST_BIN_EXE_hello "' --version"`.
+- All the binaries are built, also with `--test <name>`, and if one does not
+  compile, no test runs. In a package with no integration test, `sacrist test`
+  does not build them.
+- A change in a binary does not compile the tests again. One that is added,
+  removed or renamed does.
+- Two binaries whose macros would be the same, such as `a-b` and `a_b`, are an
+  error of `sacrist test`. The other commands go on without the integration
+  tests, which [clangd](#editor) then does not know.
+- A package may have binaries and integration tests alone, with no library.
+- The unit tests and the benchmarks do not have the macros.
 
 ### Choosing the tests to run
 
@@ -658,9 +688,10 @@ sacrist test -- --gtest_list_tests # flags of the framework
 - Every test binary is built and runs with the filter. In one where no test
   matches, GoogleTest says that it ran none, and that is not a failure: after a
   mistake in the filter, `sacrist test` succeeds.
-- `--test <name>` builds and runs one [integration test](#integration-tests), so
-  another test that does not compile is not in its way. With a name that none
-  has, `test` fails and lists those of the package. It goes with a filter too:
+- `--test <name>` builds and runs one [integration test](#integration-tests),
+  with the [binaries](#running-the-binaries) of the package, so another test that
+  does not compile is not in its way. With a name that none has, `test` fails and
+  lists those of the package. It goes with a filter too:
   `sacrist test --test roundtrip Message`. The unit tests have no name to choose
   them by.
 - Whatever follows `--` is passed to each test binary that runs, as it is and
@@ -1556,8 +1587,10 @@ When [ccache](https://ccache.dev) is in `PATH`, `sacrist build`, `run`, `test` a
 sources, in the `debug` and the `release` profile. A build then takes
 from the cache the objects that were already compiled from the same sources:
 after the `build` directory was deleted, or in another clone or worktree of the
-same package. Without ccache, the build is the same, only slower, and the
-objects are byte for byte the same.
+same package. Only the integration tests of a package with binaries are compiled
+again in each clone, because they have
+[the paths of these](#running-the-binaries). Without ccache, the build is the
+same, only slower, and the objects are byte for byte the same.
 
 sacrist needs ccache 4.11 or later, and was tested with 4.12.3. It checks the
 `ccache` it finds together with the other tools. One that is older, fails or

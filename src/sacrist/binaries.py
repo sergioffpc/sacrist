@@ -260,6 +260,11 @@ def has_cxx(binaries: Sequence[Binary]) -> bool:
     return any(library.has_cxx(list(binary.sources)) for binary in binaries)
 
 
+def target(package: package_lib.Package, binary: Binary) -> str:
+    """Returns the name of the CMake target of a binary in `cmake`."""
+    return f"{package.name}.bin.{binary.name}"
+
+
 def cmake(
     package: package_lib.Package,
     binaries: list[Binary],
@@ -287,7 +292,6 @@ def cmake(
     root = cmake_lib.quoted(package.root.as_posix())
     lines = enable_c(binaries, cc)
     for binary in binaries:
-        target = f"{package.name}.bin.{binary.name}"
         # CMake gives Ninja a rule named as the output, and has others of its
         # own with names that a binary may have, such as `all` and `clean`. With
         # the directories in the name of the output, the two never meet.
@@ -295,12 +299,12 @@ def cmake(
         lines += define(
             package,
             binary,
-            target,
+            target(package, binary),
             output.as_posix(),
             [package.root / "src"],
         )
         lines.append(
-            f"set_target_properties({target} PROPERTIES "
+            f"set_target_properties({target(package, binary)} PROPERTIES "
             f"RUNTIME_OUTPUT_DIRECTORY {root})"
         )
     return "".join(f"{line}\n" for line in lines)
@@ -333,6 +337,7 @@ def define(
     output: str,
     include: list[pathlib.Path],
     purpose: package_lib.Purpose | None = None,
+    options: Sequence[str] = (),
 ) -> list[str]:
     """Returns the CMake lines that define a binary and what it is linked to.
 
@@ -346,14 +351,15 @@ def define(
             that it gets from the library.
         purpose: What the binary is for, if it is a test or a benchmark. It is
             linked to the dev-dependencies for that, and may register itself.
+        options: Flags of the compiler, besides those of the package.
 
     Returns:
         The lines.
     """
     if binary.directory:
         include = [*include, binary.directory]
-    flags = package.lints.registering_flags if purpose else ()
-    options = " ".join(map(cmake_lib.quoted, flags))
+    registering = package.lints.registering_flags if purpose else ()
+    flags = " ".join(map(cmake_lib.quoted, (*registering, *options)))
     return [
         "",
         f"add_executable({target}",
@@ -369,8 +375,8 @@ def define(
         *dependencies.link(package, target, purpose),
         # After the flags of the preset, which every target has.
         *(
-            [f"target_compile_options({target} PRIVATE {options})"]
-            if options
+            [f"target_compile_options({target} PRIVATE {flags})"]
+            if flags
             else []
         ),
     ]

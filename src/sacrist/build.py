@@ -156,7 +156,7 @@ def build(
     purpose = goal.purpose if goal else None
     # A mistake in the tests or the benchmarks is only an error for those who
     # build them.
-    tests = tests_lib.find(package, tolerant=purpose is not _TEST)
+    tests = tests_lib.find(package, binaries, purpose is not _TEST)
     benchmarks = programs_lib.collect(
         package, (benchmarks_lib.find,), tolerant=purpose is not _BENCH
     )
@@ -176,6 +176,7 @@ def build(
     output_dir = _timed_build(package) if is_timed else usual_dir
     if recording is None:
         recording = timings.Recording(package.root)
+    tests = tests_lib.with_binaries(tests, binaries, output_dir)
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
     toolchain = toolchain_lib.check(

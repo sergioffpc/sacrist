@@ -91,7 +91,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "test":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             # One that cannot be chosen fails before anything is built.
-            tests = tests_lib.select(tests_lib.find(package), args.test)
+            tests = tests_lib.select(
+                tests_lib.find(package, binaries), args.test
+            )
             if not tests:
                 print(
                     "no tests to run: the package has no *_test.cpp in src/ "
@@ -99,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 0
-            targets = tuple(test.target for test in tests)
+            targets = tests_lib.targets(package, tests, binaries)
             outputs = build_lib.build(
                 package,
                 args.profile,

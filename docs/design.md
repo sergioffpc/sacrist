@@ -1116,7 +1116,9 @@ helps when objects are gone or out of date: after a change of branch, after
   dependency outside it is cached too, but without guaranteed hits in another
   worktree.
 - Installing ccache does not change the binaries: the objects are identical with
-  and without it, and no path in them depends on the worktree.
+  and without it, and no path in them depends on the worktree. The integration
+  tests are the exception: they have the absolute paths of the binaries of the
+  package, if it has any, and so each worktree compiles its own.
 - To debug, lldb has to start in the workspace root, because the paths in the
   debug information are relative. From elsewhere it needs
   `settings set target.source-map . <root>`. Without it, lldb may show the source
@@ -1159,7 +1161,8 @@ The prototype had its build directory in `<root>/build`, so `<build>` was
 `build` and `<up>` was `..`. sacrist has it in `<root>/build/<profile>/.cmake/build`:
 in the `debug` profile, `<build>` is `build/debug/.cmake/build` and `<up>` is
 `../../../..`. With these values, an object is byte for byte the same in two
-checkouts, with and without ccache as the launcher.
+checkouts, with and without ccache as the launcher. Only the integration tests of
+a package with binaries differ, as they have the paths of these.
 
 The sanitizers of the [strict preset](#hardening) put the path of a source in
 the object too, for their messages, and no prefix map applies to it.
@@ -1887,10 +1890,32 @@ before C++20 does not have.
   `tests/` had no test at all: clangd does not know any of them, and their
   binaries are deleted. The same goes for `bench/`.
 - `sacrist test` builds the tests and what they need: the library, the
-  `[dependencies]` and the dev-dependencies for `test`. It does not build the
-  binaries, and `build` and `run` do not build the tests. A package without any
-  is told so, and nothing is built. In a package with nothing but tests, `test`
-  works, and `build` says that there is nothing to build.
+  `[dependencies]` and the dev-dependencies for `test`. It only builds the
+  binaries for the tests in `tests/`, and `build` and `run` do not build the
+  tests. A package without any is told so, and nothing is built. In a package
+  with nothing but tests, `test` works, and `build` says that there is nothing to
+  build.
+- An integration test can run the binaries of its package: this is how a
+  command-line tool is tested. If one of the tests to run is in `tests/`, `test`
+  builds all the binaries too, in the same profile, and if one does not compile,
+  no test runs. Nothing says which binaries a test runs, so none is left out.
+- Each integration test has a macro for each binary, `SACRIST_BIN_EXE_<name>`,
+  which is a string literal with its absolute path. In the name, each `-` is a
+  `_`. It is a macro and not a variable of the environment, so that a test also
+  works when it is started by hand or in a debugger, and so that a mistake in
+  the name does not compile. The unit tests and the benchmarks have none.
+- Two binaries with the same macro, such as `a-b` and `a_b`, are a mistake in
+  `tests/` like those above: an error of `test`, in a package with an integration
+  test. Without one, nobody needs the macros.
+- The macros are flags of the compiler, `-D`, from `target_compile_options`.
+  `target_compile_definitions` drops a definition with a `#`, which the path of a
+  package may have. In a generated header, Clang would warn about a name with two
+  `_` together, such as that of `a--b`. A `?` in the path is escaped, because
+  `??/` is a backslash before C++17.
+- The macros are the same after every command, because all of them know the
+  binaries: clangd sees them, and no command compiles the tests again after
+  another. CMake writes a `$` in `compile_commands.json` twice, in these flags as
+  in the others with a path.
 - The tests run in the root of the package, so that they find their data, and
   the relative path of a failure is right. A test may crash, so sacrist does not
   hand over to the binary as `run` does: it waits, reports the status or the
@@ -1907,9 +1932,9 @@ before C++20 does not have.
   succeeds, so sacrist does too and adds nothing. A binary of another framework
   gets the same argument, which it may refuse.
 - `--test` selects an integration test by its name, as `--bench` does a
-  benchmark, and only that one is built. An unknown name is an error that lists
-  them, before anything is built. The unit tests have no name, so nothing
-  selects them alone.
+  benchmark, and only that one is built, with the binaries. An unknown name is an
+  error that lists them, before anything is built. The unit tests have no name,
+  so nothing selects them alone.
 - Whatever follows `--` is passed to each binary untouched, after the filter. Of
   two `--gtest_filter`, GoogleTest takes the last one: that of the user.
 - Binaries run one by one, without CTest, and all of them run even if one fails:
