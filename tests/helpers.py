@@ -98,7 +98,16 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
 
 
 def git(repository: pathlib.Path, *args: str) -> str:
-    """Runs git in a repository, as an author, and returns what it prints."""
+    """Runs git in a repository and returns what it prints.
+
+    Args:
+        repository: The directory to run it in.
+        *args: The arguments of git, which must not fail. A commit has the
+            author of the tests.
+
+    Returns:
+        What it prints, without the spaces around it.
+    """
     author = {
         f"GIT_{role}_{key}": value
         for role in ("AUTHOR", "COMMITTER")
@@ -201,6 +210,11 @@ def set_dependencies(package: pathlib.Path, dependencies: str) -> None:
     )
 
 
+def unlock(package: pathlib.Path) -> None:
+    """Has the next build of a package take the last commit of a branch."""
+    (package / "sacrist.lock").unlink()
+
+
 def home() -> pathlib.Path:
     """Returns the directory that sacrist keeps the dependencies in."""
     return pathlib.Path(os.environ["SACRIST_HOME"])
@@ -211,3 +225,15 @@ def run(package: pathlib.Path) -> str:
     ran = sacrist("run", cwd=package)
     assert ran.returncode == 0, ran.stderr
     return ran.stdout
+
+
+def errors(package: pathlib.Path) -> list[str]:
+    """Builds a package, which must fail, and returns what the errors say."""
+    built = sacrist("build", cwd=package)
+    assert built.returncode == 1, built.stderr
+    assert "Traceback" not in built.stderr
+    return [
+        line.removeprefix("error: ").replace(f"{package}/", "")
+        for line in built.stderr.splitlines()
+        if line.startswith("error: ")
+    ]

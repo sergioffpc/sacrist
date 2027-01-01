@@ -13,6 +13,7 @@ Each `<name>-<hash>` is an entry of the cache, with the files of `cache` in it.
 
 from collections.abc import Callable
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ from sacrist import cache as cache_lib
 from sacrist import cmake as cmake_lib
 from sacrist import errors, profiles
 from sacrist import git as git_lib
+from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
@@ -48,6 +50,36 @@ _REGISTRIES_TO_SEARCH = (
     "CMAKE_FIND_USE_PACKAGE_REGISTRY",
     "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY",
 )
+
+# Where the generated project names a dependency and the targets that it lacks,
+# in its build directory.
+_MISSING_TARGETS = "missing-targets.txt"
+
+# The CMake code that stops the generated project when a dependency lacks a
+# target to link. CMake would only find out later, and it would take a name with
+# no `::` for a library of the machine.
+_CHECK_TARGETS = f"""
+file(REMOVE "${{CMAKE_BINARY_DIR}}/{_MISSING_TARGETS}")
+function(sacrist_check_targets dependency)
+  set(missing "")
+  foreach(name IN LISTS ARGN)
+    set(type "")
+    if(TARGET ${{name}})
+      get_target_property(type ${{name}} TYPE)
+      get_target_property(exports ${{name}} ENABLE_EXPORTS)
+    endif()
+    if(NOT type
+        OR type MATCHES "^(MODULE_LIBRARY|UTILITY)$"
+        OR (type STREQUAL "EXECUTABLE" AND NOT exports))
+      list(APPEND missing ${{name}})
+    endif()
+  endforeach()
+  if(missing)
+    file(WRITE "${{CMAKE_BINARY_DIR}}/{_MISSING_TARGETS}"
+      "${{dependency}};${{missing}}")
+    message(FATAL_ERROR "${{dependency}} has no target to link: ${{missing}}")
+  endif()
+endfunction()"""
 
 # What the configuration of the user must not change in a clone. What decides
 # which repositories can be reached, and how, stays that of the user.
@@ -108,12 +140,17 @@ def build(
     profile_flags: str,
     cxx_flags: tuple[str, ...],
     project: pathlib.Path,
+    locked: bool,
 ) -> dict[str, pathlib.Path]:
     """Clones and builds the dependencies of a package.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
     fail.
+
+    The commits come from the lockfile of the package, which is written if
+    the manifest asks for something else by now. That is done once every
+    commit is known, and before any library is built.
 
     Args:
         package: The package.
@@ -125,6 +162,7 @@ def build(
             C++ alone.
         project: The generated project of the last build, which may not be
             there. The user is not told again of the builds that it uses.
+        locked: Whether to fail if the lockfile needs to change.
 
     Returns:
         The directory of the CMake package of each dependency, by the name
@@ -134,9 +172,14 @@ def build(
         errors.SacristError: A dependency cannot be cloned or built, or
             installs no CMake package, and the message names it. So it is
             when there is no directory to keep the dependencies in, as
-            `home` says.
+            `home` says, and when the lockfile cannot be used or, with
+            `locked`, needs to change.
     """
+    lockfile = lockfile_lib.Lockfile(package.root)
+    if locked:
+        lockfile.check(package.dependencies)
     if not package.dependencies:
+        lockfile.update((), {})
         return {}
     directory = home()
     git_environment = git_lib.without_repository(toolchain.environment)
@@ -147,14 +190,27 @@ def build(
     shared_key = cache_lib.shared_key(
         arguments, toolchain, package.stdlib, environment
     )
+    sources = {
+        dependency.name: _sources(
+            dependency,
+            lockfile.commit(dependency),
+            package.root,
+            directory / "git",
+            git_environment,
+        )
+        for dependency in package.dependencies
+    }
+    # The directory of the sources has the name of their commit.
+    lockfile.update(
+        package.dependencies,
+        {name: path.name for name, path in sources.items()},
+    )
     used = project.read_text(encoding="utf-8") if project.is_file() else ""
     packages = {}
     for dependency in package.dependencies:
         packages[dependency.name], reused = _build(
             dependency,
-            _sources(
-                dependency, package.root, directory / "git", git_environment
-            ),
+            sources[dependency.name],
             directory / "build",
             arguments,
             shared_key,
@@ -165,10 +221,16 @@ def build(
     return packages
 
 
-def cmake(packages: dict[str, pathlib.Path]) -> str:
+def cmake(
+    package: package_lib.Package, packages: dict[str, pathlib.Path]
+) -> str:
     """Returns the CMake code that finds the dependencies of a package.
 
+    The code fails when a dependency lacks a target to link, and
+    `missing_targets` then returns the error.
+
     Args:
+        package: The package.
         packages: The directory of the CMake package of each dependency, as
             `build` returns them.
 
@@ -179,7 +241,15 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
         return ""
     # A package may look for others, as the isolated builds do.
     lines = ["", *(f"set({name} OFF)" for name in _REGISTRIES_TO_SEARCH)]
-    for name, directory in packages.items():
+    lines += [
+        _CHECK_TARGETS,
+        "",
+        # The headers of an imported target are SYSTEM headers by default, and
+        # those of any other target that is defined from here on are too.
+        "set_property(DIRECTORY PROPERTY SYSTEM ON)",
+    ]
+    for dependency in package.dependencies:
+        name, directory = dependency.name, packages[dependency.name]
         lines += [
             "",
             # CMake remembers where a package was, and looks nowhere else.
@@ -187,7 +257,16 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
             f"find_package({name} CONFIG REQUIRED",
             f"  {_paths(directory)}",
             "  NO_DEFAULT_PATH)",
+            f"sacrist_check_targets({name} {' '.join(dependency.targets)})",
         ]
+    lines += [
+        "",
+        "set_property(DIRECTORY PROPERTY SYSTEM OFF)",
+        # A library can have its imported targets say that they are not.
+        "get_property(imported DIRECTORY PROPERTY IMPORTED_TARGETS)",
+        "set_property(TARGET ${imported} PROPERTY SYSTEM ON)",
+        "set_property(TARGET ${imported} PROPERTY IMPORTED_NO_SYSTEM OFF)",
+    ]
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -204,17 +283,110 @@ def link(package: package_lib.Package, target: str) -> list[str]:
         target: A target of the package that has sources.
 
     Returns:
-        The lines. The headers of the dependencies are `SYSTEM` headers,
-        as those of every imported target are.
+        The lines. The headers of the dependencies are `SYSTEM` headers:
+        the code that `cmake` returns sees to that.
     """
     return [
-        f"target_link_libraries({target} PRIVATE {dependency.target})"
+        f"target_link_libraries({target} PRIVATE {linked})"
         for dependency in package.dependencies
+        for linked in dependency.targets
     ]
+
+
+def missing_targets(
+    package: package_lib.Package,
+    packages: dict[str, pathlib.Path],
+    build_dir: pathlib.Path,
+    environment: dict[str, str],
+) -> errors.SacristError | None:
+    """Explains why CMake could not configure the generated project.
+
+    Args:
+        package: The package.
+        packages: The directory of the CMake package of each dependency, as
+            `build` returns them.
+        build_dir: The CMake build directory of the generated project.
+        environment: The environment to run CMake in.
+
+    Returns:
+        The error, if a dependency lacks a target to link. It lists those
+        to choose from, as far as they can be found out. None if CMake
+        failed for another reason.
+    """
+    report = build_dir / _MISSING_TARGETS
+    if not report.is_file():
+        return None
+    # CMake has no list of the aliases, and does not say which package a target
+    # is from. So it runs again, and writes down its commands with the file
+    # that each one is in.
+    trace = build_dir / "trace.json"
+    _output_of_failure(
+        [
+            *("cmake", build_dir, "--trace-expand", "--trace-format=json-v1"),
+            f"--trace-redirect={trace}",
+        ],
+        environment,
+    )
+    name, *missing = report.read_text(encoding="utf-8").split(";")
+    builds = home() / "build"
+    entry = builds / packages[name].relative_to(builds).parts[0]
+    available = _defined_libraries(trace, entry)
+    trace.unlink()
+    report.unlink()
+
+    (dependency,) = (each for each in package.dependencies if each.name == name)
+    problem = "the library exports no target to link named " + " or ".join(
+        map(manifest_lib.show, missing)
+    )
+    if not dependency.chosen_targets:
+        problem += ": choose those to link with targets"
+    listed = ", ".join(map(manifest_lib.show, available))
+    return _error(
+        dependency,
+        f"{problem} (available: {listed})"
+        if listed
+        else f"{problem} (sacrist found none to list)",
+    )
+
+
+def _defined_libraries(
+    trace: pathlib.Path, directory: pathlib.Path
+) -> list[str]:
+    """Returns the libraries that the files of a directory define.
+
+    Args:
+        trace: The commands that CMake ran, as it writes them in JSON with
+            the variables in them expanded.
+        directory: The directory.
+
+    Returns:
+        The names of the libraries and of their aliases, in order. Modules,
+        which cannot be linked, are left out.
+    """
+    directory = directory.resolve()
+    libraries, modules = set(), set()
+    with trace.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            # The trace is long, and little of it matters.
+            if "add_library" not in line.lower():
+                continue
+            call = json.loads(line)
+            if call.get("cmd", "").lower() != "add_library":
+                continue
+            # CMake writes a list that it will split as a single argument.
+            name, *rest = filter(None, ";".join(call["args"]).split(";"))
+            if rest[:1] == ["MODULE"] or (
+                rest[:1] == ["ALIAS"] and rest[1] in modules
+            ):
+                modules.add(name)
+            elif pathlib.Path(call["file"]).resolve().is_relative_to(directory):
+                libraries.add(name)
+    return sorted(libraries)
 
 
 def _sources(
     dependency: package_lib.Dependency,
+    locked: str | None,
     root: pathlib.Path,
     clones: pathlib.Path,
     environment: dict[str, str],
@@ -222,10 +394,13 @@ def _sources(
     """Gets the sources of a dependency, one process at a time.
 
     Two fetches of one clone get in each other's way: one of them fails when
-    the other moves a branch first.
+    the other moves a branch first. A locked commit that is checked out needs
+    neither git nor its turn: it got its name once it was whole, and it is not
+    deleted while the entry is in use.
 
     Args:
         dependency: The dependency.
+        locked: The commit that the lockfile has for it, if any.
         root: The root of the package, which a relative path starts from.
         clones: The directory of the clones.
         environment: The environment to run git in.
@@ -240,39 +415,45 @@ def _sources(
     if _is_path(url):
         url = os.path.normpath(root / url)
     entry = cache_lib.Entry(clones / f"{dependency.name}-{_digest(url)}")
-    # git does not get the locks: it may leave a program running that keeps
-    # the credentials of the user, and would keep the locks too.
+    if locked is not None and (entry.directory / locked).is_dir():
+        return entry.directory / locked
+    # git does not get the lock: it may leave a program running that keeps the
+    # credentials of the user, and would keep the lock too.
     with entry.change(
         f"waiting for another sacrist to fetch {dependency.name}"
     ):
-        return _checkout(dependency, url, entry.directory, environment)
+        return _checkout(dependency, url, entry.directory, locked, environment)
 
 
 def _checkout(
     dependency: package_lib.Dependency,
     url: str,
     entry: pathlib.Path,
+    locked: str | None,
     environment: dict[str, str],
 ) -> pathlib.Path:
     """Gets the sources of a dependency, with their submodules.
 
     A repository is cloned once. Each commit that is asked for has a
     directory of its own, so that two projects can use different ones. A tag
-    or a commit that the clone has is not looked for again, and a branch is
-    fetched each time.
+    or a commit that the clone has is not looked for again, and a branch that
+    is not locked is fetched each time.
 
     Args:
         dependency: The dependency.
         url: The URL or the absolute path of its repository.
         entry: The directory of the clone and of its sources.
+        locked: The commit that the lockfile has for it, if any, which is
+            used in place of what the manifest asks for.
         environment: The environment to run git in.
 
     Returns:
-        The directory of the sources.
+        The directory of the sources, named after the whole hash of their
+        commit.
 
     Raises:
         errors.SacristError: git failed, or the repository does not have
-            what the manifest asks for.
+            what the manifest asks for or the commit of the lockfile.
     """
 
     def git(problem: str, *arguments: str | pathlib.Path) -> None:
@@ -282,6 +463,11 @@ def _checkout(
     asked = (
         f"the {dependency.kind.value} {manifest_lib.show(dependency.reference)}"
     )
+    if locked is not None:
+        asked = f"the commit {locked} of {lockfile_lib.NAME}"
+        dependency = dataclasses.replace(
+            dependency, kind=package_lib.ReferenceKind.REV, reference=locked
+        )
 
     commit = None
     if not repository.is_dir():
@@ -310,8 +496,33 @@ def _checkout(
             *(url, *refspecs),
         )
         commit = _commit(dependency, repository, environment)
-    if commit is None:
-        raise _error(dependency, f"the repository does not have {asked}")
+    if commit is None and locked is not None:
+        # A branch that was rewritten leaves a commit in no branch and no tag.
+        # Many servers still give it to whoever names it.
+        refspec = f"{locked}:refs/sacrist/commits/{locked}"
+        fetch = ("fetch", "--no-auto-gc", url, refspec)
+        _output_of_failure(
+            _git_command(_git_dir(repository), *fetch), environment
+        )
+        commit = _commit(dependency, repository, environment)
+    # A tag has a hash too, which is not that of its commit.
+    if commit is None or locked not in (None, commit):
+        problem = f"the repository does not have {asked}"
+        if locked is not None:
+            problem += (
+                f": remove the [[package]] of {dependency.name} from the file "
+                "to lock it again"
+            )
+        raise _error(dependency, problem)
+    if not package_lib.is_commit_of(
+        dependency.kind, dependency.reference, commit
+    ):
+        # The hash is that of a tag, or it is the name of a branch or a tag.
+        raise _error(
+            dependency,
+            f"{asked} is not the hash of the commit that it names, which is "
+            f"{commit}: set rev to that one",
+        )
 
     def check_out(path: pathlib.Path) -> None:
         problem = f"could not check out {asked}"
@@ -630,8 +841,8 @@ def _run(
 def _output_of_failure(
     command: list[str | pathlib.Path],
     environment: dict[str, str],
-    directory: pathlib.Path | None,
-    lock: int | None,
+    directory: pathlib.Path | None = None,
+    lock: int | None = None,
 ) -> str | None:
     """Runs a command.
 

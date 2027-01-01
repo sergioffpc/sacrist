@@ -10,7 +10,7 @@ import re
 import helpers
 import pytest
 
-# Shared with the tests of the cache, under the names that they have here.
+# Shared with other tests, under the names that they have here.
 _CMAKELISTS = helpers.GREET_CMAKELISTS
 _GREET_H = helpers.GREET_H
 _MAIN = helpers.GREET_MAIN
@@ -20,8 +20,10 @@ _greet_cpp = helpers.greet_cpp
 _greet = helpers.greet
 _new_package = helpers.new_package
 _set_dependencies = helpers.set_dependencies
+_unlock = helpers.unlock
 _home = helpers.home
 _run = helpers.run
+_errors = helpers.errors
 
 # A header that the strict preset and `all` both refuse, if it is taken for
 # one of the package.
@@ -91,6 +93,7 @@ def test_a_package_follows_a_branch(tmp_path: pathlib.Path) -> None:
 
     _git(greet, "switch", "next/one")
     _commit(greet, {"greet.cpp": _greet_cpp("newer")})
+    _unlock(package)
     assert _run(package) == "newer\n"
 
 
@@ -665,6 +668,7 @@ def test_the_git_configuration_of_the_user_does_not_break_a_clone(
     _commit(greet, {"greet.cpp": _greet_cpp("newer")})
     _git(greet, "tag", "v2")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    _unlock(package)
     assert _run(package) == "newer\n"
     for tag, greeting in (("v2", "newer\n"), ("v1", "one\n")):
         _set_dependencies(
@@ -741,18 +745,6 @@ def test_the_package_registry_of_cmake_is_left_alone(
 
     assert [path for path in user.rglob("*") if path.is_file()] == [
         user / registered
-    ]
-
-
-def _errors(package: pathlib.Path) -> list[str]:
-    """Builds a package, which must fail, and returns what the errors say."""
-    built = helpers.sacrist("build", cwd=package)
-    assert built.returncode == 1, built.stderr
-    assert "Traceback" not in built.stderr
-    return [
-        line.removeprefix("error: ").replace(f"{package}/", "")
-        for line in built.stderr.splitlines()
-        if line.startswith("error: ")
     ]
 
 
@@ -954,6 +946,7 @@ def test_a_library_that_does_not_build_names_the_dependency(
     )
 
     _commit(greet, {"CMakeLists.txt": 'message(FATAL_ERROR "no CMake today")'})
+    _unlock(package)
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 1
     assert "no CMake today" in built.stderr
@@ -987,10 +980,12 @@ def test_a_library_that_installs_no_cmake_package_needs_a_recipe(
     # The CMake package has another name.
     another = _CMAKELISTS.replace("greet-config", "salute-config")
     _commit(greet, {"CMakeLists.txt": another})
+    _unlock(package)
     assert _errors(package) == [no_package]
 
     _git(greet, "rm", "CMakeLists.txt")
     _commit(greet, {})
+    _unlock(package)
     assert _errors(package) == [
         f"dependency greet: the library has no CMakeLists.txt, {recipe}"
     ]

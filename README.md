@@ -209,6 +209,7 @@ the package is created without a repository, and a warning says why.
 | `sacrist run` | Builds, then runs the binary of the package |
 | `sacrist run -- a b` | Passes whatever follows `--` to the program |
 | `sacrist run --release` | Builds in release, then runs the binary |
+| `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
@@ -416,21 +417,53 @@ library and the binaries of the package.
 - `git` is whatever `git clone` takes, with the credentials that git has. A
   path of the machine may be relative to the package root.
 - One of these is needed, and only one:
-  - `tag` is the name of a tag. Once it is cloned, it is not looked for again:
-    a tag that moves later changes nothing.
-  - `rev` is the hash of a commit, whole or cut to at least 7 digits. It has
-    to be in the history of a branch or of a tag.
-  - `branch` is the name of a branch. Each build fetches it and uses its last
-    commit, so a build needs the repository to be within reach.
+  - `tag` is the name of a tag.
+  - `rev` is the hash of a commit, whole or cut to at least 7 digits. The commit
+    has to be in the history of a branch or of a tag. The hash of an annotated
+    tag is not that of its commit, and is an error.
+  - `branch` is the name of a branch. The first build uses its last commit, and
+    the builds after it that same one: see [the lockfile](#the-lockfile).
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
   target `fmt::fmt`. A library that installs no CMake package with that name
   needs a recipe, which sacrist does not support yet: for now it is an error.
+- `targets` names the CMake targets to link, in place of that one. See
+  [Choosing the targets](#choosing-the-targets).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says. In the `debug` profile of a package with the
   [strict preset](#strict-preset), the inline code in them is checked as that
   of the package is, so an unsigned number that wraps around there stops the
   program.
+
+#### Choosing the targets
+
+Many libraries export several CMake targets, or none that is named after the
+library. `targets` lists those to link:
+
+```toml
+[dependencies]
+absl = { git = "https://github.com/abseil/abseil-cpp", tag = "20250814.1", targets = ["absl::strings", "absl::flat_hash_map"] }
+```
+
+The list takes the place of `<name>::<name>`: to link that one too, name it. It
+has at least one target, and none twice. A change of `targets` takes effect on
+the next build, and the library is not built again.
+
+A target that does not exist, or that cannot be linked, such as a program or a
+plugin, is an error that lists those of the library to choose from. So is a
+library with no `<name>::<name>` when there is no `targets`:
+
+```
+error: dependency fmt: the library exports no target to link named "fmt::headers" (available: "fmt::fmt", "fmt::fmt-header-only")
+error: dependency shapes: the library exports no target to link named "shapes::shapes": choose those to link with targets (available: "shapes::circle", "shapes::square")
+```
+
+A target that the CMake package of the library brings from elsewhere, such as
+`Threads::Threads`, can be named too, although the list leaves it out. So can
+a target of a dependency that comes before this one in the manifest, but not
+of one that comes after it.
+
+#### How a library is built
 
 Each library is built by itself, apart from the package, with CMake and Ninja.
 It gets the compiler, the standard library and its `hardening`, and the flags
@@ -461,13 +494,64 @@ The clones and the builds are kept in `~/.sacrist`, outside the package:
 
 `SACRIST_HOME` names another directory in its place. It may be relative to the
 directory sacrist is started in. Its file system needs to have locks, which
-some network ones lack. Nothing in it has to be kept: what was
-deleted is cloned and built again. It cannot be moved, so after a change of
-`SACRIST_HOME` the libraries are cloned and built again too.
+some network ones lack. Nothing in it has to be kept: what was deleted is cloned
+and built again. It cannot be moved, so after a change of `SACRIST_HOME` the
+libraries are cloned and built again too.
 
 A library that was built is not looked at again. If it used something that it
 found on the machine and that has changed since, delete its directory in
 `~/.sacrist/build`, while no sacrist is running, to have it built again.
+
+#### The lockfile
+
+The first build writes `sacrist.lock`, beside `sacrist.toml`, with the exact
+commit of each dependency. Commit it to the repository of the package: every
+build after that, on any machine, uses those commits, even if a branch or a tag
+has moved. A build that changes nothing in the file does not write it, and a
+commit that is already in `~/.sacrist` is used without reaching its repository.
+
+- After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
+  `sacrist.toml`, the next build finds the commit of that dependency again and
+  leaves the others as they are. A dependency that is added or removed is added
+  to the file or removed from it.
+- To move a dependency to the last commit of its branch, delete its
+  `[[package]]` from `sacrist.lock` and build. Delete the file to do it for all
+  of them. A tag that was cloned on this machine stays where it was.
+- With `--locked`, `sacrist build` and `sacrist run` fail if the file needs to
+  change, before anything is cloned, and say what would change. Use it in
+  continuous integration, where nobody commits the new file:
+
+  ```
+  error: /home/me/hello/sacrist.lock needs to change, which --locked does not allow. Without it, this command would:
+    change fmt, from the tag "12.0.0" of "https://github.com/fmtlib/fmt" to the tag "12.1.0" of "https://github.com/fmtlib/fmt"
+  ```
+
+The file is TOML:
+
+```toml
+version = 1
+
+[[package]]
+name = "fmt"
+source = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
+```
+
+| Key | Type | What it holds |
+| --- | --- | --- |
+| `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
+| `[[package]]` | array of tables | One for each dependency, sorted by name |
+| `name` | string | The name of the dependency |
+| `source` | table | `git` and one of `tag`, `rev` and `branch`, as `sacrist.toml` has them |
+| `commit` | string | The whole hash of the commit, in lowercase |
+
+A file with anything else in it, such as the marks of a merge conflict, is an
+error: restore it, or delete it to lock every dependency again. So is a
+`commit` that is not the `rev` beside it, and one that the repository no longer
+has.
+
+`sacrist.lock` may be a symbolic link: sacrist writes the file that it points
+to.
 
 ### Environment
 
@@ -761,6 +845,7 @@ all the tables and keys that it takes:
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
 | `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | one is required | The tag, the hash of the commit or the branch to build |
+| `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
 
 `[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:
 TOML has both ways to write it, and errors use the first.

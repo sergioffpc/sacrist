@@ -634,7 +634,7 @@ def test_what_a_killed_process_left_running_is_waited_for(
 
 
 def test_processes_do_not_disturb_each_other_in_a_clone(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     greet = helpers.greet(tmp_path)
     packages = [
@@ -644,11 +644,7 @@ def test_processes_do_not_disturb_each_other_in_a_clone(
         for name in ("one", "two", "three", "four", "five", "six")
     ]
 
-    # The first time they all clone the repository, and then they fetch.
-    for text in ("first", "second", "third"):
-        helpers.commit(greet, {"greet.cpp": helpers.greet_cpp(text)})
-        for number in range(200):
-            helpers.git(greet, "branch", f"{text}-{number}")
+    def run_all(text: str, clones: bool) -> None:
         with contextlib.ExitStack() as stack:
             started = [
                 stack.enter_context(_started(package, "run"))
@@ -659,7 +655,71 @@ def test_processes_do_not_disturb_each_other_in_a_clone(
         built = [_BUILDING in output for output in printed]
         assert built.count(True) == 1
         cloned = ["cloning greet\n" in output for output in printed]
-        assert cloned.count(True) == (text == "first")
+        assert cloned.count(True) == clones
+
+    # The first time they all clone the repository, and then they fetch.
+    for text in ("first", "second", "third"):
+        helpers.commit(greet, {"greet.cpp": helpers.greet_cpp(text)})
+        for number in range(200):
+            helpers.git(greet, "branch", f"{text}-{number}")
+        run_all(text, clones=text == "first")
+        locks = [(package / "sacrist.lock").read_text() for package in packages]
+        assert len(set(locks)) == 1
+        for package in packages:
+            helpers.unlock(package)
+
+    # With a lockfile, they all look for the same commit.
+    for package, lock in zip(packages, locks, strict=True):
+        helpers.write(package, "sacrist.lock", lock)
+    helpers.commit(greet, {"greet.cpp": helpers.greet_cpp("fourth")})
+    monkeypatch.setenv("SACRIST_HOME", str(tmp_path / "another-home"))
+    run_all("third", clones=True)
+
+
+def test_a_locked_project_reuses_a_build_without_the_repository(
+    tmp_path: pathlib.Path,
+) -> None:
+    greet = helpers.greet(tmp_path)
+    dependency = 'greet = { git = "../greet", branch = "main" }'
+    first = helpers.new_package(tmp_path, dependency, "first")
+    second = helpers.new_package(tmp_path, dependency, "second")
+    _build(first)
+    shutil.copy(first / "sacrist.lock", second)
+    greet.rename(tmp_path / "moved")
+
+    printed = _build(second, "--locked")
+
+    assert printed.count(_REUSING) == 1
+    assert _BUILDING not in printed
+    assert helpers.run(second) == "one\n"
+
+
+def test_a_locked_commit_does_not_wait_for_a_fetch(
+    tmp_path: pathlib.Path,
+) -> None:
+    helpers.greet(tmp_path)
+    package = helpers.new_package(tmp_path, _TAG)
+    _build(package)
+    (clone,) = (helpers.home() / "git").iterdir()
+
+    # As a process that fetches from a slow server does.
+    with (clone / "change.lock").open("rb") as file:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with _started(package, "build") as locked:
+            locked.finish()
+        assert locked.printed() == "ninja: no work to do.\n"
+
+        # One that has to look in the clone waits.
+        helpers.unlock(package)
+        with _started(package, "build") as unlocked:
+            unlocked.wait_until(
+                lambda: (
+                    "waiting for another sacrist to fetch greet\n"
+                    in unlocked.printed()
+                )
+            )
+            fcntl.flock(file, fcntl.LOCK_UN)
+            unlocked.finish()
 
 
 def _entries() -> list[pathlib.Path]:
