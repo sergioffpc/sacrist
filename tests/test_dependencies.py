@@ -82,13 +82,8 @@ int Narrow(T value) {
 
 
 @pytest.fixture(autouse=True)
-def _own_git_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keeps git away from the configuration of whoever runs the tests."""
-    for variable in os.environ:
-        if variable.startswith("GIT_"):
-            monkeypatch.delenv(variable)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+def _author(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives git the author that a commit needs."""
     for role in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.com")

@@ -21,6 +21,7 @@ from typing import Any
 
 from sacrist import cmake as cmake_lib
 from sacrist import errors, profiles
+from sacrist import git as git_lib
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
@@ -41,24 +42,6 @@ _DESCRIPTIONS = pathlib.Path(".cmake", "api", "v1")
 _REGISTRIES_TO_SEARCH = (
     "CMAKE_FIND_USE_PACKAGE_REGISTRY",
     "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY",
-)
-
-# The variables that tie git to a repository, as `git rev-parse
-# --local-env-vars` lists them, less those that hold configuration. A hook of
-# git has them set to the repository that it runs for.
-_REPOSITORY_VARIABLES = (
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
 )
 
 # What the configuration of the user must not change in a clone. What decides
@@ -150,9 +133,11 @@ def build(
     directory = home()
     environment = {
         variable: value
-        for variable, value in toolchain.environment.items()
+        for variable, value in git_lib.without_repository(
+            toolchain.environment
+        ).items()
         # DESTDIR would move what a library installs.
-        if variable not in (*_REPOSITORY_VARIABLES, "DESTDIR")
+        if variable != "DESTDIR"
     }
     arguments = _configure_arguments(
         package, profile, toolchain, profile_flags, cxx_flags

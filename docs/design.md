@@ -172,6 +172,24 @@ my-project/
 - Internal targets carry the package and the kind in their name, as in
   `net.test.roundtrip`.
 
+### The repository of a new package
+
+`sacrist new` runs `git init` in the package, unless `--vcs none` is given:
+
+- There is no first commit, and nothing is staged. The user decides what goes
+  in it, and a commit needs a name and an email that may not be configured.
+- The name of the first branch, the object format and the template come from
+  the git configuration of the user. sacrist sets none of them.
+- Inside an existing repository no other is created, even if git refuses to
+  read the one that is there. Only the directory counts: `GIT_DIR` and the
+  other variables that a git hook sets, which name another repository, are
+  ignored.
+- Without git, or when it fails, the package is created and a warning says why
+  it has no repository. `sacrist new` needs git for nothing else, so this is
+  not an error.
+- `.gitignore` is written in every case: it is useful if the user creates the
+  repository later.
+
 ## Manifest
 
 The example shows the fields that are decided. The README specifies the tables
@@ -573,12 +591,12 @@ as a dependency.
 
 `preset = "strict"` in `[lints]` turns on a fixed list of compiler warnings, as
 errors, and changes [how the C++ code is built](#how-a-strict-package-is-built).
-It brings a package as close to the guarantees of Rust as Clang allows.
-`sacrist new` writes it, so a new package is strict from its first build.
+It refuses the unsafe code that Clang can find. `sacrist new` writes it, so a
+new package is strict from its first build.
 
-- The list belongs to an edition, which `edition` in `[package]` names, as in
-  Rust. The first edition is `"2027"`, and a package without `edition` gets the
-  first one: a new edition changes nothing for a package that exists.
+- The list belongs to an edition, which `edition` in `[package]` names. The
+  first edition is `"2027"`, and a package without `edition` gets the first
+  one: a new edition changes nothing for a package that exists.
   `sacrist new` writes the newest.
 - The list of an edition is fixed. It does not depend on the installed
   compiler, and it has no experimental warnings. A warning that only a newer
@@ -599,11 +617,11 @@ It brings a package as close to the guarantees of Rust as Clang allows.
 
 ### How a strict package is built
 
-| Rust | A strict package | To opt out, in `[package]` |
+| What for | A strict package | To opt out, in `[package]` |
 | --- | --- | --- |
-| `Mutex` guards its data | libc++, whose mutexes the thread-safety warnings know | `stdlib = "libstdc++"` |
-| Errors are values: `Result` | `-fno-exceptions`: a function returns `std::expected` | `exceptions = true` |
-| Only `Any` knows its type at run time | `-fno-rtti` | `rtti = true` |
+| Data is only used under its lock | libc++, whose mutexes the thread-safety warnings know | `stdlib = "libstdc++"` |
+| Errors are values | `-fno-exceptions`: a function returns `std::expected` | `exceptions = true` |
+| No type information at run time | `-fno-rtti` | `rtti = true` |
 
 - The preset only changes the defaults of the three keys: what the manifest
   sets always wins, with the preset and without it.
@@ -618,17 +636,17 @@ It brings a package as close to the guarantees of Rust as Clang allows.
   Only the frozen headers of libc++ for C++98, which a build has to ask for,
   read it: in the others the annotations are always on.
 
-### What it approximates
+### What the warnings cover
 
-| Rust guarantee | Clang warnings |
+| Guarantee | Clang warnings |
 | --- | --- |
 | No implicit lossy conversions | `conversion`, `sign-conversion`, `implicit-int-conversion`, `shorten-64-to-32`, `implicit-float-conversion`, `implicit-int-float-conversion`, `float-conversion`, `double-promotion`, `float-equal`, `old-style-cast`, `cast-qual`, `cast-align` |
-| Exhaustive `match` | `switch-enum`, `covered-switch-default`, `implicit-fallthrough` |
+| Exhaustive `switch` | `switch-enum`, `covered-switch-default`, `implicit-fallthrough` |
 | No use of uninitialized or dangling values | `uninitialized`, `sometimes-uninitialized`, `conditional-uninitialized`, `uninitialized-const-reference`, `dangling`, `dangling-gsl`, `dangling-capture`, `return-stack-address`, `null-dereference` |
-| `Option` instead of a null pointer | `nullability`, `nullability-completeness`, `nullable-to-nonnull-conversion` |
+| Null pointers only where they are declared | `nullability`, `nullability-completeness`, `nullable-to-nonnull-conversion` |
 | Bounds-checked access | `unsafe-buffer-usage`, `unsafe-buffer-usage-in-libc-call`, `unsafe-buffer-usage-in-format-attr-call`, `unsafe-buffer-usage-in-unique-ptr-array-access`, `array-bounds-pointer-arithmetic`, `vla`, `alloca` |
 | Data-race freedom | `thread-safety`, `thread-safety-beta` |
-| `#[must_use]`, no shadowing surprises, no dead code | `unused-result`, `unused`, `shadow-all`, `unreachable-code-aggressive` |
+| No ignored results, no shadowing surprises, no dead code | `unused-result`, `unused`, `shadow-all`, `unreachable-code-aggressive` |
 | No mutable global state at start-up or exit | `global-constructors`, `exit-time-destructors` |
 | Checked format strings | `format=2`, `missing-format-attribute` |
 | Functions that declare their effects | `function-effects`, `function-effect-redeclarations` |
@@ -638,9 +656,9 @@ warn about, such as `missing-prototypes`, `comma` and `extra-semi`.
 
 ### What Clang cannot check
 
-The preset is an approximation, and these are the limits of it:
+The guarantees of the table are not complete, and these are their limits:
 
-- **There is no borrow checker.** Nothing follows who owns an object, how long
+- **Lifetimes are not checked.** Nothing follows who owns an object, how long
   a reference lives or whether two references alias. The `dangling` warnings
   only see what is in one expression or one function, such as the address of a
   local that is returned. A reference kept past the life of its object, an
@@ -653,8 +671,7 @@ The preset is an approximation, and these are the limits of it:
   `std::lock_guard` and `std::scoped_lock`, but not `std::unique_lock`: data
   used under one is refused, as if there were no lock. A `lock()` with its
   `unlock()` on every path is accepted: the analysis asks for the lock, not
-  for a guard. Nothing like `Send` and `Sync` says
-  which types may cross threads.
+  for a guard. Nothing says which types may cross threads.
 - **A null pointer is only checked where the code is annotated**, with
   `_Nonnull` and `_Nullable`.
 - **Uninitialized values** are found by an analysis of one function at a time:
@@ -694,15 +711,15 @@ purpose:
 ### Hardening
 
 The warnings refuse what the compiler can see. The rest is checked when the
-program runs: where Rust panics, the program stops instead of carrying on with
+program runs: if a check fails, the program stops instead of carrying on with
 corrupt state. `preset = "strict"` turns this on, in both profiles, for the
 C++ and the `.c` sources of the package. A package without the preset is built
 as before.
 
-| Rust behaviour | `debug` profile | `release` profile |
+| Behaviour | `debug` profile | `release` profile |
 | --- | --- | --- |
 | Bounds and precondition checks in the standard library | `hardening = "debug"` | `hardening = "extensive"` |
-| Overflow and invalid operations panic in debug | `-fsanitize=undefined,integer,implicit-conversion,nullability,local-bounds,float-divide-by-zero`, `-fno-sanitize-recover=all` | Nothing: `-fno-strict-overflow` makes a signed overflow wrap around |
+| Overflow and invalid operations stop the program | `-fsanitize=undefined,integer,implicit-conversion,nullability,local-bounds,float-divide-by-zero`, `-fno-sanitize-recover=all` | Nothing: `-fno-strict-overflow` makes a signed overflow wrap around |
 | No uninitialized variables | `-ftrivial-auto-var-init=pattern` | `-ftrivial-auto-var-init=zero` |
 | No undefined behaviour that the optimizer turns into something else | Nothing: `debug` does not optimize | `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` |
 | Bounds in the functions of C | Nothing: the sanitizers and `_FORTIFY_SOURCE` do not work together, and it needs optimization | `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` |
@@ -900,7 +917,7 @@ How it was measured:
 - **Reads of uninitialized variables.** No flag here stops one. Filling the
   variable makes the value recognizable in `debug` and harmless in `release`.
 - **The whole of a sanitizer in `release`.** The checks of integers are for
-  `debug`, as in Rust.
+  `debug`: in `release` an overflow wraps around.
 
 #### The OpenSSF guide
 
