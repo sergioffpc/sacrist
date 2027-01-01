@@ -3,6 +3,7 @@
 [![CI](https://github.com/sergioffpc/sacrist/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/sergioffpc/sacrist/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/sergioffpc/sacrist/actions/workflows/codeql.yml/badge.svg?branch=develop)](https://github.com/sergioffpc/sacrist/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sergioffpc/sacrist/badge)](https://scorecard.dev/viewer/?uri=github.com/sergioffpc/sacrist)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19119/badge)](https://www.bestpractices.dev/projects/19119)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 sacrist is a command-line build tool and package manager for C++ projects.
@@ -46,7 +47,7 @@ sacrist compiles nothing itself. It generates a CMake project in `build/` and
 has CMake build it, with Ninja and Clang. It runs on Linux, on x86-64 and
 arm64; macOS is untested.
 
-**Status:** early development, not yet released. `sacrist new`,
+**Status:** early development, released as `0.X.Y`. `sacrist new`,
 `sacrist build` and `sacrist run` work for a package with a library, one or
 more binaries or both, in the `debug` and `release` profiles, with
 [dependencies](#dependencies) from git that install a CMake package. Tests,
