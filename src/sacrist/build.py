@@ -136,7 +136,7 @@ def build(
             or binaries_lib.has_cxx(binaries)
             or bool(package.dependencies)
         ),
-        needs_git=bool(package.dependencies),
+        needs_git=bool(package.all_dependencies),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     launcher = _compiler_launcher(package.root, toolchain.ccache)

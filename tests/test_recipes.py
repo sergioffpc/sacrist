@@ -612,6 +612,24 @@ def test_a_recipe_with_nothing_to_export_is_reported(
     ]
 
 
+def test_only_the_directory_of_the_package_of_a_recipe_is_searched(
+    tmp_path: pathlib.Path,
+) -> None:
+    _stb(tmp_path)
+    package = _new_package(
+        tmp_path,
+        _STB,
+        _STB_MAIN,
+        {
+            "stb.cmake": _STB_RECIPE
+            + "file(WRITE ${stb_PACKAGE_DIR}/extra/stb-config.cmake\n"
+            '  "message(FATAL_ERROR wrong)")\n'
+        },
+    )
+
+    assert helpers.run(package) == "42\n"
+
+
 def test_two_targets_with_the_same_name_are_reported(
     tmp_path: pathlib.Path,
 ) -> None:

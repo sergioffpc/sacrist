@@ -19,7 +19,6 @@ from sacrist import errors
 
 # The tables that the design plans for later versions.
 _PLANNED_TABLES = (
-    "dev-dependencies",
     "override",
     "workspace",
 )
@@ -453,6 +452,16 @@ class Manifest:
                     self._problems, f"[{name}.{shown}]", keys, value
                 )
         return tables
+
+    def report(self, where: str, message: str) -> None:
+        """Reports a mistake that is not in a key of a table.
+
+        Args:
+            where: The table that it is in, as an error names it.
+            message: What is wrong. What it says of the manifest is as `show`
+                returns it.
+        """
+        self._problems.append(f"{where}: {message}")
 
     def check(self) -> None:
         """Reports every mistake found, once all the tables were read.

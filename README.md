@@ -82,7 +82,7 @@ when it is missing. A strict package that sets `stdlib = "libstdc++"` does not
 need it. Without the preset, a package only needs it for `stdlib = "libc++"`,
 and the check does not look for it.
 
-A package with dependencies also needs the C compiler, whether it has `.c`
+A package with `[dependencies]` also needs the C compiler, whether it has `.c`
 sources or not: a dependency may have some.
 
 [ccache](https://ccache.dev) 4.11 or later is optional: see
@@ -471,13 +471,40 @@ library and the binaries of the package.
     the builds after it that same one, as with the default branch.
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
-  target `fmt::fmt`. A library that installs no CMake package with that name
-  needs a recipe: see
-  [Libraries without a CMake package](#libraries-without-a-cmake-package).
+  target `fmt::fmt`. A library that installs no CMake package needs a recipe:
+  see [Libraries without a CMake package](#libraries-without-a-cmake-package).
+- `provides` names the CMake packages of a library that installs them under
+  other names. See
+  [Naming the CMake packages](#naming-the-cmake-packages).
 - `targets` names the CMake targets to link, in place of that one. See
   [Choosing the targets](#choosing-the-targets).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says.
+
+#### Naming the CMake packages
+
+GoogleTest installs a CMake package named `GTest`, for `find_package(GTest)`.
+Either name the dependency `GTest`, or give it any name and set `provides`:
+
+```toml
+[dependencies]
+googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest"] }
+```
+
+The list has the exact names, at least one and none twice, and the library has
+to install every one of them. Without `targets`, the target to link is still
+`<name>::<name>`, with the name of the dependency. When a name is missing, the
+error lists those that the library has:
+
+```
+error: dependency googletest: the library installs no CMake package named googletest: name those to use in provides (available: "GTest")
+```
+
+The order does not count, even if one of the CMake packages needs another.
+Two dependencies cannot provide the same CMake package, and one cannot provide
+the name of another. A library with a
+[recipe](#libraries-without-a-cmake-package) takes no `provides`: its CMake
+package has the name of the dependency.
 
 #### Choosing the targets
 
@@ -589,6 +616,28 @@ error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: 
 
 After a change to the recipe, or to a file in `cmake/<name>/`, the next build
 builds the library again. Two projects with the same recipe share the build.
+
+#### Dependencies for tests and benchmarks
+
+`[dev-dependencies]` names the libraries that only the tests and the benchmarks
+of the package need, with the keys of `[dependencies]` and one more, `for`:
+
+```toml
+[dev-dependencies]
+googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], for = ["test"] }
+```
+
+- The library and the binaries of the package are not linked to them and do not
+  find their headers. `sacrist build` and `sacrist run` do not build them.
+- `for` says what needs the library: `["test"]`, `["bench"]` or both, which is
+  the default.
+- They are in [the lockfile](#the-lockfile) with the others. A build only clones
+  one to find out its commit, when the lockfile does not have it.
+- A library is in one of the two tables, and not in both: tests and benchmarks
+  have those of `[dependencies]` too.
+
+sacrist cannot run tests or benchmarks yet, so nothing uses these libraries for
+now.
 
 #### How a library is built
 
@@ -707,15 +756,15 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
 | Key | Type | What it holds |
 | --- | --- | --- |
 | `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
-| `[[package]]` | array of tables | One for each dependency, sorted by name |
+| `[[package]]` | array of tables | One for each dependency, those of `[dev-dependencies]` included, sorted by name |
 | `name` | string | The name of the dependency |
 | `source` | table | `git` and, if there is one, the `tag`, `rev` or `branch`, as `sacrist.toml` has them |
 | `commit` | string | The whole hash of the commit, in lowercase |
 
 A file with anything else in it, such as the marks of a merge conflict, is an
 error: restore it, or delete it to lock every dependency again. So is a
-`commit` that is not the `rev` beside it, and one that the repository no longer
-has.
+`commit` that is not the `rev` beside it, and one that a build needs and the
+repository no longer has.
 
 `sacrist.lock` may be a symbolic link: sacrist writes the file that it points
 to.
@@ -1022,7 +1071,10 @@ all the tables and keys that it takes:
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
 | `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |
+| `[dependencies.<name>]` | `provides` | array of strings | `["<name>"]` | The names of the CMake packages that the library installs, at least one |
 | `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
+| `[dev-dependencies]` | `<name>` | table | none | A library that only the tests and the benchmarks use. It has the keys of `[dependencies.<name>]`, and `for` |
+| `[dev-dependencies.<name>]` | `for` | array with `"test"`, `"bench"` or both | `["test", "bench"]` | What uses the library |
 
 `[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:
 TOML has both ways to write it, and errors use the first.
@@ -1045,17 +1097,17 @@ error: /home/me/hello/sacrist.toml: unknown table [lint]: did you mean [lints]?
 ```
 
 The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]`,
-`[profile]`, `[dependencies]` and then what sacrist does not know, and for
-each table what its keys hold comes before what only the rest of the package
-shows, such as a `path` that does not exist.
+`[profile]`, `[dependencies]`, `[dev-dependencies]` and then what sacrist does
+not know, and for each table what its keys hold comes before what only the rest
+of the package shows, such as a `path` that does not exist.
 
 - Invalid TOML is reported with its line and column, as in
   `sacrist.toml:3:6: invalid TOML`, or as `at the end of the file` for what
   does not end, and by itself: nothing else can be checked until it is fixed.
 - A table or a key that is not in the list above is an error, with the closest
   name that is. Only `[package.metadata]` holds whatever is put there.
-- The tables planned for later versions, `[dev-dependencies]`, `[override]`
-  and `[workspace]`, are reported as not supported yet.
+- The tables planned for later versions, `[override]` and `[workspace]`, are
+  reported as not supported yet.
 - `[[bin]] #2` is the second `[[bin]]` table of the file.
 - What an error quotes from the manifest is written as TOML would have it, in
   one line, with control characters as escapes such as `\u001b`. A long name

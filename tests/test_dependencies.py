@@ -1133,7 +1133,12 @@ def test_a_library_that_installs_no_cmake_package_needs_a_recipe(
     another = _CMAKELISTS.replace("greet-config", "salute-config")
     _commit(greet, {"CMakeLists.txt": another})
     _unlock(package)
-    assert _errors(package) == [no_package]
+    assert _errors(package) == [
+        (
+            "dependency greet: the library installs no CMake package named "
+            'greet: name those to use in provides (available: "salute")'
+        )
+    ]
 
     _git(greet, "rm", "CMakeLists.txt")
     _commit(greet, {})

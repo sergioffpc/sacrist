@@ -88,6 +88,10 @@ function(sacrist_check_targets dependency)
   endif()
 endfunction()"""
 
+# The directory of each CMake package of each dependency, by the name of the
+# dependency and then by that of the package.
+Packages = dict[str, dict[str, pathlib.Path]]
+
 # What the configuration of the user must not change in a clone. What decides
 # which repositories can be reached, and how, stays that of the user.
 _GIT_SETTINGS = {
@@ -161,8 +165,11 @@ def build(
     project: pathlib.Path,
     locked: bool,
     verbose: bool,
-) -> dict[str, pathlib.Path]:
+) -> Packages:
     """Clones and builds the dependencies of a package.
+
+    The dev-dependencies are not built: only tests and benchmarks use them.
+    One is cloned if the lockfile lacks its commit.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
@@ -176,7 +183,7 @@ def build(
         package: The package.
         profile: The profile to build in.
         toolchain: The tools to build with. They include a C compiler if
-            there is any dependency.
+            there is any dependency to build.
         profile_flags: The compiler flags of the profile, for C++ and C.
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
@@ -186,8 +193,7 @@ def build(
         verbose: Whether to show the commands and their output.
 
     Returns:
-        The directory of the CMake package of each dependency, by the name
-        of the dependency.
+        The CMake packages of each dependency that was built.
 
     Raises:
         errors.SacristError: A dependency cannot be cloned or built, or
@@ -198,12 +204,31 @@ def build(
     """
     lockfile = lockfile_lib.Lockfile(package.root)
     if locked:
-        lockfile.check(package.dependencies)
-    if not package.dependencies:
+        lockfile.check(package.all_dependencies)
+    if not package.all_dependencies:
         lockfile.update((), {})
         return {}
     directory = home()
     git_environment = git_lib.without_repository(toolchain.environment)
+
+    def find_sources(dependency: package_lib.Dependency) -> pathlib.Path:
+        return _sources(
+            dependency,
+            lockfile.commit(dependency),
+            package.root,
+            directory / "git",
+            git_environment,
+            verbose,
+        )
+
+    sources = {each.name: find_sources(each) for each in package.dependencies}
+    # The directory of the sources has the name of their commit.
+    commits = {name: path.name for name, path in sources.items()}
+    for each in package.dev_dependencies:
+        commits[each.name] = lockfile.commit(each) or find_sources(each).name
+    lockfile.update(package.all_dependencies, commits)
+    if not package.dependencies:
+        return {}
     environment = cache_lib.build_environment(git_environment, toolchain)
     arguments = _configure_arguments(
         package, profile, toolchain, profile_flags, cxx_flags
@@ -215,22 +240,6 @@ def build(
     )
     shared_key = cache_lib.shared_key(
         arguments, hardening_files, toolchain, package.stdlib, environment
-    )
-    sources = {
-        dependency.name: _sources(
-            dependency,
-            lockfile.commit(dependency),
-            package.root,
-            directory / "git",
-            git_environment,
-            verbose,
-        )
-        for dependency in package.dependencies
-    }
-    # The directory of the sources has the name of their commit.
-    lockfile.update(
-        package.dependencies,
-        {name: path.name for name, path in sources.items()},
     )
     used = project.read_text(encoding="utf-8") if project.is_file() else ""
     packages = {}
@@ -246,14 +255,14 @@ def build(
             environment,
             verbose,
         )
-        if reused and _paths(packages[dependency.name]) not in used:
+        if reused and not all(
+            _paths(path) in used for path in packages[dependency.name].values()
+        ):
             _say(f"reusing the build of {dependency.name}")
     return packages
 
 
-def cmake(
-    package: package_lib.Package, packages: dict[str, pathlib.Path]
-) -> str:
+def cmake(package: package_lib.Package, packages: Packages) -> str:
     """Returns the CMake code that finds the dependencies of a package.
 
     The code fails when a dependency lacks a target to link, and
@@ -261,8 +270,8 @@ def cmake(
 
     Args:
         package: The package.
-        packages: The directory of the CMake package of each dependency, as
-            `build` returns them.
+        packages: The CMake packages of each dependency, as `build` returns
+            them.
 
     Returns:
         The CMake code.
@@ -279,16 +288,23 @@ def cmake(
         "set_property(DIRECTORY PROPERTY SYSTEM ON)",
     ]
     for dependency in package.dependencies:
-        name, directory = dependency.name, packages[dependency.name]
+        lines.append("")
+        found = packages[dependency.name]
+        # CMake remembers where a package was, and looks nowhere else. All of
+        # them are set first, as one may look for another.
         lines += [
-            "",
-            # CMake remembers where a package was, and looks nowhere else.
-            f"unset({name}_DIR CACHE)",
-            f"find_package({name} CONFIG REQUIRED",
-            f"  {_paths(directory)}",
-            "  NO_DEFAULT_PATH)",
-            f"sacrist_check_targets({name} {' '.join(dependency.targets)})",
+            f"set({name}_DIR {cmake_lib.quoted(directory.as_posix())} "
+            'CACHE PATH "" FORCE)'
+            for name, directory in found.items()
         ]
+        for name, directory in found.items():
+            lines += [
+                f"find_package({name} CONFIG REQUIRED",
+                f"  {_paths(directory)}",
+                "  NO_DEFAULT_PATH)",
+            ]
+        targets = " ".join(dependency.targets)
+        lines.append(f"sacrist_check_targets({dependency.name} {targets})")
     lines += [
         "",
         "set_property(DIRECTORY PROPERTY SYSTEM OFF)",
@@ -325,7 +341,7 @@ def link(package: package_lib.Package, target: str) -> list[str]:
 
 def missing_targets(
     package: package_lib.Package,
-    packages: dict[str, pathlib.Path],
+    packages: Packages,
     build_dir: pathlib.Path,
     environment: dict[str, str],
 ) -> errors.SacristError | None:
@@ -333,8 +349,8 @@ def missing_targets(
 
     Args:
         package: The package.
-        packages: The directory of the CMake package of each dependency, as
-            `build` returns them.
+        packages: The CMake packages of each dependency, as `build` returns
+            them.
         build_dir: The CMake build directory of the generated project.
         environment: The environment to run CMake in.
 
@@ -360,7 +376,8 @@ def missing_targets(
     )
     name, *missing = report.read_text(encoding="utf-8").split(";")
     builds = home() / "build"
-    entry = builds / packages[name].relative_to(builds).parts[0]
+    directory = next(iter(packages[name].values()))
+    entry = builds / directory.relative_to(builds).parts[0]
     available = _defined_libraries(trace, entry)
     trace.unlink()
     report.unlink()
@@ -646,11 +663,11 @@ def _build(
     shared_key: dict[str, Any],
     environment: dict[str, str],
     verbose: bool,
-) -> tuple[pathlib.Path, bool]:
-    """Builds a library and its CMake package, unless they are there.
+) -> tuple[dict[str, pathlib.Path], bool]:
+    """Builds a library and its CMake packages, unless they are there.
 
-    With a recipe, the package is in the build directory. Without one, it is
-    what the library installs, beside its build.
+    With a recipe, there is one package, in the build directory. Without one,
+    they are what the library installs, beside its build.
 
     Args:
         dependency: The dependency.
@@ -665,13 +682,20 @@ def _build(
         verbose: Whether to show the commands and their output.
 
     Returns:
-        The directory of the CMake package of the library, and whether it
-        was there.
+        The directory of each CMake package that the library is found by, by
+        the name of the package, and whether they were there.
 
     Raises:
-        errors.SacristError: CMake or the compiler failed, or there is no
-            CMake package with the name of the dependency.
+        errors.SacristError: CMake or the compiler failed, or the library
+            lacks one of its CMake packages.
     """
+    if recipe is not None and dependency.provides:
+        raise _error(
+            dependency,
+            "provides is for the CMake packages that a library installs, and "
+            f"the recipe {recipe.path} makes one named {dependency.name}: "
+            "remove provides",
+        )
     if recipe is None and not (sources / "CMakeLists.txt").is_file():
         raise _needs_recipe(dependency, "the library has no CMakeLists.txt")
     key = cache_lib.key(
@@ -719,27 +743,71 @@ def _build(
                     lock,
                 )
                 entry.complete()
-    # The names that find_package looks for.
-    names = (
-        f"{dependency.name}Config.cmake",
-        f"{dependency.name.lower()}-config.cmake",
+    if recipe is None:
+        return _installed_packages(dependency, prefix), reused
+    if any(
+        (output / name).is_file() for name in _config_files(dependency.name)
+    ):
+        return {dependency.name: output}, reused
+    raise _error(
+        dependency,
+        f"the recipe {recipe.path} defines no library that can be "
+        f"exported, and writes no {dependency.name}-config.cmake in "
+        f"{dependency.name}_PACKAGE_DIR",
     )
-    if recipe is not None:
-        if any((output / name).is_file() for name in names):
-            return output, reused
+
+
+def _installed_packages(
+    dependency: package_lib.Dependency, prefix: pathlib.Path
+) -> dict[str, pathlib.Path]:
+    """Finds the CMake packages of a library among what it installed.
+
+    Args:
+        dependency: The dependency.
+        prefix: The directory that the library is installed in.
+
+    Returns:
+        The directory of each package that the library is found by, by the
+        name of the package.
+
+    Raises:
+        errors.SacristError: The library lacks one of them.
+    """
+    files = sorted(prefix.rglob("*.cmake"))
+    packages = {}
+    for name in dependency.cmake_packages:
+        directories = [
+            file.parent for file in files if file.name in _config_files(name)
+        ]
+        if directories:
+            packages[name] = directories[0]
+            continue
+        problem = f"the library installs no CMake package named {name}"
+        listed = ", ".join(map(manifest_lib.show, _available(files)))
+        if not listed:
+            raise _needs_recipe(dependency, problem)
         raise _error(
             dependency,
-            f"the recipe {recipe.path} defines no library that can be "
-            f"exported, and writes no {dependency.name}-config.cmake in "
-            f"{dependency.name}_PACKAGE_DIR",
+            f"{problem}: name those to use in provides (available: {listed})",
         )
-    for file in sorted(prefix.rglob("*.cmake")):
-        if file.name in names:
-            return file.parent, reused
-    raise _needs_recipe(
-        dependency,
-        f"the library installs no CMake package named {dependency.name}",
-    )
+    return packages
+
+
+def _available(files: list[pathlib.Path]) -> list[str]:
+    """Returns the CMake packages among some files that `provides` can name."""
+    names = set()
+    for file in files:
+        if file.name.endswith("Config.cmake"):
+            names.add(file.name.removesuffix("Config.cmake"))
+        # CMake only looks for such a file in lowercase.
+        elif file.name.endswith("-config.cmake") and file.name.islower():
+            names.add(file.name.removesuffix("-config.cmake"))
+    return sorted(filter(package_lib.is_cmake_package, names))
+
+
+def _config_files(name: str) -> tuple[str, str]:
+    """Returns the files that `find_package` looks for, for a CMake package."""
+    return f"{name}Config.cmake", f"{name.lower()}-config.cmake"
 
 
 def _harden(

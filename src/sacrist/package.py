@@ -40,6 +40,10 @@ _HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 # the linker as a flag.
 _TARGET = re.compile(r"[A-Za-z0-9_.+:][A-Za-z0-9_.+:-]*")
 
+# The names that a CMake package may have here: no character of them means
+# anything to CMake or in the name of a file.
+_CMAKE_PACKAGE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
 _PATH_OF_SOURCE = "the path of a source, from the root of the package"
 
 # The keys of each table of the manifest that is read here. Those of
@@ -85,6 +89,22 @@ def _is_argument(value: object) -> bool:
     return isinstance(value, str) and value != "" and value.isprintable()
 
 
+def _names_key(what: str) -> manifest_lib.Key:
+    """Returns a key whose value is an array with at least one name.
+
+    Args:
+        what: What the names are of, in the plural.
+    """
+    return manifest_lib.Key(
+        f"an array of the names of {what}, with at least one",
+        lambda value: (
+            isinstance(value, list)
+            and value != []
+            and all(isinstance(item, str) for item in value)
+        ),
+    )
+
+
 _DEPENDENCY_KEYS = {
     "git": manifest_lib.Key(
         "the URL or the path of a git repository",
@@ -99,12 +119,15 @@ _DEPENDENCY_KEYS = {
         ),
     ),
     "branch": manifest_lib.Key("the name of a branch", _is_argument),
-    "targets": manifest_lib.Key(
-        "an array of the names of CMake targets, with at least one",
+    "provides": _names_key("CMake packages"),
+    "targets": _names_key("CMake targets"),
+}
+_DEV_DEPENDENCY_KEYS = {
+    **_DEPENDENCY_KEYS,
+    "for": manifest_lib.Key(
+        'an array with "test", "bench" or both',
         lambda value: (
-            isinstance(value, list)
-            and value != []
-            and all(isinstance(item, str) for item in value)
+            value in (["test"], ["bench"], ["test", "bench"], ["bench", "test"])
         ),
     ),
 }
@@ -115,8 +138,7 @@ class Dependency:
     """A library in git that the package uses.
 
     Attributes:
-        name: The name of the dependency, which is that of its CMake
-            package.
+        name: The name of the dependency.
         git: The URL or the path of its repository, as the manifest has it.
         kind: What `reference` is, or None for the default branch of the
             repository, which the repository chooses.
@@ -124,6 +146,8 @@ class Dependency:
             Empty for the default branch.
         chosen_targets: The CMake targets that the manifest names. Empty
             when it names none.
+        provides: The CMake packages that the manifest says it has. Empty
+            when it says none.
     """
 
     name: str
@@ -131,6 +155,12 @@ class Dependency:
     kind: ReferenceKind | None
     reference: str
     chosen_targets: tuple[str, ...] = ()
+    provides: tuple[str, ...] = ()
+
+    @property
+    def cmake_packages(self) -> tuple[str, ...]:
+        """The names that `find_package` finds it by."""
+        return self.provides or (self.name,)
 
     @property
     def targets(self) -> tuple[str, ...]:
@@ -178,6 +208,8 @@ class Package:
             profile whose table in the manifest sets one.
         dependencies: The libraries that the package uses, in the order of
             the manifest.
+        dev_dependencies: Those that only its tests and benchmarks use, in the
+            same order. Neither its library nor its binaries get them.
     """
 
     root: pathlib.Path
@@ -195,6 +227,12 @@ class Package:
         default_factory=dict
     )
     dependencies: tuple[Dependency, ...] = ()
+    dev_dependencies: tuple[Dependency, ...] = ()
+
+    @property
+    def all_dependencies(self) -> tuple[Dependency, ...]:
+        """Every dependency, whatever uses it: what the lockfile has."""
+        return (*self.dependencies, *self.dev_dependencies)
 
     @property
     def main(self) -> pathlib.Path:
@@ -205,6 +243,11 @@ class Package:
 def is_name(name: str) -> bool:
     """Returns whether a name can name a package or a binary."""
     return _NAME.fullmatch(name) is not None
+
+
+def is_cmake_package(name: str) -> bool:
+    """Returns whether `provides` takes a name for that of a CMake package."""
+    return _CMAKE_PACKAGE.fullmatch(name) is not None
 
 
 def show_reference(kind: ReferenceKind | None, reference: str) -> str:
@@ -304,6 +347,8 @@ def read_package(
     lints = lints_lib.from_manifest(
         manifest.table("lints", lints_lib.KEYS), edition
     )
+    hardening = profiles.hardening_from_manifest(manifest)
+    used, dev = _dependencies(manifest)
     # The strict preset changes the defaults of `stdlib` and `exceptions`, and
     # what the manifest sets always wins.
     return (
@@ -320,8 +365,9 @@ def read_package(
             lib_type=lib.get("type", "static"),
             whole_archive=lib.get("whole-archive", False),
             bins=tuple(bins),
-            hardening=profiles.hardening_from_manifest(manifest),
-            dependencies=_dependencies(manifest),
+            hardening=hardening,
+            dependencies=used,
+            dev_dependencies=dev,
         ),
         manifest,
     )
@@ -329,64 +375,126 @@ def read_package(
 
 def _dependencies(
     manifest: manifest_lib.Manifest,
-) -> tuple[Dependency, ...]:
-    """Reads the `[dependencies]` of a manifest.
+) -> tuple[tuple[Dependency, ...], tuple[Dependency, ...]]:
+    """Reads the `[dependencies]` and `[dev-dependencies]` of a manifest.
 
     Args:
-        manifest: The manifest. The mistakes of the table are reported to
+        manifest: The manifest. The mistakes of the tables are reported to
             it.
 
     Returns:
-        The dependencies that have no mistake.
+        The dependencies and the dev-dependencies that have no mistake.
     """
-    dependencies = []
     tables = manifest.chosen_tables(
         "dependencies", _DEPENDENCY_KEYS, is_name, _NAME_RULE
     )
-    for name, table in tables.items():
-        targets = _targets(table)
-        given = [kind for kind in ReferenceKind if table.has(kind.value)]
-        if len(given) > 1:
-            others = " and ".join(kind.value for kind in given[1:])
-            table.report(
-                given[0].value,
-                f"is set beside {others}: only one of tag, rev and branch "
-                "may be set",
+    used = [_dependency(name, table) for name, table in tables.items()]
+    dev_tables = manifest.chosen_tables(
+        "dev-dependencies", _DEV_DEPENDENCY_KEYS, is_name, _NAME_RULE
+    )
+    dev = [_dependency(name, table) for name, table in dev_tables.items()]
+    for name in dev_tables:
+        if name in tables:
+            manifest.report(
+                "[dev-dependencies]",
+                f"{name} is in [dependencies] too, which tests and benchmarks "
+                "also use: only one of them may have it",
             )
-        else:
-            kind = given[0] if given else None
-            reference = table.get(kind.value) if kind else ""
-            git = table.get("git")
-            if git is not None and reference is not None:
-                dependencies.append(
-                    Dependency(name, git, kind, reference, targets)
-                )
-    return tuple(dependencies)
+    _check_provided([*tables.items(), *dev_tables.items()])
+    return tuple(filter(None, used)), tuple(filter(None, dev))
 
 
-def _targets(table: manifest_lib.Table) -> tuple[str, ...]:
-    """Reads the `targets` of a dependency.
+def _dependency(name: str, table: manifest_lib.Table) -> Dependency | None:
+    """Reads a dependency.
 
     Args:
-        table: The table of the dependency. A name that no CMake target can
-            have, or that is there twice, is reported to it.
+        name: Its name.
+        table: Its table. A mistake in it is reported to it.
 
     Returns:
-        The names, or none when the table has no valid `targets`.
+        The dependency, or None if the table does not say what to build.
     """
-    targets: list[str] = table.get("targets", [])
-    for name in targets:
-        if not _TARGET.fullmatch(name):
+    targets = _names(
+        table,
+        "targets",
+        _TARGET,
+        'CMake targets, such as "fmt::fmt-header-only"',
+    )
+    provides = _names(
+        table, "provides", _CMAKE_PACKAGE, 'CMake packages, such as "GTest"'
+    )
+    given = [kind for kind in ReferenceKind if table.has(kind.value)]
+    if len(given) > 1:
+        others = " and ".join(kind.value for kind in given[1:])
+        table.report(
+            given[0].value,
+            f"is set beside {others}: only one of tag, rev and branch "
+            "may be set",
+        )
+        return None
+    kind = given[0] if given else None
+    reference = table.get(kind.value) if kind else ""
+    git = table.get("git")
+    if git is None or reference is None:
+        return None
+    return Dependency(name, git, kind, reference, targets, provides)
+
+
+def _check_provided(tables: list[tuple[str, manifest_lib.Table]]) -> None:
+    """Reports a name in `provides` that is also that of another dependency.
+
+    Args:
+        tables: The name and the table of each dependency. What is wrong with
+            a name by itself, and a dependency that is there twice, are
+            reported elsewhere.
+    """
+    names = {name: table.where for name, table in reversed(tables)}
+    providers: dict[str, tuple[str, str]] = {}
+    for name, table in tables:
+        for provided in table.get("provides", []):
+            if provided == name or not is_cmake_package(provided):
+                continue
+            shown = manifest_lib.show(provided)
+            provider, where = providers.setdefault(
+                provided, (name, table.where)
+            )
+            if provided in names:
+                table.report(
+                    "provides",
+                    f"has {shown}, which is the name of {names[provided]}",
+                )
+            elif provider != name:
+                table.report(
+                    "provides", f"has {shown}, which {where} provides too"
+                )
+
+
+def _names(
+    table: manifest_lib.Table, key: str, pattern: re.Pattern[str], what: str
+) -> tuple[str, ...]:
+    """Reads an array of names of a dependency.
+
+    Args:
+        table: The table of the dependency. A name that breaks the rule, or
+            that is there twice, is reported to it.
+        key: The key of the array.
+        pattern: What a name has to match.
+        what: What the names are of, with an example, for an error.
+
+    Returns:
+        The names, or none when the table has no valid array.
+    """
+    names: list[str] = table.get(key, [])
+    for name in names:
+        if not pattern.fullmatch(name):
             table.report(
-                "targets",
+                key,
                 f"has {manifest_lib.show(name)}, but must have the names of "
-                'CMake targets, such as "fmt::fmt-header-only"',
+                f"{what}",
             )
-        elif targets.count(name) > 1:
-            table.report(
-                "targets", f"has {manifest_lib.show(name)} more than once"
-            )
-    return tuple(targets)
+        elif names.count(name) > 1:
+            table.report(key, f"has {manifest_lib.show(name)} more than once")
+    return tuple(names)
 
 
 def _name(table: manifest_lib.Table) -> str | None:
