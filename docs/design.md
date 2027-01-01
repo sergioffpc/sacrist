@@ -23,7 +23,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 - libstdc++ by default, and libc++ for a package with the
   [strict preset](#strict-preset). `stdlib` chooses either one, and that of the
   root applies to the whole graph.
-- lld as the linker, Ninja as the generator, CMake 3.25 or later.
+- lld as the linker, Ninja as the generator, CMake 4.2.3 or later.
 - Python 3.11 or later. The only dependency is `tomlkit`, to edit manifests
   without losing comments.
 - sacrist checks the tools before it builds and reports, in one message, every
@@ -36,7 +36,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | Clang | 22 | `clang++` in `PATH`, or the compiler that `CXX` names |
 | Clang, for `.c` sources | 22 | The compiler that `CC` names, or `clang` beside the C++ compiler, then in `PATH` |
 | lld | 22 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
-| CMake | 3.25 or later | `cmake` in `PATH` |
+| CMake | 4.2.3 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
 | git, for dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
@@ -99,11 +99,14 @@ ones that it is tested with. Any other major version is an error. The list of
 the [strict preset](#strict-preset) names the warnings of Clang 22, and with
 another Clang the same list would not mean the same.
 
-**CMake 3.25** is the oldest version that the prototypes ran on.
+**CMake 4.2.3** is the version of Ubuntu 26.04, which the devcontainer and CI
+use. So the oldest version that sacrist accepts is one that all the tests run
+with. The generated projects ask for it too: see
+[The policies of CMake](#the-policies-of-cmake).
 
-**Ninja 1.11** is the newest Ninja that CMake 3.25 has a special case for
+**Ninja 1.11** is the newest Ninja that CMake 4.2.3 has a special case for
 (`RequiredNinjaVersionFor...` in `Source/cmGlobalNinjaGenerator.h`): from there
-on, CMake 3.25 generates the same build for every Ninja. CMake itself accepts
+on, CMake 4.2.3 generates the same build for every Ninja. CMake itself accepts
 Ninja from 1.3. Nothing older than Ninja 1.13.2 was tested.
 
 **git 2.29** is the first version that reads a repository with SHA-256 object
@@ -126,6 +129,18 @@ Only ccache 4.12.3 was run. That 4.11 works, and that the versions before it
 do not share results between worktrees or keep the objects identical, follows
 from the release notes, not from a test. The tests stand in for other versions
 with a script that states one.
+
+#### The policies of CMake
+
+The generated projects ask for CMake 4.2.3, and then for the policies of 3.25,
+with `cmake_policy(VERSION 3.25)`: the first is about the program, and the second
+about how it behaves. The policies reach more than the code of sacrist: a
+[recipe](#recipes) runs with them, and so does the config file of each dependency,
+whatever version its library asks for. To raise them changes what both get, and
+may break them: later policies take commands and modules away, choose another
+file of an imported target, or search every source for C++ modules. sacrist needs
+nothing of that, so it is a decision of its own, and does not come with a new
+minimum.
 
 ## Build flow
 
@@ -472,9 +487,9 @@ are often in the list too. `BUILD_TESTING` counts when the manifest sets it.
 - No other source is better. `CMakeCache.txt`, which the file API also gives,
   only tells which variables were declared, and not that an `if()` read one.
   `variable_watch` needs code of sacrist in the library, and has the same gaps.
-  `--sarif-output` has the same text in a file, from CMake 4.0 on.
-- CMake has no translations, and the text is the same from 3.25 to 4.2. If it
-  changes, sacrist warns of nothing, and its tests fail.
+  `--sarif-output` has the same text in a file.
+- CMake has no translations, and the text has been the same since 3.25 at least.
+  If it changes, sacrist warns of nothing, and its tests fail.
 - A library may run CMake for another project while it is configured, and the
   output of that is there too. Only what comes after the last
   `-- Configuring done` is of the library.

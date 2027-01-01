@@ -84,7 +84,7 @@ def test_the_tools_alone_in_the_path_are_enough(tmp_path: pathlib.Path) -> None:
     ("tool", "name", "minimum"),
     [
         ("clang++", "Clang", "sacrist needs Clang 22"),
-        ("cmake", "CMake", "CMake 3.25 or later"),
+        ("cmake", "CMake", "CMake 4.2.3 or later"),
         ("ninja", "Ninja", "Ninja 1.11 or later"),
     ],
 )
@@ -140,9 +140,9 @@ def test_every_missing_tool_is_reported_in_one_message(
     [
         (
             "cmake",
-            "cmake version 3.24.4",
-            "CMake 3.24.4 is too old",
-            "CMake 3.25 or later",
+            "cmake version 4.2.2",
+            "CMake 4.2.2 is too old",
+            "CMake 4.2.3 or later",
         ),
         (
             "clang++",
@@ -184,7 +184,7 @@ def test_the_oldest_supported_cmake_passes_the_check(
     package = _new_package(tmp_path)
     # The real CMake, but for the version that it states.
     oldest = (
-        'case "$1" in --version) echo "cmake version 3.25.0"; exit 0;; esac\n'
+        'case "$1" in --version) echo "cmake version 4.2.3"; exit 0;; esac\n'
         f'exec {helpers.real("cmake")} "$@"'
     )
 

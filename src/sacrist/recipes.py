@@ -12,6 +12,7 @@ import os
 import pathlib
 import stat
 
+from sacrist import cmake
 from sacrist import errors
 
 # The directory of the recipes, in a package and in the generated project.
@@ -34,8 +35,7 @@ PACKAGE = "sacrist-package"
 # for, and under <name>-config.cmake too, which it only finds for a name in
 # lowercase.
 _CMAKELISTS = f"""\
-cmake_minimum_required(VERSION 3.25)
-project(@name@_recipe LANGUAGES C CXX)
+{cmake.PREAMBLE}project(@name@_recipe LANGUAGES C CXX)
 
 # Sets a variable to the libraries defined so far, here and in the directories
 # that were added, without the modules, which cannot be linked.

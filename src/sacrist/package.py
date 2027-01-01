@@ -19,7 +19,7 @@ MANIFEST_NAME = "sacrist.toml"
 # The standard of a package whose manifest does not set one.
 DEFAULT_CXX = 23
 
-# The standards that `cxx` accepts: those that CMake 3.25 knows.
+# The standards that `cxx` accepts: those that CMake 4.2.3 knows.
 CXX_STANDARDS = (98, 11, 14, 17, 20, 23, 26)
 
 LIBSTDCXX = "libstdc++"

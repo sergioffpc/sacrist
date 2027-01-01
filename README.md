@@ -70,7 +70,7 @@ it. To build projects, it needs these tools:
 | Clang | 22 | `clang++` in `PATH`, or the compiler that `CXX` names |
 | Clang, for `.c` sources | 22 | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
 | lld | 22 | `ld.lld` beside Clang, or in `PATH` |
-| CMake | 3.25 or later | `cmake` in `PATH` |
+| CMake | 4.2.3 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
 | git, for a package with [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
 
@@ -78,6 +78,10 @@ it. To build projects, it needs these tools:
 message every tool that is missing, of another version or does not answer. A
 check that passed is remembered in `build/`, and is only repeated when a tool or
 one of `CC`, `CXX` and `PATH` changes.
+
+CMake 4.2.3 is that of Ubuntu 26.04, which sacrist is tested with: if yours is
+older, get another from <https://cmake.org/download/> or with
+`pip install cmake`.
 
 A package from `sacrist new` needs nothing else. One with the
 [strict preset](#strict-preset) also needs libc++ 22, the standard library of
