@@ -427,8 +427,8 @@ build. Each goes to the configure step as a cache variable, as with `-D`, so a
   that `-D` takes.
 - The options are in [the key](#the-key) and not in the lockfile, which has what
   was resolved and not how it is built.
-- An option that the library does not have is no error: CMake only warns, and the
-  warning is only seen with `--verbose`.
+- An option that the library does not use is a warning, and no error: see
+  [below](#options-that-a-library-does-not-use).
 
 The options that are known to break what sacrist guarantees are an error, found
 with the other mistakes of the manifest. The error says why:
@@ -452,6 +452,75 @@ The list is not complete, and cannot be. CMake has other variables that reach
 the same, such as `CMAKE_CXX_COMPILE_OBJECT`, and so may an option of the
 library itself, such as one that makes it a shared library: sacrist does not
 know what it means.
+
+#### Options that a library does not use
+
+```
+warning: dependency benchmark does not use the option BENCHMARK_ENABLE_TESTNG
+```
+
+It is most often a mistake in the name. It is no error, as a library may only
+read an option under a condition, such as on another system. Several options of
+one library are in one line.
+
+CMake is what knows it. It watches the variables of its command line, and once
+it has configured a project it prints those that nothing used, under
+`Manually-specified variables were not used by the project:`. sacrist reads the
+names there and keeps those of the manifest: the variables that it sets itself
+are often in the list too. `BUILD_TESTING` counts when the manifest sets it.
+
+- No other source is better. `CMakeCache.txt`, which the file API also gives,
+  only tells which variables were declared, and not that an `if()` read one.
+  `variable_watch` needs code of sacrist in the library, and has the same gaps.
+  `--sarif-output` has the same text in a file, from CMake 4.0 on.
+- CMake has no translations, and the text is the same from 3.25 to 4.2. If it
+  changes, sacrist warns of nothing, and its tests fail.
+- A library may run CMake for another project while it is configured, and the
+  output of that is there too. Only what comes after the last
+  `-- Configuring done` is of the library.
+
+An option counts as used when it is read or set anywhere while the library is
+configured: by `option()`, `set(... CACHE)`, an `if()`, `${...}`, CMake itself
+or its modules, in any directory or file, before `project()` too, and in a
+recipe. The policies of an old library change nothing in this. What the warning
+cannot know:
+
+- An option under a condition that was false is not used, and there is a
+  warning, although the name is right.
+- A plain `set` of the same name counts as a use, even if it hides the option.
+  So does code that goes through all the variables. There is no warning.
+- To CMake, `if(DEFINED <name>)` and `$CACHE{<name>}` are not a use. A false
+  warning is worse than none, so an option with either of them in a
+  `CMakeLists.txt` or a `*.cmake` of the library or the recipe gets no warning,
+  even if that code did not run. The files are only searched when CMake lists an
+  option. Rarer ways are not looked for, such as `get_property()` with
+  `CACHE <name>`, or a name that is put together after `DEFINED`: one of them
+  alone gives a false warning.
+- CMake uses some of its own variables without counting it, such as
+  `CMAKE_NINJA_FORCE_RESPONSE_FILE`, and others only in some cases, such as
+  `CMAKE_TLS_VERIFY`. So no name that starts with `CMAKE_` is in the warning. A
+  mistake in one goes unseen, which matters less than a false warning: they are
+  documented in one place, and most options are of the library.
+- When the configure step fails, CMake does not say what was not used.
+
+The warning comes when a package gets a build of the library that it did not
+have, just after `building <name>` or `reusing the build of <name>`, as
+[the cache](#cache) describes. So it reaches each project, and each profile,
+once. In every build it would be noise for an option that is right and not used
+here, and nothing could silence it. `sacrist clean` brings it back. `--timings`
+says both lines, the warning too, for as long as the usual build did not get
+that build of the library. That of a dev-dependency comes from the command that
+builds it.
+
+- A library that is built now gives the warning before it is compiled, and one
+  from the cache before its CMake package is looked for: if that fails, the
+  option may be why. Until it works, the package does not have the build, and
+  the warning comes each time.
+- The names are kept in the entry of the cache, in the file `unused-options`,
+  one in each line. It is written before `complete`, so whoever finds the build
+  finds it. It is only there if there are such options.
+- With `--verbose`, the output of CMake is shown as it comes and read too. For a
+  library with options it goes through sacrist, and CMake uses no colors.
 
 ### Linking
 
@@ -669,8 +738,10 @@ warning.
   build directory in `build/` and what the library installs in `install/`. With
   a [recipe](#recipes), the generated project is in `recipe/`, and there is no
   `install/`: the library is used from `build/`, and its CMake package is in
-  `build/sacrist-package/`. For a strict package, `hardening/` has the files that
-  [harden the library](#the-dependencies-of-a-strict-package). The hash is that
+  `build/sacrist-package/`. For a strict package, `hardening/` has the files
+  that [harden the library](#the-dependencies-of-a-strict-package).
+  `unused-options` has the names of the [options that the library does not
+  use](#options-that-a-library-does-not-use), if there are any. The hash is that
   of the [key](#the-key).
 - A build is only valid once its final marker, the empty file `complete`, is
   written, and while `install/`, or `build/sacrist-package/` with a recipe, is
