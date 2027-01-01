@@ -4,7 +4,6 @@ The repositories are local ones, made by the tests: nothing here uses the
 network.
 """
 
-import os
 import pathlib
 import re
 
@@ -84,6 +83,7 @@ _commit = helpers.commit
 _set_dependencies = helpers.set_dependencies
 _run = helpers.run
 _errors = helpers.errors
+_home = helpers.home
 
 
 def _greet_cpp(text: str) -> str:
@@ -140,11 +140,6 @@ def _new_package(
     helpers.write_main(package, _MAIN)
     _set_dependencies(package, dependencies)
     return package
-
-
-def _home() -> pathlib.Path:
-    """Returns the directory that sacrist keeps the dependencies in."""
-    return pathlib.Path(os.environ["SACRIST_HOME"])
 
 
 def test_a_package_uses_a_library_from_a_tag(tmp_path: pathlib.Path) -> None:

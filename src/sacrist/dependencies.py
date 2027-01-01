@@ -44,6 +44,36 @@ _REGISTRIES_TO_SEARCH = (
     "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY",
 )
 
+# Where the generated project names a dependency and the targets that it lacks,
+# in its build directory.
+_MISSING_TARGETS = "missing-targets.txt"
+
+# The CMake code that stops the generated project when a dependency lacks a
+# target to link. CMake would only find out later, and it would take a name with
+# no `::` for a library of the machine.
+_CHECK_TARGETS = f"""
+file(REMOVE "${{CMAKE_BINARY_DIR}}/{_MISSING_TARGETS}")
+function(sacrist_check_targets dependency)
+  set(missing "")
+  foreach(name IN LISTS ARGN)
+    set(type "")
+    if(TARGET ${{name}})
+      get_target_property(type ${{name}} TYPE)
+      get_target_property(exports ${{name}} ENABLE_EXPORTS)
+    endif()
+    if(NOT type
+        OR type MATCHES "^(MODULE_LIBRARY|UTILITY)$"
+        OR (type STREQUAL "EXECUTABLE" AND NOT exports))
+      list(APPEND missing ${{name}})
+    endif()
+  endforeach()
+  if(missing)
+    file(WRITE "${{CMAKE_BINARY_DIR}}/{_MISSING_TARGETS}"
+      "${{dependency}};${{missing}}")
+    message(FATAL_ERROR "${{dependency}} has no target to link: ${{missing}}")
+  endif()
+endfunction()"""
+
 # What the configuration of the user must not change in a clone. What decides
 # which repositories can be reached, and how, stays that of the user.
 _GIT_SETTINGS = {
@@ -155,10 +185,16 @@ def build(
     }
 
 
-def cmake(packages: dict[str, pathlib.Path]) -> str:
+def cmake(
+    package: package_lib.Package, packages: dict[str, pathlib.Path]
+) -> str:
     """Returns the CMake code that finds the dependencies of a package.
 
+    The code fails when a dependency lacks a target to link, and
+    `missing_targets` then returns the error.
+
     Args:
+        package: The package.
         packages: The directory of the CMake package of each dependency, as
             `build` returns them.
 
@@ -169,7 +205,15 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
         return ""
     # A package may look for others, as the isolated builds do.
     lines = ["", *(f"set({name} OFF)" for name in _REGISTRIES_TO_SEARCH)]
-    for name, directory in packages.items():
+    lines += [
+        _CHECK_TARGETS,
+        "",
+        # The headers of an imported target are SYSTEM headers by default, and
+        # those of any other target that is defined from here on are too.
+        "set_property(DIRECTORY PROPERTY SYSTEM ON)",
+    ]
+    for dependency in package.dependencies:
+        name, directory = dependency.name, packages[dependency.name]
         lines += [
             "",
             # CMake remembers where a package was, and looks nowhere else.
@@ -177,7 +221,16 @@ def cmake(packages: dict[str, pathlib.Path]) -> str:
             f"find_package({name} CONFIG REQUIRED",
             f"  PATHS {cmake_lib.quoted(directory.as_posix())}",
             "  NO_DEFAULT_PATH)",
+            f"sacrist_check_targets({name} {' '.join(dependency.targets)})",
         ]
+    lines += [
+        "",
+        "set_property(DIRECTORY PROPERTY SYSTEM OFF)",
+        # A library can have its imported targets say that they are not.
+        "get_property(imported DIRECTORY PROPERTY IMPORTED_TARGETS)",
+        "set_property(TARGET ${imported} PROPERTY SYSTEM ON)",
+        "set_property(TARGET ${imported} PROPERTY IMPORTED_NO_SYSTEM OFF)",
+    ]
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -189,13 +242,105 @@ def link(package: package_lib.Package, target: str) -> list[str]:
         target: A target of the package that has sources.
 
     Returns:
-        The lines. The headers of the dependencies are `SYSTEM` headers,
-        as those of every imported target are.
+        The lines. The headers of the dependencies are `SYSTEM` headers:
+        the code that `cmake` returns sees to that.
     """
     return [
-        f"target_link_libraries({target} PRIVATE {dependency.target})"
+        f"target_link_libraries({target} PRIVATE {linked})"
         for dependency in package.dependencies
+        for linked in dependency.targets
     ]
+
+
+def missing_targets(
+    package: package_lib.Package,
+    packages: dict[str, pathlib.Path],
+    build_dir: pathlib.Path,
+    environment: dict[str, str],
+) -> errors.SacristError | None:
+    """Explains why CMake could not configure the generated project.
+
+    Args:
+        package: The package.
+        packages: The directory of the CMake package of each dependency, as
+            `build` returns them.
+        build_dir: The CMake build directory of the generated project.
+        environment: The environment to run CMake in.
+
+    Returns:
+        The error, if a dependency lacks a target to link. It lists those
+        to choose from, as far as they can be found out. None if CMake
+        failed for another reason.
+    """
+    report = build_dir / _MISSING_TARGETS
+    if not report.is_file():
+        return None
+    # CMake has no list of the aliases, and does not say which package a target
+    # is from. So it runs again, and writes down its commands with the file
+    # that each one is in.
+    trace = build_dir / "trace.json"
+    _output_of_failure(
+        [
+            *("cmake", build_dir, "--trace-expand", "--trace-format=json-v1"),
+            f"--trace-redirect={trace}",
+        ],
+        environment,
+    )
+    name, *missing = report.read_text(encoding="utf-8").split(";")
+    builds = home() / "build"
+    entry = builds / packages[name].relative_to(builds).parts[0]
+    available = _defined_libraries(trace, entry)
+    trace.unlink()
+    report.unlink()
+
+    (dependency,) = (each for each in package.dependencies if each.name == name)
+    problem = "the library exports no target to link named " + " or ".join(
+        map(manifest_lib.show, missing)
+    )
+    if not dependency.chosen_targets:
+        problem += ": choose those to link with targets"
+    listed = ", ".join(map(manifest_lib.show, available))
+    return _error(
+        dependency,
+        f"{problem} (available: {listed})"
+        if listed
+        else f"{problem} (sacrist found none to list)",
+    )
+
+
+def _defined_libraries(
+    trace: pathlib.Path, directory: pathlib.Path
+) -> list[str]:
+    """Returns the libraries that the files of a directory define.
+
+    Args:
+        trace: The commands that CMake ran, as it writes them in JSON with
+            the variables in them expanded.
+        directory: The directory.
+
+    Returns:
+        The names of the libraries and of their aliases, in order. Modules,
+        which cannot be linked, are left out.
+    """
+    directory = directory.resolve()
+    libraries, modules = set(), set()
+    with trace.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            # The trace is long, and little of it matters.
+            if "add_library" not in line.lower():
+                continue
+            call = json.loads(line)
+            if call.get("cmd", "").lower() != "add_library":
+                continue
+            # CMake writes a list that it will split as a single argument.
+            name, *rest = filter(None, ";".join(call["args"]).split(";"))
+            if rest[:1] == ["MODULE"] or (
+                rest[:1] == ["ALIAS"] and rest[1] in modules
+            ):
+                modules.add(name)
+            elif pathlib.Path(call["file"]).resolve().is_relative_to(directory):
+                libraries.add(name)
+    return sorted(libraries)
 
 
 def _checkout(

@@ -91,8 +91,8 @@ def build(
     Raises:
         errors.SacristError: The package has nothing to build or a source
             that sacrist does not support, the toolchain cannot build, a
-            dependency cannot be cloned or built, or CMake or the compiler
-            failed.
+            dependency cannot be cloned or built or lacks a target to link,
+            or CMake or the compiler failed.
     """
     sources = library.find_sources(package)
     if not (binaries or sources or library.has_headers(package)):
@@ -163,7 +163,7 @@ def build(
             )
         ),
     )
-    cmakelists += dependencies.cmake(packages)
+    cmakelists += dependencies.cmake(package, packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
@@ -178,10 +178,15 @@ def build(
     if _configured_source_dir(build_dir) not in (None, project_dir):
         shutil.rmtree(build_dir)
 
-    # Ninja runs CMake again by itself when the generated project changes.
-    if not (build_dir / "build.ninja").is_file():
+    # Ninja runs CMake again by itself when the generated project changes. With
+    # dependencies, it does that before the build: a target that one of them
+    # lacks is an error of sacrist, and not of CMake.
+    is_configured = (build_dir / "build.ninja").is_file()
+    if package.dependencies or not is_configured:
         configure = subprocess.run(
-            ["cmake", "-S", project_dir, "-B", build_dir, "-G", "Ninja"],
+            ["cmake", "--build", build_dir, "--target", "build.ninja"]
+            if is_configured
+            else ["cmake", "-S", project_dir, "-B", build_dir, "-G", "Ninja"],
             check=False,
             env=toolchain.environment,
             stdout=subprocess.PIPE,
@@ -189,6 +194,10 @@ def build(
             text=True,
         )
         if configure.returncode:
+            if error := dependencies.missing_targets(
+                package, packages, build_dir, toolchain.environment
+            ):
+                raise error
             sys.stderr.write(configure.stdout)
             raise errors.SacristError("CMake could not configure the project")
 

@@ -426,11 +426,43 @@ library and the binaries of the package.
   sacrist looks for the package that `find_package(fmt)` finds, and links the
   target `fmt::fmt`. A library that installs no CMake package with that name
   needs a recipe, which sacrist does not support yet: for now it is an error.
+- `targets` names the CMake targets to link, in place of that one. See
+  [Choosing the targets](#choosing-the-targets).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says. In the `debug` profile of a package with the
   [strict preset](#strict-preset), the inline code in them is checked as that
   of the package is, so an unsigned number that wraps around there stops the
   program.
+
+#### Choosing the targets
+
+Many libraries export several CMake targets, or none that is named after the
+library. `targets` lists those to link:
+
+```toml
+[dependencies]
+absl = { git = "https://github.com/abseil/abseil-cpp", tag = "20250814.1", targets = ["absl::strings", "absl::flat_hash_map"] }
+```
+
+The list takes the place of `<name>::<name>`: to link that one too, name it. It
+has at least one target, and none twice. A change of `targets` takes effect on
+the next build, and the library is not built again.
+
+A target that does not exist, or that cannot be linked, such as a program or a
+plugin, is an error that lists those of the library to choose from. So is a
+library with no `<name>::<name>` when there is no `targets`:
+
+```
+error: dependency fmt: the library exports no target to link named "fmt::headers" (available: "fmt::fmt", "fmt::fmt-header-only")
+error: dependency shapes: the library exports no target to link named "shapes::shapes": choose those to link with targets (available: "shapes::circle", "shapes::square")
+```
+
+A target that the CMake package of the library brings from elsewhere, such as
+`Threads::Threads`, can be named too, although the list leaves it out. So can
+a target of a dependency that comes before this one in the manifest, but not
+of one that comes after it.
+
+#### How a library is built
 
 Each library is built by itself, apart from the package, with CMake and Ninja.
 It gets the compiler, the standard library and its `hardening`, and the flags
@@ -733,6 +765,7 @@ all the tables and keys that it takes:
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
 | `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | one is required | The tag, the hash of the commit or the branch to build |
+| `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
 
 `[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:
 TOML has both ways to write it, and errors use the first.

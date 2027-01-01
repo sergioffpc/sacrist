@@ -113,6 +113,11 @@ def set_dependencies(package: pathlib.Path, dependencies: str) -> None:
     )
 
 
+def home() -> pathlib.Path:
+    """Returns the directory that sacrist keeps the dependencies in."""
+    return pathlib.Path(os.environ["SACRIST_HOME"])
+
+
 def run(package: pathlib.Path) -> str:
     """Runs a package, which must build, and returns what it prints."""
     ran = sacrist("run", cwd=package)
