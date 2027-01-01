@@ -10,14 +10,15 @@ import sys
 import types
 
 
-def output_of_failure(
+def output_of(
     command: Sequence[str | pathlib.Path],
     environment: Mapping[str, str],
     verbose: bool,
     directory: pathlib.Path | None = None,
     lock: int | None = None,
-) -> str | None:
-    """Runs a command, and keeps what it prints for when it fails.
+    is_read: bool = False,
+) -> tuple[bool, str]:
+    """Runs a command, and keeps what it prints.
 
     Args:
         command: The command.
@@ -26,25 +27,38 @@ def output_of_failure(
             on stderr.
         directory: The directory to run it in, or None for the current one.
         lock: The file descriptor of a lock that the command gets, or None.
+        is_read: Whether the caller needs what the user sees too. The command
+            then does not write to the terminal itself, and may leave out its
+            colors and its progress.
 
     Returns:
-        What the command printed and the user did not see, if it failed.
-        None if it did not fail.
+        Whether the command succeeded, and what it printed. That is empty if
+        the user saw it, unless `is_read`.
     """
     if verbose:
         show(command)
-    finished = subprocess.run(
+    printed = []
+    with subprocess.Popen(
         command,
-        check=False,
         cwd=directory,
         env=environment,
         pass_fds=() if lock is None else (lock,),
-        stdout=sys.stderr if verbose else subprocess.PIPE,
+        stdout=sys.stderr if verbose and not is_read else subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-    )
-    return (finished.stdout or "") if finished.returncode else None
+        bufsize=0,
+    ) as running:
+        try:
+            while running.stdout and (some := running.stdout.read(1 << 16)):
+                printed.append(some)
+                if verbose:
+                    sys.stderr.buffer.write(some)
+                    sys.stderr.flush()
+            running.wait()
+        except BaseException:
+            # It does not go on when sacrist is interrupted.
+            running.kill()
+            raise
+    return running.returncode == 0, b"".join(printed).decode(errors="replace")
 
 
 def run(

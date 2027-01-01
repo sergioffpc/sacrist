@@ -303,7 +303,7 @@ def build(
         packages = packages | others
     if packages or not is_configured:
         with recording.step(timings.Kind.SETUP, "CMake"):
-            output = process.output_of_failure(
+            succeeded, output = process.output_of(
                 ["cmake", "--build", build_dir, "--target", "build.ninja"]
                 if is_configured
                 else [
@@ -313,7 +313,7 @@ def build(
                 toolchain.environment,
                 verbose,
             )
-        if output is not None:
+        if not succeeded:
             if error := dependencies.missing_targets(
                 package, packages, build_dir, toolchain.environment
             ):
