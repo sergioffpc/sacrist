@@ -1,6 +1,6 @@
 """What the tests and the benchmarks of a package share: targets and runs."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 import dataclasses
 import pathlib
 import sys
@@ -35,38 +35,66 @@ class Program:
     title: str | None = None
 
 
+def may_be_source(path: pathlib.Path) -> bool:
+    """Returns whether a file is a source, or a module for `check` to refuse."""
+    return path.suffix in (*library.SOURCE_SUFFIXES, ".cppm")
+
+
 def check(
-    package: package_lib.Package,
-    directory: pathlib.Path,
-    binaries: list[binaries_lib.Binary],
-    kind: str,
-    plural: str,
+    package: package_lib.Package, binaries: list[binaries_lib.Binary], kind: str
 ) -> list[binaries_lib.Binary]:
     """Checks the programs of a directory where each entry may be one.
 
     Args:
         package: The package.
-        directory: The directory, such as `bench/`. It may not exist.
         binaries: The programs that `binaries.find_in` finds there.
         kind: What an error calls one of them, such as "benchmark".
-        plural: What it calls several.
 
     Returns:
         The programs, in the order of their names.
 
     Raises:
         errors.SacristError: Two programs have the same name, a file or a
-            directory has a name that cannot name one, a source has a path that
-            CMake and Ninja cannot carry, or there is a C++ module in the
-            directory.
+            directory has a name that cannot name one, or a source is a C++
+            module or has a path that CMake and Ninja cannot carry.
     """
-    for path in library.files(directory):
-        library.refuse_module(package, path)
-    binaries_lib.check_names(package, binaries, kind, plural)
+    sources: list[pathlib.Path] = []
     for binary in binaries:
-        for source in binary.sources:
-            library.check_path(source.relative_to(package.root).as_posix())
+        sources += binary.sources
+    for source in sources:
+        library.refuse_module(package, source)
+    binaries_lib.check_names(package, binaries, kind, f"{kind}s")
+    for source in sources:
+        library.check_path(source.relative_to(package.root).as_posix())
     return sorted(binaries, key=lambda binary: binary.name)
+
+
+def collect(
+    package: package_lib.Package,
+    finders: Iterable[Callable[[package_lib.Package], list[Program]]],
+    tolerant: bool,
+) -> list[Program]:
+    """Finds the programs of a package that several functions find.
+
+    Args:
+        package: The package.
+        finders: The functions.
+        tolerant: Whether a mistake in what one of them finds leaves that out.
+
+    Returns:
+        What they return, in their order.
+
+    Raises:
+        errors.SacristError: There is a mistake, and it is not `tolerant`.
+    """
+    found = []
+    for find in finders:
+        try:
+            found += find(package)
+        except errors.SacristError:
+            if not tolerant:
+                raise
+    return found
 
 
 def cmake(
@@ -132,12 +160,14 @@ def run(
         binary = outputs[program.output]
         path = binary.relative_to(package.root).as_posix()
         if program.title:
+            title = program.title
             source = program.binary.main.relative_to(package.root).as_posix()
             _say(f"running {source} ({path})")
         else:
+            title = f"test binary {path}"
             _say(f"running {path}")
         if ending := process.run([binary, *arguments], package.root):
-            problem = f"{program.title or f'test binary {path}'} {ending}"
+            problem = f"{title} {ending}"
             if len(programs) == 1:
                 raise errors.SacristError(problem)
             _say(f"error: {problem}")

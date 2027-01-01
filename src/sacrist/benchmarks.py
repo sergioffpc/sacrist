@@ -24,18 +24,10 @@ def find(package: package_lib.Package) -> list[programs.Program]:
 
     Raises:
         errors.SacristError: Two benchmarks have the same name, a file or a
-            directory has a name that cannot name a benchmark, a source has
-            a path that CMake and Ninja cannot carry, or there is a C++
-            module in `bench/`.
+            directory has a name that cannot name a benchmark, or a source is
+            a C++ module or has a path that CMake and Ninja cannot carry.
     """
-    directory = package.root / "bench"
-    found = programs.check(
-        package,
-        directory,
-        binaries_lib.find_in(directory),
-        "benchmark",
-        "benchmarks",
-    )
+    found = programs.check(package, _binaries(package), "benchmark")
     return [
         programs.Program(
             benchmark,
@@ -49,7 +41,17 @@ def find(package: package_lib.Package) -> list[programs.Program]:
 
 def has_c(package: package_lib.Package) -> bool:
     """Returns whether a benchmark has a C source, even one `find` refuses."""
-    return binaries_lib.has_c(binaries_lib.find_in(package.root / "bench"))
+    return binaries_lib.has_c(_binaries(package))
+
+
+def _binaries(package: package_lib.Package) -> list[binaries_lib.Binary]:
+    """Returns the benchmarks, without any check."""
+    return binaries_lib.find_in(
+        package.root / "bench",
+        lambda path: (
+            programs.may_be_source(path) and not path.stem.endswith("_test")
+        ),
+    )
 
 
 def select(

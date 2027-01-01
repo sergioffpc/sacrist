@@ -1,6 +1,5 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
-from collections.abc import Callable
 import dataclasses
 import hashlib
 import os
@@ -22,9 +21,9 @@ from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import programs as programs_lib
+from sacrist import tests as tests_lib
 from sacrist import timings
 from sacrist import toolchain as toolchain_lib
-from sacrist import unit_tests
 
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
@@ -118,9 +117,9 @@ def build(
     With a goal, it builds that and what it needs, and leaves the binaries as
     they are. The dependencies of the package are cloned and built first.
 
-    The generated project has the unit tests and the benchmarks too, so that
-    clangd knows them, as long as their dev-dependencies are there from when
-    they were built.
+    The generated project has the tests and the benchmarks too, so that clangd
+    knows them, as long as their dev-dependencies are there from when they were
+    built.
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
@@ -142,8 +141,8 @@ def build(
             used. None for the usual build. It is for a build with no goal.
 
     Returns:
-        The path of each binary, unit tests and benchmarks included, by the
-        name of its file. Only what was asked for is sure to be there.
+        The path of each binary, tests and benchmarks included, by the name of
+        its file. Only what was asked for is sure to be there.
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
@@ -154,8 +153,12 @@ def build(
     """
     sources = library.find_sources(package)
     purpose = goal.purpose if goal else None
-    tests = _found(unit_tests.find, package, purpose is _TEST)
-    benchmarks = _found(benchmarks_lib.find, package, purpose is _BENCH)
+    # A mistake in the tests or the benchmarks is only an error for those who
+    # build them.
+    tests = tests_lib.find(package, tolerant=purpose is not _TEST)
+    benchmarks = programs_lib.collect(
+        package, (benchmarks_lib.find,), tolerant=purpose is not _BENCH
+    )
     if not (goal or binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
@@ -183,7 +186,7 @@ def build(
         # build the package from scratch.
         needs_c=library.has_c(sources)
         or binaries_lib.has_c(binaries)
-        or unit_tests.has_c(package)
+        or tests_lib.has_c(package)
         or benchmarks_lib.has_c(package)
         or bool(package.all_dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
@@ -392,34 +395,6 @@ def build_and_report(
     finally:
         if directory.exists():
             disk.remove(directory, disk.Removal())
-
-
-def _found(
-    find: Callable[[package_lib.Package], list[programs_lib.Program]],
-    package: package_lib.Package,
-    is_goal: bool,
-) -> list[programs_lib.Program]:
-    """Finds the tests or the benchmarks of a package.
-
-    Args:
-        find: What finds them.
-        package: The package.
-        is_goal: Whether they are to be built. A mistake in them is only an
-            error then, and otherwise the package has none.
-
-    Returns:
-        What `find` returns.
-
-    Raises:
-        errors.SacristError: There is a mistake in them, and they are to be
-            built.
-    """
-    try:
-        return find(package)
-    except errors.SacristError:
-        if is_goal:
-            raise
-        return []
 
 
 def _record(

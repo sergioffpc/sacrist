@@ -242,6 +242,7 @@ def test_a_directory_in_bench_with_a_main_is_a_benchmark(
     # None of these is a benchmark, by the rules of `src/bin/`.
     for path in (
         "bench/shared/data.cpp",
+        "bench/shared/shapes.cppm",
         "bench/.hidden.cpp",
         "bench/sort_test.cpp",
         "bench/notes.md",

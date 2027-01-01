@@ -53,7 +53,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   is relative to the directory sacrist is started in.
 - The C compiler is only looked for when the package has a `.c` source, a
   dependency or a dev-dependency, which may have one, or `CC` is set. A wrong
-  `CC` is an error even when nothing is compiled as C. The unit tests, the
+  `CC` is an error even when nothing is compiled as C. The tests, the
   benchmarks and the dev-dependencies count in every command, also in those that
   do not build them: a C compiler that comes and goes from one command to the
   next would have each of them build the package from scratch.
@@ -167,16 +167,17 @@ my-project/
 └── build/                 # generated, not in git
 ```
 
-- In `tests/`, `bench/` and `src/bin/`, each file is a binary, and so is each
+- In `tests/`, `bench/` and `src/bin/`, each source is a binary, and so is each
   directory with a `main.cpp`.
 - Sources are `.cpp`, `.cc`, `.cxx` and `.c`. A `.cppm` is an error.
 - A public header outside `include/<package>/` is a warning. A hyphen in the
   package name becomes `_` in the directory.
 - Two sacrist packages in the graph with the same header path are an error.
 - Internal targets carry the package and the kind in their name, as in
-  `net.test.roundtrip`. That of the unit tests is `net.test`, and so is the name
-  of their binary. A benchmark is built as `<name>.bench`. The name of any other
-  binary has no `.`, so these collide with none.
+  `net.test.roundtrip`. That of the unit tests is `net.test`. The binaries of the
+  tests are named as their targets, and a benchmark is built as `<name>.bench`.
+  The name of a package, a binary, a test or a benchmark has no `.`, so none of
+  these files collides with another, and a test may have the name of the package.
 
 ### The repository of a new package
 
@@ -1134,7 +1135,7 @@ writes it, so the package is strict from its first build.
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
   warnings are for their `.c` sources too, where those that are about C++ never
   fire.
-- In the unit tests and the benchmarks, `global-constructors` is off, and every
+- In the tests and the benchmarks, `global-constructors` is off, and every
   other warning of the list is on. `TEST`, `BENCHMARK` and the macros like them
   register a test or a benchmark in a global object, so its code cannot avoid
   the warning. It is the only one in the way, with Clang 22.1.2: with GoogleTest
@@ -1711,7 +1712,18 @@ before C++20 does not have.
   headers. The tests in `tests/` only see `include/`. The other extensions of a
   source count too, and a source that a `[[bin]]` names is a binary and not a
   test.
-- `sacrist test` builds the unit tests and what they need: the library, the
+- The tests in `tests/` follow the rules of `src/bin/` for what is one and for
+  its name, with two differences: a source that ends in `_test` is like any
+  other there, and one that a `[[bin]]` names is in no test, even in the
+  directory of one. What is no test is ignored, such as data, headers and a
+  directory without a `main.cpp`. Tests share a header by its relative path:
+  `tests/` is not an include directory.
+- A mistake in `tests/`, such as a name that two tests have or a test with a C++
+  module, only makes `test` fail, because a package may have had a `tests/` for
+  something else before. Until it is corrected, the other commands act as if
+  `tests/` had no test at all: clangd does not know any of them, and their
+  binaries are deleted. The same goes for `bench/`.
+- `sacrist test` builds the tests and what they need: the library, the
   `[dependencies]` and the dev-dependencies for `test`. It does not build the
   binaries, and `build` and `run` do not build the tests. A package without any
   is told so, and nothing is built. In a package with nothing but tests, `test`
@@ -1722,7 +1734,13 @@ before C++20 does not have.
   signal, and ends with status 1, as it does when a build fails.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
-- Binaries run one by one, without CTest, and all of them run even if one fails.
+- Binaries run one by one, without CTest, and all of them run even if one fails:
+  the unit tests first, then those in `tests/` by name. If one does not compile,
+  none runs.
+- Each binary that fails is an error, which has its status or its signal. If
+  there was more than one to run, a last error names those that failed, where
+  "unit tests" stands for the binary of these. Nothing is said when all pass:
+  each framework has a summary of its own.
 - Benchmarks are always built in release, so `bench` takes no `--release`.
   `--bench` selects one. An unknown name is an error that lists them, before
   anything is built. A package with none is not an error.
@@ -1735,7 +1753,7 @@ before C++20 does not have.
   the build, and then none runs.
 - Ctrl-C reaches the tests or the benchmark that runs, and sacrist, which waits
   for it with no limit: a program may handle the signal to print what it has.
-  sacrist then ends by the signal, and runs no other benchmark.
+  sacrist then ends by the signal, and runs no other test or benchmark.
 - Google Benchmark 1.9.5 needs an option. Its tests are on by default, and
   without GoogleTest beside them its configure step fails. `BUILD_TESTING` does
   not turn them off: `BENCHMARK_ENABLE_TESTING` does.
@@ -1744,7 +1762,7 @@ before C++20 does not have.
 
 ### One project for all
 
-- The unit tests and the benchmarks are in the same generated project as the
+- The tests and the benchmarks are in the same generated project as the
   library and the binaries, as targets outside of `all`. `test` and `bench` only
   build theirs and what they need. So `build --release`, `test --release` and
   `bench` compile the library once, in any order, and none of them deletes what

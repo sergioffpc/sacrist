@@ -57,5 +57,5 @@ def _sources(package: package_lib.Package) -> list[pathlib.Path]:
         for path in library.files(package.root / "src")
         if path.stem.endswith("_test")
         and path not in declared
-        and path.suffix in (*library.SOURCE_SUFFIXES, ".cppm")
+        and programs.may_be_source(path)
     ]

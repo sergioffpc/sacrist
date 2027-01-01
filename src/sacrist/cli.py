@@ -19,7 +19,7 @@ from sacrist import new
 from sacrist import package as package_lib
 from sacrist import profiles
 from sacrist import programs
-from sacrist import unit_tests
+from sacrist import tests as tests_lib
 from sacrist import usage
 
 # The seconds of each unit of an age. Minutes are of no use here, and `m` could
@@ -87,10 +87,11 @@ def main(argv: list[str] | None = None) -> int:
             os.execv(binary, [str(binary), *program_args])
         elif args.command == "test":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            tests = unit_tests.find(package)
+            tests = tests_lib.find(package)
             if not tests:
                 print(
-                    "no tests to run: the package has no *_test.cpp in src/",
+                    "no tests to run: the package has no *_test.cpp in src/ "
+                    "and no test in tests/",
                     file=sys.stderr,
                 )
                 return 0
@@ -222,7 +223,7 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     _add_options(run_parser, has_bin=True)
 
     test_parser = command(
-        "test", "[OPTIONS]", "Build the package and run its unit tests"
+        "test", "[OPTIONS]", "Build the package and run its tests"
     )
     _add_options(test_parser)
     bench_parser = command(

@@ -165,7 +165,8 @@ def test_a_package_with_no_tests_says_so_and_succeeds(
     assert tested.returncode == 0, tested.stderr
     assert tested.stdout == ""
     assert tested.stderr == (
-        "no tests to run: the package has no *_test.cpp in src/\n"
+        "no tests to run: the package has no *_test.cpp in src/ and no test in "
+        "tests/\n"
     )
     assert not (tmp_path / "hello" / "build").exists()
 
