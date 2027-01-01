@@ -19,7 +19,7 @@ Commands:
   new    Create a package in a new directory
   build  Build the package and its dependencies
   run    Build the package and run its binary
-  test   Build the package and run its unit tests
+  test   Build the package and run its tests
   bench  Build the benchmarks in release and run them
   clean  Delete the build directory of the package
   cache  Show the space that cloned and built dependencies take
@@ -83,7 +83,7 @@ Manifest Options:
 """
 
 _TEST_HELP = """\
-Build the package and run its unit tests
+Build the package and run its tests
 
 Usage: sacrist test [OPTIONS]
 

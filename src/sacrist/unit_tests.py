@@ -1,27 +1,26 @@
-"""The unit tests of a package: their sources, their CMake target, their run."""
+"""The unit tests of a package: their sources, and the binary of them all."""
 
 import pathlib
-import sys
 
 from sacrist import binaries as binaries_lib
-from sacrist import errors
 from sacrist import library
 from sacrist import package as package_lib
-from sacrist import process
+from sacrist import programs
 
 
-def find(package: package_lib.Package) -> list[pathlib.Path]:
+def find(package: package_lib.Package) -> list[programs.Program]:
     """Finds the unit tests of a package.
 
     They are the sources in `src/` and below whose name ends in `_test`, but
     for the binaries that the manifest declares. Hidden files and directories
-    are left out.
+    are left out. All of them form one binary, which finds the private headers
+    of the package too.
 
     Args:
         package: The package.
 
     Returns:
-        The sources, in a stable order.
+        The binary of the unit tests, or nothing in a package without any.
 
     Raises:
         errors.SacristError: One is a C++ module, or has a path that CMake and
@@ -31,7 +30,18 @@ def find(package: package_lib.Package) -> list[pathlib.Path]:
     for source in sources:
         library.refuse_module(package, source)
         library.check_path(source.relative_to(package.root).as_posix())
-    return sources
+    if not sources:
+        return []
+    name = f"{package.name}.test"
+    return [
+        programs.Program(
+            # Any of the sources may have the `main`, or a library.
+            binaries_lib.Binary("unit tests", sources[0], tuple(sources)),
+            name,
+            name,
+            (package.root / "src",),
+        )
+    ]
 
 
 def has_c(package: package_lib.Package) -> bool:
@@ -40,83 +50,12 @@ def has_c(package: package_lib.Package) -> bool:
 
 
 def _sources(package: package_lib.Package) -> list[pathlib.Path]:
-    """Returns what `find` does, and the C++ modules, without any check."""
+    """Returns the unit tests, and the C++ modules, in a stable order."""
     declared = {binary.path for binary in package.bins}
     return [
         path
         for path in library.files(package.root / "src")
         if path.stem.endswith("_test")
         and path not in declared
-        and path.suffix in (*library.SOURCE_SUFFIXES, ".cppm")
+        and programs.may_be_source(path)
     ]
-
-
-def binary_name(package: package_lib.Package) -> str:
-    """Returns the name of the binary of the unit tests, and of its target.
-
-    No other binary can have it: their names have no `.`.
-    """
-    return f"{package.name}.test"
-
-
-def cmake(
-    package: package_lib.Package,
-    sources: list[pathlib.Path],
-    cc: pathlib.Path | None,
-) -> str:
-    """Returns the CMake code that defines the binary of the unit tests.
-
-    It is linked to the library of the package, to its dependencies and to the
-    dev-dependencies for tests.
-
-    Args:
-        package: The package.
-        sources: The sources of the tests, at least one.
-        cc: The C compiler. It is only needed for tests with C sources.
-
-    Returns:
-        The CMake code.
-
-    Raises:
-        ValueError: There are C sources and there is no C compiler.
-    """
-    name = binary_name(package)
-    # Any of the sources may have the `main`, or a library.
-    binary = binaries_lib.Binary(name, sources[0], tuple(sources))
-    lines = [
-        *binaries_lib.enable_c([binary], cc),
-        *binaries_lib.define(
-            package,
-            binary,
-            name,
-            name,
-            [package.root / "src"],
-            package_lib.Purpose.TEST,
-        ),
-    ]
-    return "".join(f"{line}\n" for line in lines)
-
-
-def run(package: package_lib.Package, binary: pathlib.Path) -> None:
-    """Runs the unit tests of a package, in its root.
-
-    Args:
-        package: The package.
-        binary: The binary of the tests, which is built.
-
-    Raises:
-        errors.SacristError: The tests failed: the binary did not end with
-            status 0.
-    """
-    shown = binary.relative_to(package.root).as_posix()
-    print(f"running {shown}", file=sys.stderr, flush=True)
-    if ending := process.run([binary], package.root):
-        raise errors.SacristError(f"test binary {shown} {ending}")
-
-
-def say_none() -> None:
-    """Tells the user that the package has no unit tests."""
-    print(
-        "no tests to run: the package has no *_test.cpp in src/",
-        file=sys.stderr,
-    )

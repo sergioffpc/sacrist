@@ -9,8 +9,6 @@ import os
 import pathlib
 import signal
 import subprocess
-import sys
-import threading
 
 import helpers
 import pytest
@@ -244,6 +242,7 @@ def test_a_directory_in_bench_with_a_main_is_a_benchmark(
     # None of these is a benchmark, by the rules of `src/bin/`.
     for path in (
         "bench/shared/data.cpp",
+        "bench/shared/shapes.cppm",
         "bench/.hidden.cpp",
         "bench/sort_test.cpp",
         "bench/notes.md",
@@ -436,40 +435,6 @@ def test_the_benchmarks_after_one_that_fails_run_too(
     )
 
 
-def _interrupt(package: pathlib.Path, *lines: str) -> tuple[int, str, str]:
-    """Interrupts `sacrist bench` as a terminal does, one or more times.
-
-    Args:
-        package: The root of the package.
-        *lines: What the benchmark prints before each interruption.
-
-    Returns:
-        The exit code of sacrist, and what was printed on stdout and on stderr
-        after the last interruption. All of it ends after a minute.
-    """
-    with subprocess.Popen(
-        [sys.executable, "-m", "sacrist", "bench"],
-        cwd=package,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    ) as bench:
-        # The end of the group also ends the wait for a line.
-        limit = threading.Timer(60, os.killpg, (bench.pid, signal.SIGKILL))
-        limit.start()
-        try:
-            assert bench.stdout is not None
-            for line in lines:
-                assert bench.stdout.readline() == f"{line}\n"
-                # A terminal interrupts every process of the group.
-                os.killpg(bench.pid, signal.SIGINT)
-            stdout, stderr = bench.communicate(timeout=60)
-        finally:
-            limit.cancel()
-    return bench.returncode, stdout, stderr
-
-
 def test_a_single_benchmark_that_fails_is_one_error(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -498,7 +463,7 @@ def test_an_interruption_ends_the_benchmarks_and_sacrist(
     )
     helpers.write(package, "bench/b.cpp", _PLAIN.format("b"))
 
-    status, stdout, stderr = _interrupt(package, "started")
+    status, stdout, stderr = helpers.interrupt(package, "bench", "started")
 
     assert status == -signal.SIGINT
     assert stdout == ""
@@ -551,7 +516,9 @@ int main() {
     )
     helpers.write(package, "bench/b.cpp", _PLAIN.format("b"))
 
-    status, stdout, stderr = _interrupt(package, "started", "one interruption")
+    status, stdout, stderr = helpers.interrupt(
+        package, "bench", "started", "one interruption"
+    )
 
     assert status == -signal.SIGINT
     assert stdout == "partial results\n"

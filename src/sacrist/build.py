@@ -1,6 +1,5 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
-from collections.abc import Callable
 import dataclasses
 import hashlib
 import os
@@ -9,7 +8,6 @@ import platform
 import shutil
 import subprocess
 import sys
-from typing import TypeVar
 
 from sacrist import benchmarks as benchmarks_lib
 from sacrist import binaries as binaries_lib
@@ -22,12 +20,10 @@ from sacrist import library
 from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
+from sacrist import programs as programs_lib
+from sacrist import tests as tests_lib
 from sacrist import timings
 from sacrist import toolchain as toolchain_lib
-from sacrist import unit_tests
-
-# What `_found` finds: the sources of tests, or benchmarks.
-_Found = TypeVar("_Found")
 
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
@@ -38,6 +34,9 @@ _PROFILE_FLAGS = {
 # What a package has besides the library and the binaries.
 _TEST = package_lib.Purpose.TEST
 _BENCH = package_lib.Purpose.BENCH
+
+# The directory of each in the generated project.
+_SCOPES = {_TEST: "tests", _BENCH: "bench"}
 
 # The directory in the package root that holds everything sacrist builds.
 _BUILD_DIR = "build"
@@ -118,9 +117,9 @@ def build(
     With a goal, it builds that and what it needs, and leaves the binaries as
     they are. The dependencies of the package are cloned and built first.
 
-    The generated project has the unit tests and the benchmarks too, so that
-    clangd knows them, as long as their dev-dependencies are there from when
-    they were built.
+    The generated project has the tests and the benchmarks too, so that clangd
+    knows them, as long as their dev-dependencies are there from when they were
+    built.
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
@@ -142,8 +141,8 @@ def build(
             used. None for the usual build. It is for a build with no goal.
 
     Returns:
-        The path of each binary, unit tests and benchmarks included, by the
-        name of its file. Only what was asked for is sure to be there.
+        The path of each binary, tests and benchmarks included, by the name of
+        its file. Only what was asked for is sure to be there.
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
@@ -154,8 +153,12 @@ def build(
     """
     sources = library.find_sources(package)
     purpose = goal.purpose if goal else None
-    tests = _found(unit_tests.find, package, purpose is _TEST)
-    benchmarks = _found(benchmarks_lib.find, package, purpose is _BENCH)
+    # A mistake in the tests or the benchmarks is only an error for those who
+    # build them.
+    tests = tests_lib.find(package, tolerant=purpose is not _TEST)
+    benchmarks = programs_lib.collect(
+        package, (benchmarks_lib.find,), tolerant=purpose is not _BENCH
+    )
     if not (goal or binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
@@ -183,13 +186,15 @@ def build(
         # build the package from scratch.
         needs_c=library.has_c(sources)
         or binaries_lib.has_c(binaries)
-        or unit_tests.has_c(package)
+        or tests_lib.has_c(package)
         or benchmarks_lib.has_c(package)
         or bool(package.all_dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
         and (
-            library.has_cxx([*sources, *tests])
-            or binaries_lib.has_cxx([*binaries, *benchmarks])
+            library.has_cxx(sources)
+            or binaries_lib.has_cxx(
+                [*binaries, *(each.binary for each in (*tests, *benchmarks))]
+            )
             or bool(package.all_dependencies)
         ),
         needs_git=bool(package.all_dependencies),
@@ -219,17 +224,14 @@ def build(
         recording,
         purpose,
     )
-    produced = {
-        _TEST: [unit_tests.binary_name(package)] if tests else [],
-        _BENCH: [benchmarks_lib.output_name(each) for each in benchmarks],
-    }
+    programs = {_TEST: tests, _BENCH: benchmarks}
     # The CMake packages for the tests and for the benchmarks, if the project
     # has them.
     found: dict[package_lib.Purpose, dependencies.Packages] = {}
-    for each, names in produced.items():
+    for each, chosen in programs.items():
         if each is purpose:
             found[each] = packages
-        elif names:
+        elif chosen:
             recalled = dependencies.recall(
                 package, packages, each, _record(output_dir, each)
             )
@@ -264,26 +266,18 @@ def build(
     cmakelists += dependencies.cmake(package, packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
-    if _TEST in found:
+    for each, others in found.items():
         cmakelists += _scope(
             project_dir,
-            "tests",
-            dependencies.cmake(package, found[_TEST], _TEST)
-            + unit_tests.cmake(package, tests, toolchain.cc),
-        )
-    if _BENCH in found:
-        cmakelists += _scope(
-            project_dir,
-            "bench",
-            dependencies.cmake(package, found[_BENCH], _BENCH)
-            + benchmarks_lib.cmake(package, benchmarks, toolchain.cc),
+            _SCOPES[each],
+            dependencies.cmake(package, others, each)
+            + programs_lib.cmake(package, programs[each], each, toolchain.cc),
         )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
     file_names = [
         *(binary.name for binary in binaries),
-        *produced[_TEST],
-        *produced[_BENCH],
+        *(each.output for each in (*tests, *benchmarks)),
     ]
     outputs = {name: output_dir / name for name in file_names}
     library_name = library.output_name(package, sources)
@@ -401,34 +395,6 @@ def build_and_report(
     finally:
         if directory.exists():
             disk.remove(directory, disk.Removal())
-
-
-def _found(
-    find: Callable[[package_lib.Package], list[_Found]],
-    package: package_lib.Package,
-    is_goal: bool,
-) -> list[_Found]:
-    """Finds the tests or the benchmarks of a package.
-
-    Args:
-        find: What finds them.
-        package: The package.
-        is_goal: Whether they are to be built. A mistake in them is only an
-            error then, and otherwise the package has none.
-
-    Returns:
-        What `find` returns.
-
-    Raises:
-        errors.SacristError: There is a mistake in them, and they are to be
-            built.
-    """
-    try:
-        return find(package)
-    except errors.SacristError:
-        if is_goal:
-            raise
-        return []
 
 
 def _record(
