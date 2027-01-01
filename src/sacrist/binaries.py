@@ -1,7 +1,7 @@
 """The binaries of a package: where they are, and their CMake targets."""
 
 import collections
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import dataclasses
 import os
 import pathlib
@@ -16,14 +16,15 @@ from sacrist import package as package_lib
 
 @dataclasses.dataclass(frozen=True)
 class Binary:
-    """A binary of a package.
+    """A binary of a package, be it a test or a benchmark.
 
     Attributes:
-        name: The name of the binary, and of the file it is built as.
+        name: The name of the binary. The file of a test or of a benchmark has
+            another one.
         main: The source with its `main`.
         sources: The sources of the binary, with `main` among them.
         directory: The directory of the binary, for one that has a
-            directory in `src/bin/` to itself.
+            directory to itself, such as one in `src/bin/`.
     """
 
     name: str
@@ -91,7 +92,7 @@ def find(package: package_lib.Package) -> list[Binary]:
         found[package.main] = Binary(
             package.name, package.main, (package.main,)
         )
-    for binary in find_in(package.root / "src" / "bin"):
+    for binary in find_in(package.root / "src" / "bin", _is_source):
         found[binary.main] = binary
 
     # A declaration with the path of a binary found above gives it its
@@ -142,30 +143,35 @@ def find(package: package_lib.Package) -> list[Binary]:
     return sorted(binaries, key=lambda binary: binary.name)
 
 
-def find_in(directory: pathlib.Path) -> list[Binary]:
+def find_in(
+    directory: pathlib.Path, accepts: Callable[[pathlib.Path], bool]
+) -> list[Binary]:
     """Finds the binaries of a directory where each entry may be one.
 
     Args:
         directory: The directory, such as `src/bin/`. It may not exist.
+        accepts: Whether a file there is a source of a binary, by its path.
 
     Returns:
         A binary for each source in it, named after the file, and for each
         directory in it with a `main.cpp`, made of every source in that one
-        and below. The names are not checked. Hidden files and directories,
-        and the tests, which end in `_test`, are left out.
+        and below. The names are not checked. Hidden files and directories
+        are left out.
     """
+
+    def is_source(path: pathlib.Path) -> bool:
+        parts = path.relative_to(directory).parts
+        is_hidden = any(part.startswith(".") for part in parts)
+        return accepts(path) and not is_hidden and path.is_file()
+
     binaries = []
     for entry in sorted(directory.iterdir()) if directory.is_dir() else []:
-        if entry.is_dir() and _is_source(entry / "main.cpp", directory):
-            sources = tuple(
-                path
-                for path in sorted(entry.rglob("*"))
-                if _is_source(path, directory)
-            )
-            binaries.append(
-                Binary(entry.name, entry / "main.cpp", sources, entry)
-            )
-        elif _is_source(entry, directory):
+        main = entry / "main.cpp"
+        if is_source(main):
+            # A link to a directory is as good as one.
+            sources = tuple(filter(is_source, sorted(entry.rglob("*"))))
+            binaries.append(Binary(entry.name, main, sources, entry))
+        elif is_source(entry):
             binaries.append(Binary(entry.stem, entry, (entry,)))
     return binaries
 
@@ -357,24 +363,10 @@ def define(
     ]
 
 
-def _is_source(path: pathlib.Path, directory: pathlib.Path) -> bool:
-    """Returns whether a path is a source of a binary in a directory.
-
-    Args:
-        path: The path, in `directory` or below.
-        directory: The directory of the binaries, such as `src/bin/`.
-
-    Returns:
-        Whether the path is a source file that is not a test, with nothing
-        hidden between `directory` and it.
-    """
-    return (
-        path.suffix in library.SOURCE_SUFFIXES
-        and not path.stem.endswith("_test")
-        and not any(
-            part.startswith(".") for part in path.relative_to(directory).parts
-        )
-        and path.is_file()
+def _is_source(path: pathlib.Path) -> bool:
+    """Returns whether a file in `src/bin/` is a source, and not a test."""
+    return path.suffix in library.SOURCE_SUFFIXES and not path.stem.endswith(
+        "_test"
     )
 
 

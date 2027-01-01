@@ -51,10 +51,10 @@ arm64; macOS is untested.
 `sacrist build` and `sacrist run` work for a package with a library, one or
 more binaries or both, in the `debug` and `release` profiles, with
 [dependencies](#dependencies) from git that install a CMake package.
-`sacrist test` runs the [unit tests](#unit-tests) of a package, and
-`sacrist bench` its [benchmarks](#benchmarks). Integration tests,
-workspaces and plugins are planned: the design and the release plan are
-in [docs/design.md](docs/design.md), and what changed is in
+`sacrist test` runs the [unit tests](#unit-tests) and the
+[integration tests](#integration-tests) of a package, and `sacrist bench` its
+[benchmarks](#benchmarks). Workspaces and plugins are planned: the design and
+the release plan are in [docs/design.md](docs/design.md), and what changed is in
 [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
@@ -251,7 +251,7 @@ the package is created without a repository, and a warning says why.
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist build --timings` | Builds from nothing, and reports [where the time goes](#where-the-time-of-a-build-goes) |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
-| `sacrist test` | Builds the [unit tests](#unit-tests) of the package, then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
+| `sacrist test` | Builds the [unit tests](#unit-tests) and the [integration tests](#integration-tests) of the package, then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
 | `sacrist bench` | Builds the [benchmarks](#benchmarks) of the package in release, then runs them one by one. It takes `--locked` and `-v` too |
 | `sacrist bench --bench <name>` | Builds and runs one benchmark |
 | `sacrist bench -- a b` | Passes `a b` to each benchmark |
@@ -322,9 +322,9 @@ interrupted. `sacrist clean` deletes the reports with the rest of `build/`.
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
-[unit tests](#unit-tests), [benchmarks](#benchmarks),
-[dependencies](#dependencies), [the environment](#environment),
-[warnings](#warnings), [presets](#presets),
+[unit tests](#unit-tests), [integration tests](#integration-tests),
+[benchmarks](#benchmarks), [dependencies](#dependencies),
+[the environment](#environment), [warnings](#warnings), [presets](#presets),
 [errors as values](#errors-as-values), [the manifest](#manifest),
 [debugging](#debugging) and [the compiler cache](#compiler-cache).
 
@@ -384,9 +384,9 @@ change to either field takes effect on the next build. The sources that
 
 Each build leaves a `compile_commands.json` link in the package root, which
 points to the commands of the profile built last. Those of the
-[unit tests](#unit-tests) and the [benchmarks](#benchmarks) are among them, but
-if they need a library of their own, only once `sacrist test` or `sacrist bench`
-has built it in that profile.
+[unit tests](#unit-tests), the [integration tests](#integration-tests) and the
+[benchmarks](#benchmarks) are among them, but if they need a library of their
+own, only once `sacrist test` or `sacrist bench` has built it in that profile.
 [clangd](https://clangd.llvm.org) finds it by itself and then sees the same
 flags as the build. `sacrist new` lists the link in `.gitignore`. A
 `compile_commands.json` of your own, a file or a link that points outside
@@ -563,6 +563,72 @@ the framework, run `sacrist test` in the profile that was built last, with
 `--release` or without it: that is what builds the framework. It is needed once
 for each profile, and again when something changes in the `[dependencies]` or the
 `[dev-dependencies]` for tests, or `sacrist cache --prune` deletes one of them.
+
+### Integration tests
+
+```
+hello/
+├── sacrist.toml
+├── include/hello/
+├── src/
+└── tests/
+    ├── common/
+    │   └── files.h       # for the tests that include it
+    ├── roundtrip.cpp     # the test roundtrip
+    └── server/           # the test server, made of every source here
+        ├── main.cpp
+        └── client.cpp
+```
+
+An integration test uses the library of the package as another package does. Each
+source in `tests/` is a test with the name of the file, and so is each directory
+there with a `main.cpp`, by the rules of [`src/bin/`](#binaries), with two
+differences:
+
+- A name may end in `_test`: `tests/parse_test.cpp` is the test `parse_test`.
+- A source that a `[[bin]]` table declares is a binary and not a test, and is not
+  part of the test whose directory it is in.
+
+Each test is a program of its own, with its own `main` or that of a library.
+`sacrist new` writes none, but the GoogleTest of a new package is for them too:
+
+```cpp
+// tests/roundtrip.cpp
+#include <gtest/gtest.h>
+
+#include "hello/message.h"
+
+TEST(Message, SurvivesARoundTrip) {
+  EXPECT_EQ(hello::Decode(hello::Encode("one")), "one");
+}
+```
+
+- A test finds the public headers, in `include/`, and not those in `src/`. It is
+  linked to the library of the package, to its `[dependencies]` and to the
+  [`[dev-dependencies]` for tests](#dependencies-for-tests-and-benchmarks).
+- As with the unit tests, the [warnings](#warnings) of the package apply, the
+  tests run in the root of the package, and `sacrist build` and `sacrist run` do
+  not build them.
+- `sacrist test` runs the unit tests first, then the integration tests one by
+  one, in the order of their names. If one does not compile, none of them runs.
+- One that fails does not keep the others from running. With more than one to
+  run, the last line names those that failed:
+
+  ```
+  error: 2 of 4 test binaries failed: unit tests, roundtrip
+  ```
+
+- Ctrl-C stops the test that is running, and the others do not run.
+- Anything else in `tests/` is left alone, such as files of data, scripts, and a
+  directory with no `main.cpp`. Such a directory can have headers that several
+  tests share: `tests/roundtrip.cpp` includes `"common/files.h"`, and
+  `tests/server/main.cpp` includes `"../common/files.h"`. A source there is part
+  of no test, so what the tests share has to be in the headers.
+- In a package of binaries alone, there is no library to test. `sacrist test`
+  does not build the binaries, so a test cannot count on them being there.
+
+A test is built as `<package>.test.<name>` in `build/debug/` or `build/release/`,
+so it may have the name of a binary, of a benchmark or of the package.
 
 ### Benchmarks
 
@@ -753,7 +819,7 @@ benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targe
 - A [recipe](#libraries-without-a-cmake-package) gets the options too, as
   variables, and so does a library that it adds with `add_subdirectory`.
 - A variable that the library sets itself, with a plain `set`, hides the option,
-  and CMake says nothing. A relative path for a variable that the library
+  and there is no warning. A relative path for a variable that the library
   declares as a `PATH` or a `FILEPATH` starts from its build directory, as with
   `-D`.
 - The options of CMake that are known to break what the package and its libraries
@@ -771,10 +837,18 @@ benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targe
 - `CMAKE_INSTALL_LIBDIR` and the like take a relative path with no `..`, such as
   `"lib64"`. A library that would install files outside its directory in the cache
   is an error, whatever its options are called.
-- CMake only warns of an option that the library does not have, and its output is
-  not shown when it works. After `building <name>`, `sacrist build --verbose`
-  shows it, under "Manually-specified variables were not used by the project".
-  Some that sacrist sets may be there too.
+- An option that the library does not use is a warning, and the build goes on:
+
+  ```
+  warning: dependency benchmark does not use the option BENCHMARK_ENABLE_TESTNG
+  ```
+
+  It may have a mistake in its name, or the library may only look at it in some
+  cases, such as on another system. The warning comes after `building <name>` or
+  `reusing the build of <name>`, when the package gets a build of the library
+  that it did not have, and is not repeated in the builds after that. To see it
+  again, run `sacrist clean` and build. The variables of CMake itself, whose
+  names start with `CMAKE_`, are never in it.
 
 When the library cannot be configured or built, or installs no CMake package, the
 error has the options:
@@ -888,8 +962,9 @@ it needs GoogleTest unless
 - `for` says what needs the library: `["test"]`, `["bench"]` or both, which is
   the default.
 - [`sacrist test`](#unit-tests) builds those for `"test"`, and links them to the
-  tests. [`sacrist bench`](#benchmarks) builds those for `"bench"`, and links
-  them to each benchmark.
+  unit tests and to each [integration test](#integration-tests).
+  [`sacrist bench`](#benchmarks) builds those for `"bench"`, and links them to
+  each benchmark.
 - They are in [the lockfile](#the-lockfile) with the others. A build that does
   not need one only clones it to find out its commit, when the lockfile does not
   have it.
@@ -1149,11 +1224,12 @@ preset = "strict"
   warnings = ["no-global-constructors"]
   ```
 
-- The [unit tests](#unit-tests) and the [benchmarks](#benchmarks) are built
-  without `global-constructors`, and with every other warning of the list: the
-  `TEST` of GoogleTest, the `BENCHMARK` of Google Benchmark, and what other
-  frameworks have like them, keep each test or benchmark in a global object. In
-  the library and in the binaries, such an object is still an error.
+- The [unit tests](#unit-tests), the [integration tests](#integration-tests) and
+  the [benchmarks](#benchmarks) are built without `global-constructors`, and
+  with every other warning of the list: the `TEST` of GoogleTest, the
+  `BENCHMARK` of Google Benchmark, and what other frameworks have like them,
+  keep each test or benchmark in a global object. In the library and in the
+  binaries, such an object is still an error.
   `warnings = ["global-constructors"]` makes it one in the tests and the
   benchmarks too.
 - `deny = false` leaves the warnings of the preset as warnings.

@@ -53,7 +53,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   is relative to the directory sacrist is started in.
 - The C compiler is only looked for when the package has a `.c` source, a
   dependency or a dev-dependency, which may have one, or `CC` is set. A wrong
-  `CC` is an error even when nothing is compiled as C. The unit tests, the
+  `CC` is an error even when nothing is compiled as C. The tests, the
   benchmarks and the dev-dependencies count in every command, also in those that
   do not build them: a C compiler that comes and goes from one command to the
   next would have each of them build the package from scratch.
@@ -171,16 +171,17 @@ my-project/
 └── build/                 # generated, not in git
 ```
 
-- In `tests/`, `bench/` and `src/bin/`, each file is a binary, and so is each
+- In `tests/`, `bench/` and `src/bin/`, each source is a binary, and so is each
   directory with a `main.cpp`.
 - Sources are `.cpp`, `.cc`, `.cxx` and `.c`. A `.cppm` is an error.
 - A public header outside `include/<package>/` is a warning. A hyphen in the
   package name becomes `_` in the directory.
 - Two sacrist packages in the graph with the same header path are an error.
 - Internal targets carry the package and the kind in their name, as in
-  `net.test.roundtrip`. That of the unit tests is `net.test`, and so is the name
-  of their binary. A benchmark is built as `<name>.bench`. The name of any other
-  binary has no `.`, so these collide with none.
+  `net.test.roundtrip`. That of the unit tests is `net.test`. The binaries of the
+  tests are named as their targets, and a benchmark is built as `<name>.bench`.
+  The name of a package, a binary, a test or a benchmark has no `.`, so none of
+  these files collides with another, and a test may have the name of the package.
 
 ### A new package
 
@@ -459,8 +460,8 @@ build. Each goes to the configure step as a cache variable, as with `-D`, so a
   that `-D` takes.
 - The options are in [the key](#the-key) and not in the lockfile, which has what
   was resolved and not how it is built.
-- An option that the library does not have is no error: CMake only warns, and the
-  warning is only seen with `--verbose`.
+- An option that the library does not use is a warning, and no error: see
+  [below](#options-that-a-library-does-not-use).
 
 The options that are known to break what sacrist guarantees are an error, found
 with the other mistakes of the manifest. The error says why:
@@ -484,6 +485,75 @@ The list is not complete, and cannot be. CMake has other variables that reach
 the same, such as `CMAKE_CXX_COMPILE_OBJECT`, and so may an option of the
 library itself, such as one that makes it a shared library: sacrist does not
 know what it means.
+
+#### Options that a library does not use
+
+```
+warning: dependency benchmark does not use the option BENCHMARK_ENABLE_TESTNG
+```
+
+It is most often a mistake in the name. It is no error, as a library may only
+read an option under a condition, such as on another system. Several options of
+one library are in one line.
+
+CMake is what knows it. It watches the variables of its command line, and once
+it has configured a project it prints those that nothing used, under
+`Manually-specified variables were not used by the project:`. sacrist reads the
+names there and keeps those of the manifest: the variables that it sets itself
+are often in the list too. `BUILD_TESTING` counts when the manifest sets it.
+
+- No other source is better. `CMakeCache.txt`, which the file API also gives,
+  only tells which variables were declared, and not that an `if()` read one.
+  `variable_watch` needs code of sacrist in the library, and has the same gaps.
+  `--sarif-output` has the same text in a file, from CMake 4.0 on.
+- CMake has no translations, and the text is the same from 3.25 to 4.2. If it
+  changes, sacrist warns of nothing, and its tests fail.
+- A library may run CMake for another project while it is configured, and the
+  output of that is there too. Only what comes after the last
+  `-- Configuring done` is of the library.
+
+An option counts as used when it is read or set anywhere while the library is
+configured: by `option()`, `set(... CACHE)`, an `if()`, `${...}`, CMake itself
+or its modules, in any directory or file, before `project()` too, and in a
+recipe. The policies of an old library change nothing in this. What the warning
+cannot know:
+
+- An option under a condition that was false is not used, and there is a
+  warning, although the name is right.
+- A plain `set` of the same name counts as a use, even if it hides the option.
+  So does code that goes through all the variables. There is no warning.
+- To CMake, `if(DEFINED <name>)` and `$CACHE{<name>}` are not a use. A false
+  warning is worse than none, so an option with either of them in a
+  `CMakeLists.txt` or a `*.cmake` of the library or the recipe gets no warning,
+  even if that code did not run. The files are only searched when CMake lists an
+  option. Rarer ways are not looked for, such as `get_property()` with
+  `CACHE <name>`, or a name that is put together after `DEFINED`: one of them
+  alone gives a false warning.
+- CMake uses some of its own variables without counting it, such as
+  `CMAKE_NINJA_FORCE_RESPONSE_FILE`, and others only in some cases, such as
+  `CMAKE_TLS_VERIFY`. So no name that starts with `CMAKE_` is in the warning. A
+  mistake in one goes unseen, which matters less than a false warning: they are
+  documented in one place, and most options are of the library.
+- When the configure step fails, CMake does not say what was not used.
+
+The warning comes when a package gets a build of the library that it did not
+have, just after `building <name>` or `reusing the build of <name>`, as
+[the cache](#cache) describes. So it reaches each project, and each profile,
+once. In every build it would be noise for an option that is right and not used
+here, and nothing could silence it. `sacrist clean` brings it back. `--timings`
+says both lines, the warning too, for as long as the usual build did not get
+that build of the library. That of a dev-dependency comes from the command that
+builds it.
+
+- A library that is built now gives the warning before it is compiled, and one
+  from the cache before its CMake package is looked for: if that fails, the
+  option may be why. Until it works, the package does not have the build, and
+  the warning comes each time.
+- The names are kept in the entry of the cache, in the file `unused-options`,
+  one in each line. It is written before `complete`, so whoever finds the build
+  finds it. It is only there if there are such options.
+- With `--verbose`, the output of CMake is shown as it comes and read too. For a
+  library with options it goes through sacrist, and CMake uses no colors.
 
 ### Linking
 
@@ -701,8 +771,10 @@ warning.
   build directory in `build/` and what the library installs in `install/`. With
   a [recipe](#recipes), the generated project is in `recipe/`, and there is no
   `install/`: the library is used from `build/`, and its CMake package is in
-  `build/sacrist-package/`. For a strict package, `hardening/` has the files that
-  [harden the library](#the-dependencies-of-a-strict-package). The hash is that
+  `build/sacrist-package/`. For a strict package, `hardening/` has the files
+  that [harden the library](#the-dependencies-of-a-strict-package).
+  `unused-options` has the names of the [options that the library does not
+  use](#options-that-a-library-does-not-use), if there are any. The hash is that
   of the [key](#the-key).
 - A build is only valid once its final marker, the empty file `complete`, is
   written, and while `install/`, or `build/sacrist-package/` with a recipe, is
@@ -1167,7 +1239,7 @@ writes it, so the package is strict from its first build.
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
   warnings are for their `.c` sources too, where those that are about C++ never
   fire.
-- In the unit tests and the benchmarks, `global-constructors` is off, and every
+- In the tests and the benchmarks, `global-constructors` is off, and every
   other warning of the list is on. `TEST`, `BENCHMARK` and the macros like them
   register a test or a benchmark in a global object, so its code cannot avoid
   the warning. It is the only one in the way, with Clang 22.1.2: with GoogleTest
@@ -1745,7 +1817,18 @@ before C++20 does not have.
   headers. The tests in `tests/` only see `include/`. The other extensions of a
   source count too, and a source that a `[[bin]]` names is a binary and not a
   test.
-- `sacrist test` builds the unit tests and what they need: the library, the
+- The tests in `tests/` follow the rules of `src/bin/` for what is one and for
+  its name, with two differences: a source that ends in `_test` is like any
+  other there, and one that a `[[bin]]` names is in no test, even in the
+  directory of one. What is no test is ignored, such as data, headers and a
+  directory without a `main.cpp`. Tests share a header by its relative path:
+  `tests/` is not an include directory.
+- A mistake in `tests/`, such as a name that two tests have or a test with a C++
+  module, only makes `test` fail, because a package may have had a `tests/` for
+  something else before. Until it is corrected, the other commands act as if
+  `tests/` had no test at all: clangd does not know any of them, and their
+  binaries are deleted. The same goes for `bench/`.
+- `sacrist test` builds the tests and what they need: the library, the
   `[dependencies]` and the dev-dependencies for `test`. It does not build the
   binaries, and `build` and `run` do not build the tests. A package without any
   is told so, and nothing is built. In a package with nothing but tests, `test`
@@ -1756,7 +1839,13 @@ before C++20 does not have.
   signal, and ends with status 1, as it does when a build fails.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
-- Binaries run one by one, without CTest, and all of them run even if one fails.
+- Binaries run one by one, without CTest, and all of them run even if one fails:
+  the unit tests first, then those in `tests/` by name. If one does not compile,
+  none runs.
+- Each binary that fails is an error, which has its status or its signal. If
+  there was more than one to run, a last error names those that failed, where
+  "unit tests" stands for the binary of these. Nothing is said when all pass:
+  each framework has a summary of its own.
 - Benchmarks are always built in release, so `bench` takes no `--release`.
   `--bench` selects one. An unknown name is an error that lists them, before
   anything is built. A package with none is not an error.
@@ -1769,7 +1858,7 @@ before C++20 does not have.
   the build, and then none runs.
 - Ctrl-C reaches the tests or the benchmark that runs, and sacrist, which waits
   for it with no limit: a program may handle the signal to print what it has.
-  sacrist then ends by the signal, and runs no other benchmark.
+  sacrist then ends by the signal, and runs no other test or benchmark.
 - Google Benchmark 1.9.5 needs an option. Its tests are on by default, and
   without GoogleTest beside them its configure step fails. `BUILD_TESTING` does
   not turn them off: `BENCHMARK_ENABLE_TESTING` does.
@@ -1778,7 +1867,7 @@ before C++20 does not have.
 
 ### One project for all
 
-- The unit tests and the benchmarks are in the same generated project as the
+- The tests and the benchmarks are in the same generated project as the
   library and the binaries, as targets outside of `all`. `test` and `bench` only
   build theirs and what they need. So `build --release`, `test --release` and
   `bench` compile the library once, in any order, and none of them deletes what

@@ -3,8 +3,12 @@
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+
+import pytest
 
 # A library that installs a CMake package. It is a shared one, unless whoever
 # builds it says otherwise.
@@ -46,6 +50,118 @@ int main() {
   return 0;
 }
 """
+
+# A library that stands in for GoogleTest, as the tests have no network. Its
+# `TEST` registers a test in a global variable too, and its `main` is in a
+# library of its own.
+CHECK_CMAKELISTS = """\
+cmake_minimum_required(VERSION 3.25)
+project(check LANGUAGES CXX)
+add_library(check check.cpp)
+target_include_directories(check PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+add_library(check_main main.cpp)
+target_link_libraries(check_main PUBLIC check)
+install(TARGETS check check_main EXPORT check-targets)
+install(DIRECTORY include/ DESTINATION include)
+install(EXPORT check-targets
+  FILE check-config.cmake
+  NAMESPACE check::
+  DESTINATION lib/cmake/check)
+"""
+
+_CHECK_H = """\
+#pragma once
+
+namespace check {
+
+class Registration {
+ public:
+  Registration(const char* name, void (*body)());
+};
+
+void Expect(bool condition, const char* text);
+
+int RunAll();
+
+}  // namespace check
+
+#define TEST(suite, name)                                       \\
+  static void suite##_##name();                                 \\
+  static const check::Registration registration_##suite##_##name( \\
+      #suite "." #name, suite##_##name);                        \\
+  static void suite##_##name()
+
+#define EXPECT(condition) check::Expect(condition, #condition)
+"""
+
+_CHECK_CPP = """\
+#include "check/check.h"
+
+#include <cstdio>
+#include <vector>
+
+namespace check {
+namespace {
+
+struct Test {
+  const char* name;
+  void (*body)();
+};
+
+std::vector<Test>& Tests() {
+  static auto* const tests = new std::vector<Test>;
+  return *tests;
+}
+
+bool failed = false;
+
+// Flushed at once: the next test may end the program.
+void Print(const char* what, const char* text) {
+  std::printf("%s %s\\n", what, text);
+  std::fflush(stdout);
+}
+
+}  // namespace
+
+Registration::Registration(const char* name, void (*body)()) {
+  Tests().push_back({name, body});
+}
+
+void Expect(bool condition, const char* text) {
+  if (!condition) {
+    failed = true;
+    Print("expected", text);
+  }
+}
+
+int RunAll() {
+  int failures = 0;
+  for (const Test& test : Tests()) {
+    failed = false;
+    Print("run", test.name);
+    test.body();
+    Print(failed ? "FAILED" : "ok", test.name);
+    failures += failed ? 1 : 0;
+  }
+  return failures == 0 ? 0 : 1;
+}
+
+}  // namespace check
+"""
+
+_CHECK_MAIN = """\
+#include "check/check.h"
+
+int main() { return check::RunAll(); }
+"""
+
+# What `[dev-dependencies]` has for it, in a package beside it.
+CHECK = (
+    'check = { git = "../check", tag = "v1", targets = ["check::check_main"], '
+    'for = ["test"] }'
+)
 
 
 def sacrist(
@@ -243,6 +359,26 @@ def hello_world(
     return package
 
 
+def check(tmp_path: pathlib.Path) -> pathlib.Path:
+    """Creates the repository of the library for tests, tagged v1.
+
+    Returns:
+        Its root.
+    """
+    repository = tmp_path / "check"
+    commit(
+        repository,
+        {
+            "CMakeLists.txt": CHECK_CMAKELISTS,
+            "include/check/check.h": _CHECK_H,
+            "check.cpp": _CHECK_CPP,
+            "main.cpp": _CHECK_MAIN,
+        },
+    )
+    git(repository, "tag", "v1")
+    return repository
+
+
 def new_package(
     tmp_path: pathlib.Path,
     dependencies: str,
@@ -363,3 +499,56 @@ int rmdir(const char* path) { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
         check=True,
     )
     return os.environ | {"LD_PRELOAD": str(library)}
+
+
+def compiled(stderr: str) -> list[str]:
+    """Returns the sources that a build compiled, in order."""
+    return sorted(
+        line.rpartition("/")[2].removesuffix(".o")
+        for line in stderr.splitlines()
+        if line.startswith("[") and " Building " in line
+    )
+
+
+def interrupt(
+    package: pathlib.Path, command: str, *lines: str
+) -> tuple[int, str, str]:
+    """Interrupts a command of sacrist as a terminal does, one or more times.
+
+    Args:
+        package: The root of the package.
+        command: The command, which runs tests or benchmarks.
+        *lines: What these print before each interruption.
+
+    Returns:
+        The exit code of sacrist, and what was printed on stdout and on stderr
+        after the last interruption. They are over by then, as nobody has
+        their stdout open.
+    """
+    with subprocess.Popen(
+        [sys.executable, "-m", "sacrist", command],
+        cwd=package,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as process:
+        # The end of the group also ends the wait for a line.
+        limit = threading.Timer(60, os.killpg, (process.pid, signal.SIGKILL))
+        limit.start()
+        try:
+            assert process.stdout is not None
+            for line in lines:
+                assert process.stdout.readline() == f"{line}\n"
+                # A terminal interrupts every process of the group.
+                os.killpg(process.pid, signal.SIGINT)
+            try:
+                stdout, stderr = process.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                pytest.fail(
+                    f"`sacrist {command}` goes on after the interruption"
+                )
+        finally:
+            limit.cancel()
+    return process.returncode, stdout, stderr
