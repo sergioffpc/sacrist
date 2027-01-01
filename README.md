@@ -510,17 +510,29 @@ fails.
 What a library needs to find, such as another library, it looks for on the
 machine: dependencies of a dependency cannot be declared yet.
 
+A library is built once. Another project that has the same dependency, at the
+same commit and with the same configuration, gets the build that is there, and
+so does the same project after its `build` directory was deleted. sacrist then
+says `reusing the build of fmt`, once. Two sacrist processes that need the same
+library build it once too: one of them waits for the other. A build that was
+interrupted is never used: the library is built again from nothing.
+
 The clones and the builds are kept in `~/.sacrist`, outside the package:
 
 | Directory | What it holds |
 | --- | --- |
 | `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
-| `~/.sacrist/build/<name>-<hash>/` | The build of a library, and what it installs. Another commit, profile, standard or compiler is another directory |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library |
 
 `SACRIST_HOME` names another directory in its place. It may be relative to the
-directory sacrist is started in. Nothing in it has to be kept: what was
-deleted is cloned and built again. It cannot be moved, so after a change of
-`SACRIST_HOME` the libraries are cloned and built again too.
+directory sacrist is started in. Its file system needs to have locks, which
+some network ones lack. Nothing in it has to be kept: what was deleted is cloned
+and built again. It cannot be moved, so after a change of `SACRIST_HOME` the
+libraries are cloned and built again too.
+
+A library that was built is not looked at again. If it used something that it
+found on the machine and that has changed since, delete its directory in
+`~/.sacrist/build`, while no sacrist is running, to have it built again.
 
 #### The lockfile
 
@@ -586,6 +598,22 @@ to.
   A `CC` that breaks the rules is an error even in a package with no C.
 - `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
   itself and warns when one of them is set.
+- The build of a dependency gets few variables, so that projects can share it.
+  Another value of one of these is another build, and a path in it has to be
+  absolute:
+  - `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `LIBRARY_PATH`,
+    `SOURCE_DATE_EPOCH` and `CLANG_NO_DEFAULT_CONFIG`, for Clang.
+  - `CMAKE_PREFIX_PATH`, `CMAKE_INCLUDE_PATH`, `CMAKE_LIBRARY_PATH`,
+    `CMAKE_PROGRAM_PATH` and `CMAKE_POLICY_VERSION_MINIMUM`, for CMake.
+  - `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `LD_LIBRARY_PATH`, `HOME` and
+    `XDG_CONFIG_HOME`.
+
+  `TMPDIR`, `CMAKE_BUILD_PARALLEL_LEVEL`, and the variables of proxies, SSH and
+  certificates get there too, and change nothing. All others do not. In place of
+  `<name>_DIR` or `<name>_ROOT`, use `CMAKE_PREFIX_PATH`. A program that a
+  library needs and that is not in a directory of the system, such as
+  `/usr/bin`, is not found through `PATH`: name its directory in
+  `CMAKE_PROGRAM_PATH`.
 - Building with another compiler, or with a compiler that was replaced at the
   same path, rebuilds the package from scratch. So does the first `.c` source
   or the first dependency of a package that was built without one.
@@ -930,6 +958,9 @@ does not answer is left out: the build goes on without it, and a line that
 starts with `warning: building without ccache` says why. The warning is
 printed when the check runs, not at every build. A package whose path has a
 `:` in it is built without ccache too, which cannot handle such a path.
+
+The [dependencies](#dependencies) are built without ccache: `~/.sacrist`
+already keeps what was built.
 
 Installing, removing or replacing ccache takes effect on the next build, which
 compiles every source of the package again.

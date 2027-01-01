@@ -342,11 +342,13 @@ How a build uses it:
   uses `commit` and does not look at the tag or the branch. What has no such
   entry is resolved, and only that entry changes. An entry that is no longer in
   the manifest is removed.
-- A locked commit that is in the clone needs no access to the repository. For
-  one that is not, the branches and the tags are fetched, and then the commit by
-  its hash: when a branch is rewritten, its old commits are in no branch, and
-  many servers still have them. A commit that is not found is an error, and
-  never replaced by another.
+- A locked commit that is in the clone needs no access to the repository, and
+  one that is checked out is used without looking in the clone. So a project
+  with a lockfile builds without the network what another one has built. For a
+  commit that is not in the clone, the branches and the tags are fetched, and
+  then the commit by its hash: when a branch is rewritten, its old commits are
+  in no branch, and many servers still have them. A commit that is not found is
+  an error, and never replaced by another.
 - The file is written once every dependency is resolved and checked out, and
   before any is built: a library that does not build is locked too. It is
   written under another name and then renamed, so that an interrupted build
@@ -407,8 +409,9 @@ recipe in the whole graph.
 ### Isolated builds
 
 CMake configures each third-party library as a project of its own, builds it
-and installs it in the cache. The generated project gets its CMake package with
-`find_package`, from the directory where it was installed and nowhere else.
+and installs it in the [cache](#cache), once for every project. The generated
+project gets its CMake package with `find_package`, from the directory where it
+was installed and nowhere else.
 
 - The library gets what the whole graph has to share: the compilers, `cxx`,
   `-stdlib`, the flags of the profile and the macros of
@@ -434,20 +437,27 @@ and installs it in the cache. The generated project gets its CMake package with
   tests need.
 - The variables that tie git to a repository, such as `GIT_DIR`, are removed
   from the environment: in a hook of git, they would have the clone of a
-  dependency change the repository of the user. `DESTDIR` is removed too.
+  dependency change the repository of the user.
+- CMake gets another environment than git: see
+  [The environment of a build](#the-environment-of-a-build).
+- Each build has its own copy of the sources. Some libraries write into them
+  when they are configured, such as a header with the build type: with one
+  directory for all, `debug` could be built with what `release` wrote, and be
+  kept that way. The history in `.git` is linked and not copied.
 - git runs with the configuration of the user, which may hold credentials and
   says which protocols are allowed. What would break a clone or change its
   files is overridden: the name of the remote, hooks and the ends of lines.
 - The package registries of CMake, that of the user and that of the system,
   are neither written nor searched, or a library would find what another one
   left there. The generated project does not search them either.
-- After a configure step that failed, the next one starts from an empty build
-  directory: what CMake had found out may have changed.
+- A build that failed, at any step, is not resumed: the next one starts from
+  nothing. What CMake had found out may have changed.
 - The output of git, CMake and the compiler is only shown when they fail, or
   with `--verbose`, which also shows their commands. The error names the
   dependency.
-- Ninja decides what is out of date in the build of a dependency, at every
-  build, as it does for the package.
+- A library that is built is not looked at again: neither CMake nor Ninja runs
+  for it. What the key does not cover is only noticed when the entry is
+  deleted.
 
 ### Transitive dependencies
 
@@ -532,18 +542,143 @@ warning.
   of the commit: two projects can use two commits at the same time.
 - A clone and the sources of a commit are made in a temporary directory beside
   their place and then renamed, so what is there is complete.
-- `build/<name>-<hash>/` has the CMake build directory in `build/` and what the
-  library installs in `install/`.
-- The key covers the commit, recipe, options, profile, standard, Clang version
-  and target, standard library and its version, and the keys of the dependencies.
-  So far it is the hash of the directory of the sources, what CMake is given to
-  configure the library, and the files of the compilers.
-- Each entry has a lock, and is only valid once its final marker is written.
-  Neither is there yet: Ninja looks at each entry at every build, and two
-  sacrist processes must not build the same entry at the same time.
+- `build/<name>-<hash>/` has the copy of the sources in `source/`, the CMake
+  build directory in `build/` and what the library installs in `install/`. The
+  hash is that of the [key](#the-key).
+- A build is only valid once its final marker, the empty file `complete`, is
+  written, and while `install/` is there. What is found without them is
+  deleted, and the library is built from nothing. The marker covers a process
+  that stops halfway, not a machine that loses power: nothing is flushed to the
+  disk before it.
+- sacrist says `building <name>` when it builds a library, and `reusing the
+  build of <name>` when a project gets a build that it did not have: that of
+  another project, or its own after its `build/` was deleted. The generated
+  project of the last build tells which ones it had. At the next builds there
+  is nothing to say.
 - Entries contain absolute paths and cannot be moved.
 - `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
   what is unused. `sacrist clean` only cleans the project's `build/`.
+
+#### The key
+
+`cache.py` has the whole key in one place. It covers:
+
+| What | How |
+| --- | --- |
+| Commit | The directory of the sources, whose path has the hash of the URL and that of the commit. The same commit from another URL is another build |
+| Profile, standard, `stdlib`, `hardening` | What CMake is given to configure the library |
+| Clang, for C++ and for C | The path, size and modification time of its file, what `--version` prints, with the version and the target, and the content of each configuration file that it names there. The file alone is not enough: it may be a script, and a configuration file may give any flag |
+| lld | The path, size and modification time of its file |
+| Version of the standard library | The macros that Clang has after `#include <version>`. It can be updated without the compiler |
+| Environment | The variables below |
+
+The recipe, the options and the keys of the dependencies of a dependency join
+the key when they exist. The compilers are asked at every build of a package
+with dependencies, which takes some 20 ms.
+
+The key does not cover:
+
+- The versions of CMake and Ninja.
+- What a library finds on the machine by itself. A system library or program
+  that is updated does not build again what was built with the old one.
+- What is in the directories that a variable names: only its text counts.
+- The files that a configuration file of Clang includes with `@file`.
+
+#### The environment of a build
+
+A variable never changes a build in silence. The ones that can change it and
+are of use are in the key, a few others are known to change nothing, and the
+rest does not reach CMake. The lists are short and closed, in `cache.py`:
+
+| In the key | Why |
+| --- | --- |
+| `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `LIBRARY_PATH` | Where Clang looks for headers and libraries |
+| `SOURCE_DATE_EPOCH` | What Clang gives to `__DATE__` and `__TIME__` |
+| `CLANG_NO_DEFAULT_CONFIG` | Whether Clang reads its configuration files. The package is compiled with the same answer |
+| `CMAKE_PREFIX_PATH`, `CMAKE_INCLUDE_PATH`, `CMAKE_LIBRARY_PATH`, `CMAKE_PROGRAM_PATH` | Where CMake looks for what a library asks for, in cmake-env-variables(7) |
+| `CMAKE_POLICY_VERSION_MINIMUM` | It lets CMake 4 configure a library that asks for the policies of a version before 3.5 |
+| `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR` | Where pkg-config looks for packages |
+| `LD_LIBRARY_PATH` | Where the programs that run find their libraries, the compiler included |
+| `HOME`, `XDG_CONFIG_HOME` | Where programs have their settings |
+| `PATH`, which sacrist writes | See below |
+
+| Passed on, and not in the key | Why |
+| --- | --- |
+| `TMPDIR` | Where temporary files go |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | How many commands run at once |
+| `GIT_SSH_COMMAND`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `http_proxy` and the other proxies | How a library that downloads something reaches it |
+
+- What is left out includes flags, compiler launchers, `DESTDIR` and
+  `CMAKE_INSTALL_MODE`, which are for sacrist to decide, and the variables of
+  the shell and of the editor, which differ between projects and sessions.
+- It includes `<name>_DIR` and `<name>_ROOT` too. CMake reads them for any
+  package, and nothing tells them from `PYENV_DIR` or `DEVENV_ROOT`.
+  `CMAKE_PREFIX_PATH` does the same job.
+- `PATH` has the directories of the tools that passed the
+  [toolchain check](#toolchain-check), then those of `CMAKE_PROGRAM_PATH`, and
+  then those of the system: `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
+  `/usr/bin`, `/sbin` and `/bin`. That of the user changes from one shell to
+  the next. CMake also looks for packages beside each of its directories, so
+  that an active conda environment would end up in a build that others share.
+- `LC_ALL` is `C.UTF-8`.
+- `CCACHE_DISABLE` is `1` and the settings of ccache are empty: a library may
+  look for ccache by itself, and the `clang++` in `PATH` may be a link to it.
+- CMake runs in the build directory of the library, so that a relative path in
+  a variable does not mean another directory in each project.
+- The compilers are asked about themselves in this same environment.
+
+#### Locks
+
+Each entry, of `git/` and of `build/`, has two lock files. The locks are those
+of flock(2), which the system releases when the process that holds them ends,
+however it ends.
+
+- `lock` says that the entry is in use. A process takes it shared before it
+  looks at the entry, and keeps it until it ends, so that what a package is
+  built from stays there. `sacrist run` lets go when the program starts.
+- The modification time of `lock` says when the entry was last used. Each use
+  sets it.
+- `change.lock` is for the one that changes the entry: it clones, fetches,
+  checks out or builds. It is exclusive, and only held for that long. Whoever
+  waits for it says so in one line, looks at the entry again once it has the
+  lock, and finds the library built.
+- What is already there needs `lock` alone. So a [locked](#the-lockfile) commit
+  that is checked out does not wait for a process that fetches: its directory
+  got its name once it was whole, and whoever deletes it needs `lock` exclusive
+  and takes the name away first.
+- CMake and what it runs inherit `change.lock`. If sacrist alone is killed, the
+  compiler may go on writing, and the next process waits until it stops.
+- A library may also leave a program running, such as a daemon, which has the
+  lock too. sacrist unlocks it when the build ends, well or badly, which counts
+  for everyone who inherited it. Only when sacrist was killed or interrupted
+  does such a program keep others waiting, until it ends: nothing tells it from
+  a compiler that still writes.
+- git does not inherit the lock. It may start a program that outlives it, such
+  as `git credential-cache`. What is in the clone stays whole without it: see
+  the temporary directories above.
+- Two fetches of the same clone do disturb each other: when both move a
+  branch, git refuses the second one, and that build would fail. That is why
+  the clones have a lock too.
+
+- On a file system without these locks, the build fails with the path of the
+  lock and asks for another `SACRIST_HOME`.
+
+To delete an entry:
+
+1. Take `lock` exclusive, then `change.lock`, without waiting for either. If one
+   fails, the entry is in use.
+2. Delete `complete` first. A deletion that stops halfway then leaves a build
+   that is not valid, and not one that lacks files.
+3. A clone has no marker: what is in `git/<name>-<hash>/` is whole if it has its
+   name. Rename `repository/` and the directory of each commit to a name that
+   starts with a dot before deleting them.
+4. Delete the rest, then `change.lock`, then `lock`, and last the directory, if
+   it is still empty.
+
+A process may have opened `lock` before it was deleted. So, once it has the
+lock, it checks that the file in the entry is still the one it locked, and
+starts over if not: two processes never hold locks on two files for the same
+entry.
 
 ### Compiler cache
 
@@ -568,7 +703,8 @@ helps when objects are gone or out of date: after a change of branch, after
   profile. A profile has flags of its own, so `debug` and `release` never get
   each other's objects.
 - It does not cover the isolated builds of third-party libraries, which
-  `~/.sacrist/build` already shares.
+  `~/.sacrist/build` already shares. It is turned off there, however it gets in:
+  see [The environment of a build](#the-environment-of-a-build).
 - It keeps its data in the user's own ccache directory, with the user's
   configuration and size limit. `sacrist cache` does not touch it.
 - Sharing between worktrees covers what is inside the workspace root. A `path`

@@ -153,6 +153,7 @@ def build(
         # Both change the binary interface of the standard library, so the
         # whole graph has the same.
         (f"-stdlib={package.stdlib}", *macros),
+        project_dir / "CMakeLists.txt",
         locked,
         verbose,
     )

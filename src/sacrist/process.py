@@ -11,6 +11,8 @@ def output_of_failure(
     command: Sequence[str | pathlib.Path],
     environment: Mapping[str, str],
     verbose: bool,
+    directory: pathlib.Path | None = None,
+    lock: int | None = None,
 ) -> str | None:
     """Runs a command, and keeps what it prints for when it fails.
 
@@ -19,6 +21,8 @@ def output_of_failure(
         environment: The environment to run the command in.
         verbose: Whether to show the command, and what it prints as it runs,
             on stderr.
+        directory: The directory to run it in, or None for the current one.
+        lock: The file descriptor of a lock that the command gets, or None.
 
     Returns:
         What the command printed and the user did not see, if it failed.
@@ -29,7 +33,9 @@ def output_of_failure(
     finished = subprocess.run(
         command,
         check=False,
+        cwd=directory,
         env=environment,
+        pass_fds=() if lock is None else (lock,),
         stdout=sys.stderr if verbose else subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

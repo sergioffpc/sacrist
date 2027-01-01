@@ -10,46 +10,20 @@ import re
 import helpers
 import pytest
 
-# A library that installs a CMake package. It is a shared one, unless whoever
-# builds it says otherwise.
-_CMAKELISTS = """\
-cmake_minimum_required(VERSION 3.25)
-project(greet LANGUAGES CXX)
-option(BUILD_SHARED_LIBS "Build a shared library" ON)
-add_library(greet greet.cpp)
-target_include_directories(greet PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>)
-install(TARGETS greet EXPORT greet-targets)
-install(DIRECTORY include/ DESTINATION include)
-install(EXPORT greet-targets
-  FILE greet-config.cmake
-  NAMESPACE greet::
-  DESTINATION lib/cmake/greet)
-"""
-
-_GREET_H = """\
-#pragma once
-
-#include <string>
-
-namespace greet {
-
-std::string Greeting();
-
-}  // namespace greet
-"""
-
-_MAIN = """\
-#include <iostream>
-
-#include "greet/greet.h"
-
-int main() {
-  std::cout << greet::Greeting() << "\\n";
-  return 0;
-}
-"""
+# Shared with other tests, under the names that they have here.
+_CMAKELISTS = helpers.GREET_CMAKELISTS
+_GREET_H = helpers.GREET_H
+_MAIN = helpers.GREET_MAIN
+_git = helpers.git
+_commit = helpers.commit
+_greet_cpp = helpers.greet_cpp
+_greet = helpers.greet
+_new_package = helpers.new_package
+_set_dependencies = helpers.set_dependencies
+_unlock = helpers.unlock
+_home = helpers.home
+_run = helpers.run
+_errors = helpers.errors
 
 # A header that the strict preset and `all` both refuse, if it is taken for
 # one of the package.
@@ -77,78 +51,6 @@ int Narrow(T value) {
 
 }  // namespace greet
 """
-
-_git = helpers.git
-_commit = helpers.commit
-_set_dependencies = helpers.set_dependencies
-_run = helpers.run
-_errors = helpers.errors
-_home = helpers.home
-
-
-def _greet_cpp(text: str) -> str:
-    """Returns the source of a library that greets with a text."""
-    return (
-        '#include "greet/greet.h"\n'
-        "\n"
-        "namespace greet {\n"
-        "\n"
-        # Without -fPIC, a shared library cannot have the code that uses a
-        # global variable.
-        "int greetings = 0;\n"
-        "\n"
-        "std::string Greeting() {\n"
-        "  ++greetings;\n"
-        f'  return "{text}";\n'
-        "}\n"
-        "\n"
-        "}  // namespace greet\n"
-    )
-
-
-def _greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
-    """Creates the repository of a library, with one commit tagged v1.
-
-    Returns:
-        Its root.
-    """
-    repository = tmp_path / "greet"
-    _commit(
-        repository,
-        {
-            "CMakeLists.txt": _CMAKELISTS,
-            "include/greet/greet.h": _GREET_H,
-            "greet.cpp": _greet_cpp(text),
-        },
-    )
-    _git(repository, "tag", "v1")
-    return repository
-
-
-def _new_package(
-    tmp_path: pathlib.Path, dependencies: str, name: str = "hello"
-) -> pathlib.Path:
-    """Creates a package that prints the greeting of its dependency.
-
-    Args:
-        tmp_path: The directory to create the package in.
-        dependencies: What `[dependencies]` holds.
-        name: The name of the package.
-
-    Returns:
-        The root of the package.
-    """
-    created = helpers.sacrist("new", name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / name
-    helpers.write_main(package, _MAIN)
-    _set_dependencies(package, dependencies)
-    return package
-
-
-def _unlock(package: pathlib.Path) -> None:
-    """Has the next build of a package take the last commit of a branch."""
-    (package / "sacrist.lock").unlink()
 
 
 def test_a_package_uses_a_library_from_a_tag(tmp_path: pathlib.Path) -> None:
