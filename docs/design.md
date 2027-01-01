@@ -159,7 +159,7 @@ my-project/
 │   └── bin/               # more binaries
 ├── tests/                 # integration tests
 ├── bench/
-├── cmake/                 # recipes: <dependency>.cmake
+├── cmake/                 # recipes: <dependency>.cmake and <dependency>/
 └── build/                 # generated, not in git
 ```
 
@@ -411,7 +411,8 @@ recipe in the whole graph.
 CMake configures each third-party library as a project of its own, builds it
 and installs it in the [cache](#cache), once for every project. The generated
 project gets its CMake package with `find_package`, from the directory where it
-was installed and nowhere else.
+was installed and nowhere else. A library with a [recipe](#recipes) is not
+installed: its CMake package is in its build directory.
 
 - The library gets what the whole graph has to share: the compilers, `cxx`,
   `-stdlib`, the flags of the profile and the macros of
@@ -475,7 +476,8 @@ Every configure step runs with a sacrist dependency provider:
   false `<name>_FOUND` from a provider and searches the machine, so the provider
   writes a config file that says "not found" in
   `CMAKE_FIND_PACKAGE_REDIRECTS_DIR`, and removes it before the next request.
-- `Threads` is always allowed and does not have to be declared. It is part of the
+- `Threads` is always allowed and does not have to be declared in `deps`. A
+  [recipe](#recipes) still has to ask CMake for it, for now. It is part of the
   toolchain, and without it GoogleTest builds without thread support, with only a
   CMake warning, while its headers still claim to have it. Every other CMake
   module, such as `OpenSSL`, has to be declared.
@@ -511,21 +513,52 @@ add_library(stb::stb ALIAS stb)
    the build directory in the cache.
 2. Without a recipe, if the library installs a CMake package, that installation
    is used.
-3. With neither, it is an error that asks for a recipe.
+3. With neither, it is an error that asks for a recipe and names the file to
+   write.
 
 sacrist generates a CMake project around the recipe:
 
 - Its name is not the package's, because `project(<name>)` would replace
-  `<name>_SOURCE_DIR`, which the recipe uses.
+  `<name>_SOURCE_DIR`, which the recipe uses. That variable is the copy of the
+  sources of this build, which the recipe may write to.
+- It is configured as any [isolated build](#isolated-builds) is, with the same
+  flags and the same environment.
+- It has a copy of the recipe and of `cmake/<name>/`, at the same paths from its
+  root. The build is shared, so it cannot depend on the files of one project:
+  they may change or go away.
+- What an editor or Python leaves in `cmake/<name>/` is neither in the copy nor
+  in the key: names that start with a dot, names that end with `~` and
+  `__pycache__`. Anything else that is not a regular file, such as a named
+  pipe, is an error.
 - It calls `find_package` for each of the library's `deps` before it includes the
   recipe, and the `<name>-config.cmake` it writes calls `find_dependency` for the
   same ones. Both use the CMake name of the package, as given in `provides`.
-- It gives the recipe a function that lists the targets defined so far. A recipe
+- It gives the recipe a function, `sacrist_list_targets(<variable>)`, that lists
+  the targets defined so far, also in the directories that were added. A recipe
   whose targets already have a prefix, such as `fuzztest_domain`, uses it to set
   their `EXPORT_NAME`. sacrist does not guess prefixes.
 
+The targets that it lists and exports are the libraries, but for the `MODULE`
+ones, which cannot be linked. Only they are built, with what they need: with
+`add_subdirectory`, a recipe may bring the tests of the library too. Two targets
+that would be exported with the same name are an error when the recipe is
+configured.
+
 A recipe may write `<name>-config.cmake` itself, for example for libraries
-without CMake. Auxiliary files go in `cmake/<name>/`.
+without CMake. It goes in the directory `<name>_PACKAGE_DIR`, and can include
+`<name>-targets.cmake`, which sacrist writes there. The name may also be
+`<name>Config.cmake` or have `<name>` in lowercase: those are the ones that
+`find_package` looks for. The directory is `sacrist-package/` in the build
+directory, and sacrist looks nowhere else: a library may write a CMake package
+of its own in `CMAKE_BINARY_DIR`, and would win over the recipe there.
+Auxiliary files go in `cmake/<name>/`.
+
+Today a recipe has to ask by itself for what its targets link to, `Threads`
+included: with `find_package` in the recipe, and with `find_dependency` in a
+config file that it writes. How that becomes automatic is decided with
+[`deps`](#transitive-dependencies).
+
+A recipe that has no library to export and writes no config file is an error.
 
 The root's recipe wins. Without one, the recipe of the packages that declare the
 dependency is used, and recipes that differ are an error. Workspace members have
@@ -543,13 +576,15 @@ warning.
 - A clone and the sources of a commit are made in a temporary directory beside
   their place and then renamed, so what is there is complete.
 - `build/<name>-<hash>/` has the copy of the sources in `source/`, the CMake
-  build directory in `build/` and what the library installs in `install/`. The
-  hash is that of the [key](#the-key).
+  build directory in `build/` and what the library installs in `install/`. With
+  a [recipe](#recipes), the generated project is in `recipe/`, and there is no
+  `install/`: the library is used from `build/`, and its CMake package is in
+  `build/sacrist-package/`. The hash is that of the [key](#the-key).
 - A build is only valid once its final marker, the empty file `complete`, is
-  written, and while `install/` is there. What is found without them is
-  deleted, and the library is built from nothing. The marker covers a process
-  that stops halfway, not a machine that loses power: nothing is flushed to the
-  disk before it.
+  written, and while `install/`, or `build/sacrist-package/` with a recipe, is
+  there. What is found without them is deleted, and the library is built from
+  nothing. The marker covers a process that stops halfway, not a machine that
+  loses power: nothing is flushed to the disk before it.
 - sacrist says `building <name>` when it builds a library, and `reusing the
   build of <name>` when a project gets a build that it did not have: that of
   another project, or its own after its `build/` was deleted. The generated
@@ -566,14 +601,15 @@ warning.
 | What | How |
 | --- | --- |
 | Commit | The directory of the sources, whose path has the hash of the URL and that of the commit. The same commit from another URL is another build |
+| Recipe | The content of each file of the generated project, and whether it can be run, by its path in it: that is `cmake/<name>.cmake`, what `cmake/<name>/` has, but for what an editor leaves there, and the code that sacrist puts around them. Where the package is does not count, so two projects with the same recipe share the build |
 | Profile, standard, `stdlib`, `hardening` | What CMake is given to configure the library |
 | Clang, for C++ and for C | The path, size and modification time of its file, what `--version` prints, with the version and the target, and the content of each configuration file that it names there. The file alone is not enough: it may be a script, and a configuration file may give any flag |
 | lld | The path, size and modification time of its file |
 | Version of the standard library | The macros that Clang has after `#include <version>`. It can be updated without the compiler |
 | Environment | The variables below |
 
-The recipe, the options and the keys of the dependencies of a dependency join
-the key when they exist. The compilers are asked at every build of a package
+The options and the keys of the dependencies of a dependency join the key when
+they exist. The compilers are asked at every build of a package
 with dependencies, which takes some 20 ms.
 
 The key does not cover:

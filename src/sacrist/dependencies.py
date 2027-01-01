@@ -5,6 +5,7 @@ Everything is kept in the directory that `home` returns:
     git/<name>-<hash>/repository    the clone of a repository
     git/<name>-<hash>/<commit>      the sources of one of its commits
     build/<name>-<hash>/source      a copy of the sources, for one build
+    build/<name>-<hash>/recipe      the project around a recipe, if there is one
     build/<name>-<hash>/build       the CMake build directory of a library
     build/<name>-<hash>/install     what the library installs
 
@@ -33,6 +34,7 @@ from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
+from sacrist import recipes
 from sacrist import toolchain as toolchain_lib
 
 # CMake's name for the build type of each profile. A library may choose one
@@ -174,10 +176,10 @@ def build(
 
     Raises:
         errors.SacristError: A dependency cannot be cloned or built, or
-            installs no CMake package, and the message names it. So it is
-            when there is no directory to keep the dependencies in, as
-            `home` says, and when the lockfile cannot be used or, with
-            `locked`, needs to change.
+            has neither a CMake package nor a recipe, and the message names
+            it. So it is when a recipe cannot be read, when there is no
+            directory to keep the dependencies in, as `home` says, and when
+            the lockfile cannot be used or, with `locked`, needs to change.
     """
     lockfile = lockfile_lib.Lockfile(package.root)
     if locked:
@@ -216,6 +218,7 @@ def build(
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
+            recipes.find(package.root, dependency.name),
             directory / "build",
             arguments,
             shared_key,
@@ -606,17 +609,22 @@ def _git_dir(repository: pathlib.Path) -> str:
 def _build(
     dependency: package_lib.Dependency,
     sources: pathlib.Path,
+    recipe: recipes.Recipe | None,
     builds: pathlib.Path,
     arguments: list[str],
     shared_key: dict[str, Any],
     environment: dict[str, str],
     verbose: bool,
 ) -> tuple[pathlib.Path, bool]:
-    """Builds a library and installs it beside its build, unless it is there.
+    """Builds a library and its CMake package, unless they are there.
+
+    With a recipe, the package is in the build directory. Without one, it is
+    what the library installs, beside its build.
 
     Args:
         dependency: The dependency.
         sources: The directory of its sources.
+        recipe: Its recipe, if the package has one.
         builds: The directory of the isolated builds.
         arguments: What CMake gets to configure any dependency.
         shared_key: The part of the key that any dependency has.
@@ -624,21 +632,26 @@ def _build(
         verbose: Whether to show the commands and their output.
 
     Returns:
-        The directory of the CMake package that the library installs, and
-        whether it was there.
+        The directory of the CMake package of the library, and whether it
+        was there.
 
     Raises:
-        errors.SacristError: CMake or the compiler failed, or the library
-            installs no CMake package with the name of the dependency.
+        errors.SacristError: CMake or the compiler failed, or there is no
+            CMake package with the name of the dependency.
     """
-    if not (sources / "CMakeLists.txt").is_file():
+    if recipe is None and not (sources / "CMakeLists.txt").is_file():
         raise _needs_recipe(dependency, "the library has no CMakeLists.txt")
-    key = cache_lib.key(sources, shared_key)
+    key = cache_lib.key(
+        sources, recipe.key() if recipe is not None else None, shared_key
+    )
     entry = cache_lib.Entry(builds / f"{dependency.name}-{_digest(key)}")
+    build_dir = entry.directory / "build"
     prefix = entry.directory / "install"
+    # Where the CMake package is.
+    output = prefix if recipe is None else build_dir / recipes.PACKAGE
 
     def is_built() -> bool:
-        return entry.is_complete() and prefix.is_dir()
+        return entry.is_complete() and output.is_dir()
 
     reused = True
     if not is_built():
@@ -656,10 +669,15 @@ def _build(
                 shutil.copytree(
                     sources, copy, symlinks=True, copy_function=_copy
                 )
+                project = copy
+                if recipe is not None:
+                    project = entry.directory / "recipe"
+                    recipe.write(project)
                 _install(
                     dependency,
-                    copy,
-                    entry.directory / "build",
+                    project,
+                    recipe,
+                    build_dir,
                     prefix,
                     arguments,
                     environment,
@@ -672,6 +690,15 @@ def _build(
         f"{dependency.name}Config.cmake",
         f"{dependency.name.lower()}-config.cmake",
     )
+    if recipe is not None:
+        if any((output / name).is_file() for name in names):
+            return output, reused
+        raise _error(
+            dependency,
+            f"the recipe {recipe.path} defines no library that can be "
+            f"exported, and writes no {dependency.name}-config.cmake in "
+            f"{dependency.name}_PACKAGE_DIR",
+        )
     for file in sorted(prefix.rglob("*.cmake")):
         if file.name in names:
             return file.parent, reused
@@ -696,7 +723,8 @@ def _copy(source: str, target: str) -> None:
 
 def _install(
     dependency: package_lib.Dependency,
-    sources: pathlib.Path,
+    project: pathlib.Path,
+    recipe: recipes.Recipe | None,
     build_dir: pathlib.Path,
     prefix: pathlib.Path,
     arguments: list[str],
@@ -704,14 +732,17 @@ def _install(
     verbose: bool,
     lock: int,
 ) -> None:
-    """Builds a library and installs it.
+    """Builds a library and installs it, unless it has a recipe.
 
     Only the targets that the library installs are built, and what they need:
-    its tests and examples may not even compile here.
+    its tests and examples may not even compile here. With a recipe, they are
+    the ones that it exports, which are used from the build directory.
 
     Args:
         dependency: The dependency.
-        sources: The directory of its sources.
+        project: The directory of its sources, or of the project around its
+            recipe.
+        recipe: Its recipe, if the package has one.
         build_dir: The CMake build directory, which is not there yet.
         prefix: The directory to install the library in.
         arguments: What CMake gets to configure any dependency.
@@ -741,8 +772,9 @@ def _install(
         )
 
     run(
-        "CMake could not configure the library",
-        *("cmake", "-S", sources, "-B", build_dir, "-G", "Ninja"),
+        "CMake could not configure the library"
+        + (f" with the recipe {recipe.path}" if recipe is not None else ""),
+        *("cmake", "-S", project, "-B", build_dir, "-G", "Ninja"),
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
         *arguments,
     )
@@ -751,6 +783,9 @@ def _install(
         compile_all.append("--verbose")
     install = ("cmake", "--install", build_dir)
     failed = "the build of the library failed"
+    if recipe is not None:
+        run(failed, *compile_all, "--target", recipes.TARGET)
+        return
     if targets := _installed_targets(build_dir):
         run(failed, *compile_all, "--target", *targets)
     failure = process.output_of_failure(
@@ -932,6 +967,6 @@ def _needs_recipe(
     """
     return _error(
         dependency,
-        f"{reason}, so it needs a recipe, cmake/{dependency.name}.cmake, "
-        "which sacrist does not support yet",
+        f"{reason}, so it needs a recipe: write the CMake code that defines "
+        f"its targets in {recipes.path_of(dependency.name)}",
     )

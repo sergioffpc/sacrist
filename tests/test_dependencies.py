@@ -959,8 +959,8 @@ def test_a_library_that_installs_no_cmake_package_needs_a_recipe(
     tmp_path: pathlib.Path,
 ) -> None:
     recipe = (
-        "so it needs a recipe, cmake/greet.cmake, which sacrist does not "
-        "support yet"
+        "so it needs a recipe: write the CMake code that defines its targets "
+        "in cmake/greet.cmake"
     )
     no_package = (
         "dependency greet: the library installs no CMake package named greet, "
