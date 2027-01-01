@@ -56,17 +56,20 @@ def _shapes(tmp_path: pathlib.Path) -> None:
     )
 
 
-def _new_package(tmp_path: pathlib.Path, targets: str | None) -> pathlib.Path:
+def _new_package(
+    tmp_path: pathlib.Path, targets: str | None, preset: str = "default"
+) -> pathlib.Path:
     """Creates a package that prints which targets of `shapes` it links.
 
     Args:
         tmp_path: The directory with the repository, where the package goes.
         targets: The value of `targets`, or None to leave it out.
+        preset: The preset of the package.
 
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     package = tmp_path / "hello"
     helpers.write_main(package, _MAIN)
@@ -220,16 +223,19 @@ def _configured(
     )
 
 
-def _link(tmp_path: pathlib.Path, config: str, *names: str) -> None:
+def _link(
+    tmp_path: pathlib.Path, config: str, *names: str, preset: str = "default"
+) -> None:
     """Checks that a package can be linked to targets of a library.
 
     Args:
         tmp_path: The directory for the library and the package.
         config: The config file of the CMake package of the library.
         *names: The targets, which are linked one at a time.
+        preset: The preset of the package.
     """
     _configured(tmp_path, {"shapes-config.cmake": config})
-    package = _new_package(tmp_path, None)
+    package = _new_package(tmp_path, None, preset)
     helpers.write_main(package, "int main() { return 0; }\n")
     for name in names:
         _set_targets(package, f'["{name}"]')
@@ -285,8 +291,9 @@ add_custom_target(shapes_docs)
         ]
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_a_target_is_linked_however_it_is_defined(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
     _link(
         tmp_path,
@@ -312,6 +319,7 @@ set_target_properties(shapes::host PROPERTIES
         "shapes::host",
         # The package of the library brings it from elsewhere.
         "Threads::Threads",
+        preset=preset,
     )
 
 
@@ -402,7 +410,7 @@ def test_the_headers_of_any_target_give_no_warnings(
             "one/CMakeLists.txt": "add_subdirectory(two)\n",
             "one/two/CMakeLists.txt": define.format("shapes_below", "")
             + include.format("shapes_below").replace("/inc", "/../../inc"),
-            # The strict preset refuses it in the code of the package.
+            # Any preset has a warning for it in the code of the package.
             "include/noisy.h": "inline int Noisy(long value) {\n"
             "  int unused;\n"
             "  return value;\n"

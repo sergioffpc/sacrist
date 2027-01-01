@@ -203,7 +203,10 @@ def greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
 
 
 def new_package(
-    tmp_path: pathlib.Path, dependencies: str, name: str = "hello"
+    tmp_path: pathlib.Path,
+    dependencies: str,
+    name: str = "hello",
+    preset: str = "default",
 ) -> pathlib.Path:
     """Creates a package that prints the greeting of its dependency.
 
@@ -211,11 +214,12 @@ def new_package(
         tmp_path: The directory to create the package in.
         dependencies: What `[dependencies]` holds.
         name: The name of the package.
+        preset: The preset of its `[lints]`.
 
     Returns:
         The root of the package.
     """
-    created = sacrist("new", name, cwd=tmp_path)
+    created = sacrist("new", "--preset", preset, name, cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     package = tmp_path / name
     write_main(package, GREET_MAIN)

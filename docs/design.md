@@ -79,9 +79,10 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 - libc++ is checked for a package with the strict preset that has C++, or a
   dependency to build, to compile with it. Clang has to compile and link a program that
   includes `<version>`, which takes the headers, `libc++` and `libc++abi`.
-  Without the preset nothing is checked, even with `stdlib = "libc++"`: what is
-  missing is left for the compiler to report. The error of the check quotes the
-  first mistake of the compiler, and names the packages of Ubuntu 26.04.
+  Without the strict preset nothing is checked, even with `stdlib = "libc++"`:
+  what is missing is left for the compiler to report. The error of the check
+  quotes the first mistake of the compiler, and names the packages of Ubuntu
+  26.04.
 - The record keeps the `libc++.so` and the `libc++abi.so` that Clang finds, as
   it keeps the tools. The headers are not followed. A record without the two
   does not count for a package that is checked for libc++, so a change of
@@ -1130,7 +1131,7 @@ built when a selected package needs them.
   environment that CMake runs in.
 - `[lints]` applies only to the project's sacrist packages. Without a
   `preset`, `warnings` is the whole list, `all` and `extra` by default, and a
-  warning is not an error. See [Strict preset](#strict-preset).
+  warning is not an error. See [Presets](#presets).
 
 ### `sacrist.cmake`
 
@@ -1140,12 +1141,54 @@ generated sources, defines, flags and build steps of its own package. It does no
 fetch dependencies or change global flags. It also runs when the package is used
 as a dependency.
 
+## Presets
+
+`preset` in `[lints]` says how much is asked of a package. There are two, and
+`sacrist new` writes the one that `--preset` names, `"default"` if it names none:
+
+| | `"default"` | `"strict"` |
+| --- | --- | --- |
+| Warnings | `all` and `extra` | [Nearly all those of Clang](#strict-preset) |
+| A warning is an error | No | Yes |
+| Standard library | libstdc++ | libc++ |
+| Exceptions | Yes | No |
+| Hardening, and the sanitizers in `debug` | No | [Yes](#hardening) |
+
+- `"default"` is for any code, such as what exists already or has to use a
+  library that throws. It needs nothing but the tools of the
+  [toolchain check](#toolchain-check). `"strict"` is for new code that is
+  written to pass it. Before, a new package was always strict. That changed by
+  decision of the maintainer on 2027-01-01.
+- `"default"` is the name of how a package without a `preset` is built: the
+  flags are the same, and so are the keys of the caches. To add the line
+  compiles nothing again.
+- With each preset, `warnings` adds to its list: a name switches one more
+  warning on, and a name that starts with `no-` switches one off. The compiler
+  gets the names of the manifest after those of the preset, and the later one
+  wins. Without a preset, `warnings` is the whole list.
+- `everything` and `no-everything` are refused beside each preset: they would
+  replace its list by all that the installed compiler has, or switch it all
+  off. For `"strict"`, that would undo a list that is fixed. That of `"default"`
+  is not, but `warnings` has one meaning beside a preset, and a package that
+  wants to set the whole list does so by leaving `"default"` out.
+- `deny` is false by default with `"default"`, and true with `"strict"`. The
+  manifest can set it with each.
+- The list of `"default"` belongs to no [edition](#strict-preset). It is two
+  names, `all` and `extra`, which are groups that Clang fills: another Clang may
+  have more in them. That an edition never changes is a promise about
+  `"strict"`, where a new warning would be an error and break a package that
+  built. With `"default"` it is only a warning, unless the package sets `deny`.
+- What only a strict package has, such as libc++ and the hardening, goes by
+  whether the preset is `"strict"`, and never by whether there is a preset.
+- An unknown preset is an error that lists the ones there are, in the manifest
+  and in `sacrist new`, which then creates nothing.
+
 ## Strict preset
 
 `preset = "strict"` in `[lints]` turns on a fixed list of compiler warnings, as
 errors, and changes [how the C++ code is built](#how-a-strict-package-is-built).
-It refuses the unsafe code that Clang can find. `sacrist new` writes it, so a
-new package is strict from its first build.
+It refuses the unsafe code that Clang can find. `sacrist new --preset strict`
+writes it, so the package is strict from its first build.
 
 - The list belongs to an edition, which `edition` in `[package]` names. The
   first edition is `"2027"`, and a package without `edition` gets the first
@@ -1154,19 +1197,12 @@ new package is strict from its first build.
 - The list of an edition is fixed. It does not depend on the installed
   compiler, and it has no experimental warnings. A warning that only a newer
   Clang has comes with a new edition.
-- `deny` is true by default with a preset, and can be set to false.
-- `warnings` adds to the list: a name switches one more warning on, and a name
-  that starts with `no-` switches one off. The compiler gets the names of the
-  manifest after those of the preset, and the later one wins. `everything`
-  and `no-everything` are refused beside a preset: they would replace the
-  fixed list by whatever the installed compiler has, or switch it all off.
+- `deny` and `warnings` are as [with each preset](#presets).
 - The sources in `bench/` get `-Wno-global-constructors` after everything else,
   unless `warnings` names `global-constructors`: `BENCHMARK` registers a
   benchmark in a global variable. It was the only warning of the list that the
   macros and the loop of Google Benchmark 1.9.5 gave with Clang 22.1.2.
-- A package without `[lints]`, or without `preset`, is built as before: `all`
-  and `extra`, not as errors.
-- An unknown preset or edition is an error that lists the ones there are.
+- An unknown edition is an error that lists the ones there are.
 - The preset is for the sacrist packages of the project, and only its hardening
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
   warnings are for their `.c` sources too, where those that are about C++ never
@@ -1687,8 +1723,8 @@ with each Clang, and the list of an edition does not.
   `warnings`, of `deny` or of the list now refuses is refused: the object
   that an earlier build left in the cache is never the answer.
 
-The package that `sacrist new` writes builds without a warning under the list
-in every standard that `cxx` accepts.
+The `main.cpp` that `sacrist new` writes is the same with each preset, and
+builds without a warning under the list in every standard that `cxx` accepts.
 
 ### What is left out
 

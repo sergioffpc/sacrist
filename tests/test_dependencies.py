@@ -365,12 +365,13 @@ def test_a_package_without_dependencies_leaves_the_home_alone(
     assert not list(_home().iterdir())
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 @pytest.mark.parametrize("lib_type", ["static", "shared"])
 def test_the_library_and_every_binary_are_linked_to_the_dependency(
-    tmp_path: pathlib.Path, lib_type: str
+    tmp_path: pathlib.Path, lib_type: str, preset: str
 ) -> None:
     greet = _greet(tmp_path)
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     package = tmp_path / "hello"
     with (package / "sacrist.toml").open("a", encoding="utf-8") as file:
@@ -424,22 +425,24 @@ def test_a_header_only_package_has_a_dependency(tmp_path: pathlib.Path) -> None:
     assert built.returncode == 0, built.stderr
 
 
-@pytest.mark.parametrize("preset", [True, False])
+@pytest.mark.parametrize("strict", [True, False])
 def test_the_headers_of_a_dependency_give_no_warnings(
-    tmp_path: pathlib.Path, preset: bool
+    tmp_path: pathlib.Path, strict: bool
 ) -> None:
     greet = _greet(tmp_path)
     _commit(greet, {"include/greet/greet.h": _NOISY_GREET_H})
     package = _new_package(
-        tmp_path, f'greet = {{ git = "{greet}", branch = "main" }}'
+        tmp_path,
+        f'greet = {{ git = "{greet}", branch = "main" }}',
+        preset="strict" if strict else "default",
     )
     main = _MAIN.replace("return 0;", "return greet::Narrow(0L);")
     helpers.write_main(package, main)
-    if not preset:
+    if not strict:
         manifest = package / "sacrist.toml"
         manifest.write_text(
             manifest.read_text(encoding="utf-8").replace(
-                'preset = "strict"', 'warnings = ["everything"]'
+                'preset = "default"', 'warnings = ["everything"]'
             ),
             encoding="utf-8",
         )
@@ -454,10 +457,13 @@ def test_the_headers_of_a_dependency_give_no_warnings(
     helpers.write_main(package, main.replace("greet/greet.h", "own.h"))
     built = helpers.sacrist("build", cwd=package)
     assert "own.h" in built.stderr
-    assert (built.returncode != 0) == preset
+    assert (built.returncode != 0) == strict
 
 
-def test_a_dependency_written_in_c_is_linked(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("preset", ["default", "strict"])
+def test_a_dependency_written_in_c_is_linked(
+    tmp_path: pathlib.Path, preset: str
+) -> None:
     # A project that names no language has C and C++.
     _commit(
         tmp_path / "count",
@@ -477,6 +483,7 @@ def test_a_dependency_written_in_c_is_linked(tmp_path: pathlib.Path) -> None:
         tmp_path,
         f'greet = {{ git = "{greet}", tag = "v1" }}\n'
         f'count = {{ git = "{tmp_path / "count"}", branch = "main" }}',
+        preset=preset,
     )
     helpers.write_main(
         package,

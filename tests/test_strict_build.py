@@ -480,10 +480,12 @@ def test_the_program_of_the_readme_reports_an_error_with_expected(
 
 
 @pytest.mark.parametrize("profile", ["debug", "release"])
-def test_the_package_that_new_writes_runs_with_libcxx_and_without_both(
+def test_the_strict_package_that_new_writes_runs_with_libcxx_and_no_throw(
     tmp_path: pathlib.Path, profile: str
 ) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    created = helpers.sacrist(
+        "new", "--preset", "strict", "hello", cwd=tmp_path
+    )
     assert created.returncode == 0, created.stderr
     package = tmp_path / "hello"
     options = ["--release"] if profile == "release" else []
@@ -495,6 +497,13 @@ def test_the_package_that_new_writes_runs_with_libcxx_and_without_both(
     assert "warning:" not in ran.stderr
     needed = _needed_libraries(package / "build" / profile / "hello")
     assert "[libc++.so" in needed
+    helpers.write_main(
+        package,
+        "int main(int argc, char** argv) { return argc > 1 && *argv[1]; }\n",
+    )
+    unsafe = helpers.sacrist("build", *options, cwd=package)
+    assert unsafe.returncode != 0
+    assert "[-Werror,-Wunsafe-buffer-usage]" in unsafe.stderr
     helpers.write_main(package, _THROWS)
     refused = helpers.sacrist("build", *options, cwd=package)
     assert refused.returncode != 0

@@ -4,6 +4,7 @@ import pathlib
 import subprocess
 
 import helpers
+import pytest
 
 # The build of this package has a breakpoint at the line of the comment.
 _MAIN_CPP = """\
@@ -27,19 +28,22 @@ _BREAKPOINT_LINE = 6
 
 
 def _new_package(
-    parent: pathlib.Path, marker: str = "the package"
+    parent: pathlib.Path,
+    marker: str = "the package",
+    preset: str = "default",
 ) -> pathlib.Path:
     """Creates and builds a package whose source carries a marker.
 
     Args:
         parent: The directory to create the package in.
         marker: A text for the comment at the line of the breakpoint.
+        preset: The preset of the package.
 
     Returns:
         The root of the package.
     """
     parent.mkdir(parents=True, exist_ok=True)
-    helpers.sacrist("new", "hello", cwd=parent)
+    helpers.sacrist("new", "--preset", preset, "hello", cwd=parent)
     package = parent / "hello"
     helpers.write_main(package, _MAIN_CPP.replace("{marker}", marker))
     built = helpers.sacrist("build", cwd=package)
@@ -92,10 +96,12 @@ def _source_line(marker: str) -> str:
     )
 
 
+# The sanitizers of a strict package put paths in the objects too.
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_the_debug_information_holds_no_absolute_path_of_the_root(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, preset=preset)
 
     for built in (*_objects(package), _binary(package).read_bytes()):
         # llvm-dwarfdump reads the file from stdin, so that its output does
@@ -157,11 +163,12 @@ def test_lldb_started_elsewhere_shows_the_source_through_a_source_map(
     assert _source_line("the package") in shown, shown
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_the_objects_do_not_depend_on_where_the_package_is(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    first = _new_package(tmp_path / "first")
-    second = _new_package(tmp_path / "a" / "deeper" / "second")
+    first = _new_package(tmp_path / "first", preset=preset)
+    second = _new_package(tmp_path / "a" / "deeper" / "second", preset=preset)
 
     assert _objects(first) == _objects(second)
 
