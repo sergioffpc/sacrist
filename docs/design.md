@@ -165,6 +165,24 @@ my-project/
 - Internal targets carry the package and the kind in their name, as in
   `net.test.roundtrip`.
 
+### The repository of a new package
+
+`sacrist new` runs `git init` in the package, unless `--vcs none` is given:
+
+- There is no first commit, and nothing is staged. The user decides what goes
+  in it, and a commit needs a name and an email that may not be configured.
+- The name of the first branch, the object format and the template come from
+  the git configuration of the user. sacrist sets none of them.
+- Inside an existing repository no other is created, even if git refuses to
+  read the one that is there. Only the directory counts: `GIT_DIR` and the
+  other variables that a git hook sets, which name another repository, are
+  ignored.
+- Without git, or when it fails, the package is created and a warning says why
+  it has no repository. `sacrist new` needs git for nothing else, so this is
+  not an error.
+- `.gitignore` is written in every case: it is useful if the user creates the
+  repository later.
+
 ## Manifest
 
 The example shows the fields that are decided. The README specifies the tables
