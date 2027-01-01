@@ -26,14 +26,16 @@ The devcontainer has every tool. Run the tests, the type checker and the linter
 with uv, which creates the virtual environment on first use:
 
 ```sh
-uv run pytest
+uv run pytest -n auto
 uv run mypy
 uv run ruff check
 uv run ruff format --check
 ```
 
 The tests are end-to-end: they run the `sacrist` command line on packages
-created in temporary directories, and build them with the real toolchain.
+created in temporary directories, and build them with the real toolchain. That
+takes about a second for each test, so `-n auto` runs as many at a time as the
+machine has cores. Leave it out to run a single file or to debug a test.
 
 In the devcontainer, `sacrist` is in `PATH` and runs the code of the checkout
 that the container was created with, from any directory: a change to the code
