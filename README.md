@@ -205,14 +205,20 @@ the package is created without a repository, and a warning says why.
 | `sacrist new <name>` | Creates the package `<name>` in a new directory of that name, with a git repository |
 | `sacrist new --vcs none <name>` | Creates it without a git repository |
 | `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
-| `sacrist build --release` | Builds them optimized, in `build/release/` |
+| `sacrist build --release`, `sacrist build -r` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |
-| `sacrist run -- a b` | Passes whatever follows `--` to the program |
+| `sacrist run a b` | Passes `a b` to the program |
+| `sacrist run -- --help` | Passes whatever follows `--`. It is needed when the first argument starts with `-` |
 | `sacrist run --release` | Builds in release, then runs the binary |
 | `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
+
+The options of sacrist come before the first argument of the program, and
+whatever comes after it is for the program. `--verbose` and `--locked` may come
+before the command too, as in `sacrist -v build`. The name of an option cannot
+be cut: `--rel` is an error.
 
 `build` and `run` work from the package root and from any directory below it.
 `run` returns the exit code of the program. A command that fails prints lines
