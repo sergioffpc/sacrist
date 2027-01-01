@@ -33,15 +33,15 @@ def _main(text: str) -> str:
 
 
 def _new_package(tmp_path: pathlib.Path, name: str = "hello") -> pathlib.Path:
-    """Creates a package whose binary says its name.
+    """Writes a package with one source, a binary that says its name.
 
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
     package = tmp_path / name
-    helpers.write_main(package, _main(f"binary {name}"))
+    manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
+    helpers.write(package, "sacrist.toml", f'{manifest}edition = "2027"\n')
+    helpers.write(package, "src/main.cpp", _main(f"binary {name}"))
     return package
 
 
@@ -67,9 +67,10 @@ def _linked(stderr: str) -> set[str]:
 def test_a_package_may_have_a_name_that_ninja_uses(
     tmp_path: pathlib.Path, name: str
 ) -> None:
-    package = _new_package(tmp_path, name)
+    created = helpers.sacrist("new", name, cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
 
-    assert _sacrist(package, "run").stdout == f"binary {name}\n"
+    assert _sacrist(tmp_path / name, "run").stdout == "Hello, world!\n"
 
 
 def test_every_command_works_in_a_package_with_a_name_that_ninja_uses(
