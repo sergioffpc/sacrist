@@ -959,6 +959,10 @@ a copy of it as `sacrist-timing.html`. `timings.py` makes the report from:
 - what sacrist measures by itself: the sources and the build of each dependency,
   and CMake;
 - `.ninja_log`, which has the start and the end of each command;
+- `ninja -t compdb`, for the source of each object. `compile_commands.json` only
+  says which files are sources: CMake 3.25 does not write the object there, and
+  the command that it writes cannot be split when the name of a source has a
+  quote;
 - what Clang writes beside each object with `-ftime-trace`: the front end, the
   back end, and each header and template that took more than half a millisecond;
 - `ninja -t deps`, for the number of sources of each header. The trace would

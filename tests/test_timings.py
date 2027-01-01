@@ -35,6 +35,23 @@ inline int Height() { return Tower<20>().floor; }
 # Too small for the trace of Clang, which only lists what takes long.
 _TINY_H = "#pragma once\n"
 
+# Leaves `output` out of the `compile_commands.json` that CMake wrote, as the
+# oldest CMake that sacrist supports does. Its arguments are those of CMake.
+_OLD_COMPILE_COMMANDS = """\
+import json
+import pathlib
+import sys
+
+if "-B" in sys.argv:
+    build_dir = pathlib.Path(sys.argv[sys.argv.index("-B") + 1])
+    file = build_dir / "compile_commands.json"
+    if file.is_file():
+        commands = json.loads(file.read_text(encoding="utf-8"))
+        for command in commands:
+            command.pop("output", None)
+        file.write_text(json.dumps(commands), encoding="utf-8")
+"""
+
 _SAVED = re.compile(r"timing report saved to (.+)\n")
 
 
@@ -197,6 +214,70 @@ def test_the_report_lists_what_was_compiled_and_linked(
     assert float(starts["hello"].removesuffix(" s")) > float(
         starts["src/main.cpp"].removesuffix(" s")
     )
+
+
+@pytest.mark.parametrize("options", [(), ("--release",)])
+@pytest.mark.parametrize("preset", ["default", "strict"])
+def test_the_report_needs_only_what_the_oldest_cmake_writes(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    preset: str,
+    options: tuple[str, ...],
+) -> None:
+    helpers.greet(tmp_path)
+    package = helpers.new_package(
+        tmp_path, 'greet = { git = "../greet", tag = "v1" }', preset=preset
+    )
+    helpers.write(
+        package,
+        'src/it\'s a "c".c',
+        "int C(void);\nint C(void) { return 2; }\n",
+    )
+    helpers.write(
+        package,
+        'src/it\'s a "cpp".cpp',
+        "int Cpp();\nint Cpp() { return 2; }\n",
+    )
+    # Both binaries have extra.cpp, and only one takes its `main`.
+    helpers.write(
+        package, "src/bin/tool/main.cpp", "int main() { return 0; }\n"
+    )
+    helpers.write(
+        package,
+        "src/bin/tool/extra.cpp",
+        "[[gnu::weak]] int main() { return 0; }\n",
+    )
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(
+            '\n[[bin]]\nname = "extra"\npath = "src/bin/tool/extra.cpp"\n'
+        )
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    old = tmp_path / "old.py"
+    old.write_text(_OLD_COMPILE_COMMANDS, encoding="utf-8")
+    helpers.script(
+        programs / "cmake",
+        f'"{helpers.real("cmake")}" "$@" && '
+        f'exec "{sys.executable}" "{old}" "$@"',
+    )
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+
+    report = _time(package, *options)
+
+    _, *files = report.tables["files"]
+    assert sorted((name, kind) for name, kind, *_ in files) == [
+        ("extra", "Link"),
+        ("hello", "Link"),
+        ("libhello.a", "Link"),
+        ("src/bin/tool/extra.cpp", "Compile"),
+        ("src/bin/tool/extra.cpp", "Compile"),
+        ("src/bin/tool/main.cpp", "Compile"),
+        ('src/it\'s a "c".c', "Compile"),
+        ('src/it\'s a "cpp".cpp', "Compile"),
+        ("src/main.cpp", "Compile"),
+        ("tool", "Link"),
+    ]
+    assert list(report.column("dependencies", "Build")) == ["greet"]
 
 
 def test_the_report_lists_headers_and_templates_of_all_the_sources(

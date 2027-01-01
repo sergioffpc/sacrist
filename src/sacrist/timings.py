@@ -165,7 +165,7 @@ class Recording:
             start: When Ninja started.
             environment: The environment to run Ninja in.
         """
-        sources = _sources(build_dir)
+        sources = _sources(build_dir, environment)
         for output, began, ended in _ninja_log(build_dir):
             path = build_dir / output
             source = sources.get(path)
@@ -337,16 +337,37 @@ class Recording:
         return dependencies + files + headers + templates
 
 
-def _sources(build_dir: pathlib.Path) -> dict[pathlib.Path, pathlib.Path]:
-    """Returns the source of each object that a build makes."""
+def _sources(
+    build_dir: pathlib.Path, environment: Mapping[str, str]
+) -> dict[pathlib.Path, pathlib.Path]:
+    """Returns the source of each object that a build makes.
+
+    Args:
+        build_dir: The build directory of CMake.
+        environment: The environment to run Ninja in.
+    """
     file = build_dir / "compile_commands.json"
     # CMake does not write it for a package with nothing to compile.
-    commands = (
-        json.loads(file.read_text(encoding="utf-8")) if file.is_file() else []
+    if not file.is_file():
+        return {}
+    # An old CMake does not write the objects there. Ninja knows them, but not
+    # which of its commands compile.
+    commands = json.loads(file.read_text(encoding="utf-8"))
+    sources = {build_dir / command["file"] for command in commands}
+    edges = json.loads(
+        subprocess.run(
+            ["ninja", "-t", "compdb"],
+            check=True,
+            cwd=build_dir,
+            env=environment,
+            capture_output=True,
+            encoding="utf-8",
+        ).stdout
     )
     return {
-        build_dir / command["output"]: pathlib.Path(command["file"])
-        for command in commands
+        build_dir / edge["output"]: build_dir / edge["file"]
+        for edge in edges
+        if build_dir / edge["file"] in sources
     }
 
 
