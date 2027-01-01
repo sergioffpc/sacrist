@@ -41,8 +41,8 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | git, for dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
-- The check runs before `build` and `run` generate anything. Commands that do
-  not build, such as `new`, do not need the tools.
+- The check runs before `build`, `run` and `test` generate anything. Commands
+  that do not build, such as `new`, do not need the tools.
 - The version of each tool is read from the output of its `--version`. A
   compiler whose output does not say `clang version` is not Clang.
 - Clang is asked for the linker, with `-print-prog-name=ld.lld`, because that is
@@ -51,9 +51,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   `ld` would be a fifth tool, needed only at configure time.
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
-- The C compiler is only looked for when the package has a `.c` source or a
-  dependency to build, which may have one, or `CC` is set. A wrong `CC` is an
-  error even when nothing is compiled as C.
+- The C compiler is only looked for when the package has a `.c` source, a
+  dependency or a dev-dependency, which may have one, or `CC` is set. Tests and
+  dev-dependencies count for every command, `build` included: a C compiler that
+  comes and goes would have the package built from scratch each time. A wrong
+  `CC` is an error even when nothing is compiled as C.
 - git is only looked for when the package has a dependency or a dev-dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
@@ -170,7 +172,8 @@ my-project/
   package name becomes `_` in the directory.
 - Two sacrist packages in the graph with the same header path are an error.
 - Internal targets carry the package and the kind in their name, as in
-  `net.test.roundtrip`.
+  `net.test.roundtrip`. That of the unit tests is `net.test`, and so is the name
+  of their binary: no other binary can have a `.` in its name.
 
 ### The repository of a new package
 
@@ -422,7 +425,8 @@ recipe in the whole graph.
   `EXPORT_NO_SYSTEM`.
 - The library of the package and each of its binaries are linked to all of
   `[dependencies]`. A library with no sources is not: whatever uses its headers
-  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks).
+  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks): only
+  the tests and the benchmarks are, each to those with its purpose in `for`.
 
 ### Isolated builds
 
@@ -981,6 +985,15 @@ new package is strict from its first build.
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
   warnings are for their `.c` sources too, where those that are about C++ never
   fire.
+- In the unit tests, `global-constructors` is off, and every other warning of
+  the list is on. `TEST` and the macros like it register a test in a global
+  object, so a test cannot avoid the warning. It is the only one in the way:
+  with GoogleTest 1.17.0, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`,
+  `MOCK_METHOD`, `EXPECT_CALL` and `EXPECT_DEATH` compile with the others, in
+  both profiles. The flag goes to the target of the tests, after those of the
+  preset, so the library and the binaries keep the warning. If `warnings` has
+  `global-constructors`, the tests do not get the flag: what the manifest names
+  wins over the preset there too.
 - The preset hardens the build, so that what the warnings cannot refuse stops
   the program. See [Hardening](#hardening).
 
@@ -1544,7 +1557,37 @@ before C++20 does not have.
   in both tables is an error: it has one revision, and the second entry could
   only differ in `targets`.
 - All `src/**/*_test.cpp` form one binary per package, with access to the private
-  headers. The tests in `tests/` only see `include/`.
+  headers. The tests in `tests/` only see `include/`. The other extensions of a
+  source count too, and a source that a `[[bin]]` names is a binary and not a
+  test.
+- `sacrist test` builds the unit tests and what they need: the library, the
+  `[dependencies]` and the dev-dependencies for `test`. It does not build the
+  binaries, and `build` and `run` do not build the tests. A package without any
+  is told so, and nothing is built. In a package with nothing but tests, `test`
+  works, and `build` says that there is nothing to build.
+- The tests are in the same generated project as the library and the binaries,
+  as a target outside of `all`, so no command compiles again what another one
+  did.
+- The tests and the `find_package` of their dev-dependencies have a directory of
+  their own in that project, added last. The config of a CMake package may set
+  include directories, definitions or options for the whole directory that it is
+  in, and would otherwise change the library and the binaries, and only after a
+  `test`. For the same reason, the project starts by forgetting where CMake
+  found a dev-dependency the last time: a library of `[dependencies]` may look
+  for it.
+- clangd needs the tests in the project after `build` and `run` too, and their
+  dev-dependencies are not built then. `test` records, in
+  `build/<profile>/.cmake/tests.json`, the CMake packages that the tests were
+  configured with and, for each dependency, what the manifest says of it and its
+  commit. `build` and `run` keep the tests in the project while all of that is
+  the same and the packages are there, and leave them out otherwise. So a dev-dependency that does not build, or that lacks a target,
+  only makes `test` fail.
+- The tests run in the root of the package, so that they find their data, and
+  the relative path of a failure is right. A test may crash, so sacrist does not
+  hand over to the binary as `run` does: it waits, reports the status or the
+  signal, and ends with status 1, as it does when a build fails. After an
+  interruption from the keyboard, which the tests get too, it waits for them to
+  end, as long as that takes, and ends by the same signal.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
 - Binaries run one by one, without CTest, and all of them run even if one fails.

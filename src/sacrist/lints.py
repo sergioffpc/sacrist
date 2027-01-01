@@ -21,6 +21,9 @@ _EVERYTHING = re.compile(r"(no-)?everything")
 # The warnings of a package that sets neither a preset nor a list.
 _DEFAULT_WARNINGS = ("all", "extra")
 
+# The warning about a global variable that runs code when the program starts.
+_GLOBAL_CONSTRUCTORS = "global-constructors"
+
 # The keys of the `[lints]` table.
 KEYS = {
     "preset": manifest.choice_key(*editions.PRESETS),
@@ -64,6 +67,17 @@ class Lints:
         """The other flags of the compiler, in the order of the manifest."""
         flags = tuple(f"-W{name}" for name in self.warnings)
         return (*flags, "-Werror") if self.deny else flags
+
+    @property
+    def registering_flags(self) -> tuple[str, ...]:
+        """What code that registers itself gets after all the other flags.
+
+        The macro of a test registers it in a global variable, which the
+        preset would refuse. What the manifest names still wins.
+        """
+        if not self.strict or _GLOBAL_CONSTRUCTORS in self.warnings:
+            return ()
+        return (f"-Wno-{_GLOBAL_CONSTRUCTORS}",)
 
 
 def from_manifest(table: manifest.Table, edition: str) -> Lints:

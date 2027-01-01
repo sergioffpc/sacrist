@@ -16,6 +16,7 @@ from sacrist import manifest as manifest_lib
 from sacrist import new
 from sacrist import package as package_lib
 from sacrist import profiles
+from sacrist import unit_tests
 from sacrist import usage
 
 # The seconds of each unit of an age. Minutes are of no use here, and `m` could
@@ -80,6 +81,20 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
             sys.stderr.flush()
             os.execv(binary, [str(binary), *program_args])
+        elif args.command == "test":
+            package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            if not unit_tests.find(package):
+                unit_tests.say_none()
+                return 0
+            outputs = build_lib.build(
+                package,
+                args.profile,
+                binaries,
+                args.locked,
+                args.verbose,
+                package_lib.Purpose.TEST,
+            )
+            unit_tests.run(package, outputs[unit_tests.binary_name(package)])
         elif args.command == "clean":
             package, manifest = package_lib.read_package(pathlib.Path.cwd())
             manifest.check()
@@ -169,6 +184,11 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     )
     program_args.required = False
     _add_options(run_parser, has_bin=True)
+
+    test_parser = command(
+        "test", "[OPTIONS]", "Build the package and run its unit tests"
+    )
+    _add_options(test_parser)
 
     clean_parser = command(
         "clean", "[OPTIONS]", "Delete the build directory of the package"

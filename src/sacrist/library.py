@@ -43,27 +43,55 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
     src = package.root / "src"
     declared = {binary.path for binary in package.bins}
     sources = []
-    for path in sorted(src.rglob("*")):
-        relative = path.relative_to(src)
-        if any(part.startswith(".") for part in relative.parts):
-            continue
-        if not path.is_file():
-            continue
-        if path.suffix == ".cppm":
-            raise errors.SacristError(
-                f"{path.relative_to(package.root).as_posix()}: "
-                "C++ modules are not supported"
-            )
+    for path in files(src):
+        refuse_module(package, path)
         if (
             path.suffix in SOURCE_SUFFIXES
             and path != package.main
             and path not in declared
-            and relative.parts[0] != "bin"
+            and path.relative_to(src).parts[0] != "bin"
             and not path.stem.endswith("_test")
         ):
             check_path(path.relative_to(package.root).as_posix())
             sources.append(path)
     return sources
+
+
+def files(directory: pathlib.Path) -> list[pathlib.Path]:
+    """Returns the files in a directory and below, without the hidden ones.
+
+    Args:
+        directory: The directory, which may not exist.
+
+    Returns:
+        The files, in a stable order. None is hidden, nor is in a directory
+        that is.
+    """
+    return [
+        path
+        for path in sorted(directory.rglob("*"))
+        if not any(
+            part.startswith(".") for part in path.relative_to(directory).parts
+        )
+        and path.is_file()
+    ]
+
+
+def refuse_module(package: package_lib.Package, path: pathlib.Path) -> None:
+    """Checks that a file of a package is not a C++ module.
+
+    Args:
+        package: The package.
+        path: The path of the file.
+
+    Raises:
+        errors.SacristError: The file is a C++ module.
+    """
+    if path.suffix == ".cppm":
+        raise errors.SacristError(
+            f"{path.relative_to(package.root).as_posix()}: "
+            "C++ modules are not supported"
+        )
 
 
 def has_c(sources: list[pathlib.Path]) -> bool:

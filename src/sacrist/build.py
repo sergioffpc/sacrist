@@ -19,6 +19,7 @@ from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import toolchain as toolchain_lib
+from sacrist import unit_tests
 
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
@@ -78,8 +79,12 @@ def build(
     binaries: list[binaries_lib.Binary],
     locked: bool,
     verbose: bool,
+    purpose: package_lib.Purpose | None = None,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
+
+    With `TEST` as the purpose, it builds the unit tests and what they need
+    instead.
 
     The dependencies of the package are cloned and built first.
 
@@ -96,10 +101,14 @@ def build(
             change.
         verbose: Whether to show the commands of git, CMake, the compiler
             and the linker, and all that they print.
+        purpose: `TEST` to build the unit tests, which the package must have,
+            or None for the library and the binaries. Nothing is built for
+            `BENCH` yet.
 
     Returns:
-        The path of each binary, by its name. Empty if the package is a
-        library alone.
+        The path of each binary, by its name, with that of the unit tests, if
+        there are any. Empty if the package is a library alone. Only what was
+        asked for is sure to be there.
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
@@ -109,7 +118,9 @@ def build(
             or CMake or the compiler failed.
     """
     sources = library.find_sources(package)
-    if not (binaries or sources or library.has_headers(package)):
+    tests = unit_tests.find(package)
+    testing = purpose is package_lib.Purpose.TEST
+    if not (testing or binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
             "do other binaries, library sources in src/ or headers in "
@@ -126,15 +137,17 @@ def build(
     toolchain = toolchain_lib.check(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
-        # A dependency may have sources of either language.
-        needs_c=library.has_c(sources)
+        # A dependency may have sources of either language. The tests count
+        # for every command: a C compiler that only some of them need would
+        # have the package built from scratch after the others.
+        needs_c=library.has_c([*sources, *tests])
         or binaries_lib.has_c(binaries)
-        or bool(package.dependencies),
+        or bool(package.all_dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
         and (
-            library.has_cxx(sources)
+            library.has_cxx([*sources, *tests])
             or binaries_lib.has_cxx(binaries)
-            or bool(package.dependencies)
+            or bool(package.all_dependencies)
         ),
         needs_git=bool(package.all_dependencies),
     )
@@ -157,7 +170,19 @@ def build(
         project_dir / "CMakeLists.txt",
         locked,
         verbose,
+        purpose,
     )
+    tests_record = output_dir / ".cmake" / "tests.json"
+    # What the project finds for the tests, or None for one without them.
+    for_tests = (
+        packages
+        if testing
+        else unit_tests.recall(package, tests, packages, tests_record)
+    )
+    if for_tests is not None:
+        packages = for_tests
+    own = {each.name: packages[each.name] for each in package.dependencies}
+    dev = {name: packages[name] for name in packages if name not in own}
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
         c_flags=cmake.quoted(_PROFILE_FLAGS[profile]),
@@ -180,12 +205,22 @@ def build(
             )
         ),
     )
-    cmakelists += dependencies.cmake(package, packages)
+    cmakelists += dependencies.cmake(package, own)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
+    if for_tests is not None:
+        cmakelists += _in_own_directory(
+            project_dir,
+            "tests",
+            dependencies.cmake(package, dev)
+            + unit_tests.cmake(package, tests, toolchain.cc),
+        )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
-    outputs = {binary.name: output_dir / binary.name for binary in binaries}
+    names = [binary.name for binary in binaries]
+    if tests:
+        names.append(unit_tests.binary_name(package))
+    outputs = {name: output_dir / name for name in names}
     library_name = library.output_name(package, sources)
     _remove_stale_outputs(
         output_dir, {*outputs, *([library_name] if library_name else [])}
@@ -199,7 +234,7 @@ def build(
     # dependencies, it does that before the build: a target that one of them
     # lacks is an error of sacrist, and not of CMake.
     is_configured = (build_dir / "build.ninja").is_file()
-    if package.dependencies or not is_configured:
+    if packages or not is_configured:
         output = process.output_of_failure(
             ["cmake", "--build", build_dir, "--target", "build.ninja"]
             if is_configured
@@ -215,6 +250,9 @@ def build(
             sys.stderr.write(output)
             raise errors.SacristError("CMake could not configure the project")
 
+    if testing:
+        unit_tests.remember(package, packages, tests_record)
+
     # Linked before the build, so that clangd works on code that does not
     # compile yet.
     _link_compile_commands(package.root, build_dir / _COMPILE_COMMANDS)
@@ -222,6 +260,8 @@ def build(
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
     command: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
+    if testing:
+        command += ["--target", unit_tests.binary_name(package)]
     if verbose:
         command.append("--verbose")
         process.show(command)
@@ -315,6 +355,32 @@ def _remove_stale_outputs(output_dir: pathlib.Path, produced: set[str]) -> None:
         record.write_text(
             "".join(f"{name}\n" for name in sorted(produced)), encoding="utf-8"
         )
+
+
+def _in_own_directory(
+    project_dir: pathlib.Path, name: str, commands: str
+) -> str:
+    """Gives CMake commands a directory of their own in the generated project.
+
+    What the directory finds and sets is not seen outside of it, whatever a
+    CMake package does in there. Its targets are only built when they are asked
+    for. It gets the flags and the targets that come before it.
+
+    Args:
+        project_dir: The directory of the generated project, which exists.
+        name: The name of the directory.
+        commands: The commands.
+
+    Returns:
+        The command that adds the directory to the project.
+    """
+    directory = project_dir / name
+    directory.mkdir(exist_ok=True)
+    _write_if_changed(
+        directory / "CMakeLists.txt",
+        f"# Generated by sacrist. Do not edit.\n{commands}",
+    )
+    return f"\nadd_subdirectory({name} EXCLUDE_FROM_ALL)\n"
 
 
 def _is_strict_with_libcxx(package: package_lib.Package) -> bool:
