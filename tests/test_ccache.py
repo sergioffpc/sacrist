@@ -707,7 +707,7 @@ def test_a_release_build_in_a_second_checkout_comes_from_the_cache(
 
     assert _stats() == {"hits": len(objects), "misses": 0}
     assert printed == _HELLO
-    assert not (second / "build" / "dev").exists()
+    assert not (second / "build" / "debug").exists()
     # What came from the cache is what the second checkout would have built.
     from_the_cache = _objects(second)
     shutil.rmtree(second / "build")
@@ -720,14 +720,14 @@ def test_the_profiles_do_not_get_the_objects_of_each_other(
 ) -> None:
     env = _environment(path_with_ccache)
     package = _new_package(tmp_path)
-    # `release` defines NDEBUG and `dev` does not.
+    # `release` defines NDEBUG and `debug` does not.
     helpers.write_main(
         package,
         "#include <iostream>\n"
         "\n"
         "int main() {\n"
         "#ifndef NDEBUG\n"
-        '  std::cout << "dev\\n";\n'
+        '  std::cout << "debug\\n";\n'
         "#else\n"
         '  std::cout << "release\\n";\n'
         "#endif\n"
@@ -735,7 +735,7 @@ def test_the_profiles_do_not_get_the_objects_of_each_other(
         "}\n",
     )
 
-    assert _run(package, env) == "dev\n"
+    assert _run(package, env) == "debug\n"
     assert _run(package, env, "--release") == "release\n"
     assert _stats() == {"hits": 0, "misses": 2}
 
@@ -743,7 +743,7 @@ def test_the_profiles_do_not_get_the_objects_of_each_other(
     _zero_stats()
 
     assert _run(package, env, "--release") == "release\n"
-    assert _run(package, env) == "dev\n"
+    assert _run(package, env) == "debug\n"
     assert _stats() == {"hits": 2, "misses": 0}
 
 
@@ -910,7 +910,7 @@ def test_a_change_of_the_warnings_is_not_answered_from_the_cache(
     (package / "src" / "main.cpp").touch()
     _zero_stats()
     compiled = subprocess.run(
-        ["ninja", "-C", package / "build" / "dev" / ".cmake" / "build"],
+        ["ninja", "-C", package / "build" / "debug" / ".cmake" / "build"],
         env=env,
         check=False,
         capture_output=True,
@@ -1015,7 +1015,7 @@ def test_a_source_that_the_warnings_now_refuse_is_not_taken_from_the_cache(
     response.write_text(
         written_by_sacrist + "-Wno-conversion\n", encoding="utf-8"
     )
-    build_dir = package / "build" / "dev" / ".cmake" / "build"
+    build_dir = package / "build" / "debug" / ".cmake" / "build"
     ninja = ["ninja", "-C", str(build_dir)]
     without = subprocess.run(
         ninja, env=env, check=False, capture_output=True, text=True

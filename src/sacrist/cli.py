@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
             dest="profile",
             action="store_const",
             const=profiles.Profile.RELEASE,
-            default=profiles.Profile.DEV,
+            default=profiles.Profile.DEBUG,
             help="build in the release profile, optimized and with NDEBUG",
         )
     args = parser.parse_args(argv)

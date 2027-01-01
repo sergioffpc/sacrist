@@ -8,7 +8,7 @@ from sacrist import manifest as manifest_lib
 class Profile(enum.Enum):
     """A built-in profile. The value names its directory below `build/`."""
 
-    DEV = "dev"
+    DEBUG = "debug"
     RELEASE = "release"
 
 
