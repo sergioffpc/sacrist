@@ -142,6 +142,11 @@ def _new_package(
     return package
 
 
+def _unlock(package: pathlib.Path) -> None:
+    """Has the next build of a package take the last commit of a branch."""
+    (package / "sacrist.lock").unlink()
+
+
 def test_a_package_uses_a_library_from_a_tag(tmp_path: pathlib.Path) -> None:
     greet = _greet(tmp_path)
     _commit(greet, {"greet.cpp": _greet_cpp("not tagged")})
@@ -182,6 +187,7 @@ def test_a_package_follows_a_branch(tmp_path: pathlib.Path) -> None:
 
     _git(greet, "switch", "next/one")
     _commit(greet, {"greet.cpp": _greet_cpp("newer")})
+    _unlock(package)
     assert _run(package) == "newer\n"
 
 
@@ -756,6 +762,7 @@ def test_the_git_configuration_of_the_user_does_not_break_a_clone(
     _commit(greet, {"greet.cpp": _greet_cpp("newer")})
     _git(greet, "tag", "v2")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    _unlock(package)
     assert _run(package) == "newer\n"
     for tag, greeting in (("v2", "newer\n"), ("v1", "one\n")):
         _set_dependencies(
@@ -1033,6 +1040,7 @@ def test_a_library_that_does_not_build_names_the_dependency(
     )
 
     _commit(greet, {"CMakeLists.txt": 'message(FATAL_ERROR "no CMake today")'})
+    _unlock(package)
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 1
     assert "no CMake today" in built.stderr
@@ -1066,10 +1074,12 @@ def test_a_library_that_installs_no_cmake_package_needs_a_recipe(
     # The CMake package has another name.
     another = _CMAKELISTS.replace("greet-config", "salute-config")
     _commit(greet, {"CMakeLists.txt": another})
+    _unlock(package)
     assert _errors(package) == [no_package]
 
     _git(greet, "rm", "CMakeLists.txt")
     _commit(greet, {})
+    _unlock(package)
     assert _errors(package) == [
         f"dependency greet: the library has no CMakeLists.txt, {recipe}"
     ]

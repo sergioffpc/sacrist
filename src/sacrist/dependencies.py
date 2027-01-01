@@ -9,6 +9,7 @@ Everything is kept in the directory that `home` returns:
 """
 
 from collections.abc import Callable
+import dataclasses
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from typing import Any
 from sacrist import cmake as cmake_lib
 from sacrist import errors, profiles
 from sacrist import git as git_lib
+from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
@@ -132,12 +134,17 @@ def build(
     toolchain: toolchain_lib.Toolchain,
     profile_flags: str,
     cxx_flags: tuple[str, ...],
+    locked: bool,
 ) -> dict[str, pathlib.Path]:
     """Clones and builds the dependencies of a package.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
     fail.
+
+    The commits come from the lockfile of the package, which is written if
+    the manifest asks for something else by now. That is done once every
+    commit is known, and before any library is built.
 
     Args:
         package: The package.
@@ -147,6 +154,7 @@ def build(
         profile_flags: The compiler flags of the profile, for C++ and C.
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
+        locked: Whether to fail if the lockfile needs to change.
 
     Returns:
         The directory of the CMake package of each dependency, by the name
@@ -156,9 +164,14 @@ def build(
         errors.SacristError: A dependency cannot be cloned or built, or
             installs no CMake package, and the message names it. So it is
             when there is no directory to keep the dependencies in, as
-            `home` says.
+            `home` says, and when the lockfile cannot be used or, with
+            `locked`, needs to change.
     """
+    lockfile = lockfile_lib.Lockfile(package.root)
+    if locked:
+        lockfile.check(package.dependencies)
     if not package.dependencies:
+        lockfile.update((), {})
         return {}
     directory = home()
     environment = {
@@ -172,10 +185,25 @@ def build(
     arguments = _configure_arguments(
         package, profile, toolchain, profile_flags, cxx_flags
     )
+    sources = {
+        dependency.name: _checkout(
+            dependency,
+            lockfile.commit(dependency),
+            package.root,
+            directory / "git",
+            environment,
+        )
+        for dependency in package.dependencies
+    }
+    # The directory of the sources has the name of their commit.
+    lockfile.update(
+        package.dependencies,
+        {name: path.name for name, path in sources.items()},
+    )
     return {
         dependency.name: _build(
             dependency,
-            _checkout(dependency, package.root, directory / "git", environment),
+            sources[dependency.name],
             directory / "build",
             arguments,
             _compilers(toolchain),
@@ -345,6 +373,7 @@ def _defined_libraries(
 
 def _checkout(
     dependency: package_lib.Dependency,
+    locked: str | None,
     root: pathlib.Path,
     clones: pathlib.Path,
     environment: dict[str, str],
@@ -353,21 +382,24 @@ def _checkout(
 
     A repository is cloned once. Each commit that is asked for has a
     directory of its own, so that two projects can use different ones. A tag
-    or a commit that the clone has is not looked for again, and a branch is
-    fetched each time.
+    or a commit that the clone has is not looked for again, and a branch that
+    is not locked is fetched each time.
 
     Args:
         dependency: The dependency.
+        locked: The commit that the lockfile has for it, if any, which is
+            used in place of what the manifest asks for.
         root: The root of the package, which a relative path starts from.
         clones: The directory of the clones.
         environment: The environment to run git in.
 
     Returns:
-        The directory of the sources.
+        The directory of the sources, named after the whole hash of their
+        commit.
 
     Raises:
         errors.SacristError: git failed, or the repository does not have
-            what the manifest asks for.
+            what the manifest asks for or the commit of the lockfile.
     """
 
     def git(problem: str, *arguments: str | pathlib.Path) -> None:
@@ -381,6 +413,13 @@ def _checkout(
     asked = (
         f"the {dependency.kind.value} {manifest_lib.show(dependency.reference)}"
     )
+    if locked is not None:
+        if (entry / locked).is_dir():
+            return entry / locked
+        asked = f"the commit {locked} of {lockfile_lib.NAME}"
+        dependency = dataclasses.replace(
+            dependency, kind=package_lib.ReferenceKind.REV, reference=locked
+        )
 
     commit = None
     if not repository.is_dir():
@@ -409,8 +448,33 @@ def _checkout(
             *(url, *refspecs),
         )
         commit = _commit(dependency, repository, environment)
-    if commit is None:
-        raise _error(dependency, f"the repository does not have {asked}")
+    if commit is None and locked is not None:
+        # A branch that was rewritten leaves a commit in no branch and no tag.
+        # Many servers still give it to whoever names it.
+        refspec = f"{locked}:refs/sacrist/commits/{locked}"
+        fetch = ("fetch", "--no-auto-gc", url, refspec)
+        _output_of_failure(
+            _git_command(_git_dir(repository), *fetch), environment
+        )
+        commit = _commit(dependency, repository, environment)
+    # A tag has a hash too, which is not that of its commit.
+    if commit is None or locked not in (None, commit):
+        problem = f"the repository does not have {asked}"
+        if locked is not None:
+            problem += (
+                f": remove the [[package]] of {dependency.name} from the file "
+                "to lock it again"
+            )
+        raise _error(dependency, problem)
+    if not package_lib.is_commit_of(
+        dependency.kind, dependency.reference, commit
+    ):
+        # The hash is that of a tag, or it is the name of a branch or a tag.
+        raise _error(
+            dependency,
+            f"{asked} is not the hash of the commit that it names, which is "
+            f"{commit}: set rev to that one",
+        )
 
     def check_out(path: pathlib.Path) -> None:
         problem = f"could not check out {asked}"

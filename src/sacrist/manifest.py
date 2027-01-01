@@ -303,8 +303,8 @@ class Manifest:
                 [f"{path}: the file is not UTF-8 text"]
             ) from error
         try:
-            self._values = _parsed(text)
-        except _TomlError as error:
+            self._values = parsed(text, "manifest")
+        except TomlError as error:
             raise ManifestError([f"{path}{error}"]) from error
 
     def table(
@@ -489,27 +489,28 @@ class Manifest:
             )
 
 
-class _TomlError(Exception):
+class TomlError(Exception):
     """Text that is not TOML: where the mistake is, and what it is."""
 
 
-def _parsed(text: str) -> dict[str, Any]:
-    """Parses the text of a manifest.
+def parsed(text: str, kind: str) -> dict[str, Any]:
+    """Parses the text of a manifest or of a lockfile.
 
     Args:
         text: The text.
+        kind: What the file is, as an error names it.
 
     Returns:
-        What the manifest holds.
+        What the file holds.
 
     Raises:
-        _TomlError: The text is not TOML that can be read. The message
-            is what follows the path of the manifest in an error.
+        TomlError: The text is not TOML that can be read. The message
+            is what follows the path of the file in an error.
     """
     if text.startswith("\ufeff"):
-        raise _TomlError(
-            ":1:1: the file starts with a byte order mark, which a "
-            "manifest must not have"
+        raise TomlError(
+            f":1:1: the file starts with a byte order mark, which a {kind} "
+            "must not have"
         )
     try:
         return tomllib.loads(text)
@@ -524,9 +525,9 @@ def _parsed(text: str) -> dict[str, Any]:
             message = message.removesuffix(_AT_THE_END)
             where = ": at the end of the file"
         message = message[:200] + _cut_mark(len(message), 200)
-        raise _TomlError(f"{where}: invalid TOML: {message}") from error
+        raise TomlError(f"{where}: invalid TOML: {message}") from error
     except RecursionError as error:
-        raise _TomlError(
+        raise TomlError(
             ": invalid TOML: its arrays or inline tables are nested too deeply"
         ) from error
     except ValueError as error:
@@ -537,7 +538,7 @@ def _parsed(text: str) -> dict[str, Any]:
             line = text.count("\n", 0, match.start()) + 1
             column = match.start() - text.rfind("\n", 0, match.start())
             where = f":{line}:{column}"
-        raise _TomlError(
+        raise TomlError(
             f"{where}: invalid TOML: an integer has more than {limit} digits"
         ) from error
 

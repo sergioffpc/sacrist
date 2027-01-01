@@ -69,6 +69,7 @@ def build(
     package: package_lib.Package,
     profile: profiles.Profile,
     binaries: list[binaries_lib.Binary],
+    locked: bool,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
@@ -83,6 +84,8 @@ def build(
         profile: The profile to build in.
         binaries: The binaries of the package, as `binaries.load` returns
             them.
+        locked: Whether to fail if the lockfile of the package needs to
+            change.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
@@ -92,6 +95,7 @@ def build(
         errors.SacristError: The package has nothing to build or a source
             that sacrist does not support, the toolchain cannot build, a
             dependency cannot be cloned or built or lacks a target to link,
+            the lockfile cannot be used or needs to change and is `locked`,
             or CMake or the compiler failed.
     """
     sources = library.find_sources(package)
@@ -140,6 +144,7 @@ def build(
         # Both change the binary interface of the standard library, so the
         # whole graph has the same.
         (f"-stdlib={package.stdlib}", *macros),
+        locked,
     )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),

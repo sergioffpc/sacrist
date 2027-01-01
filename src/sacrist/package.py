@@ -202,6 +202,21 @@ def is_name(name: str) -> bool:
     return _NAME.fullmatch(name) is not None
 
 
+def is_commit_of(kind: ReferenceKind, reference: str, commit: str) -> bool:
+    """Returns whether a reference can be to a commit, going by their text.
+
+    Args:
+        kind: What the reference is.
+        reference: The tag, the hash or the branch.
+        commit: The whole hash of the commit, in lowercase.
+
+    Returns:
+        Whether the hash of a `rev` is that of the commit, whole or cut. A
+        tag and a branch can be to any commit.
+    """
+    return kind is not ReferenceKind.REV or commit.startswith(reference.lower())
+
+
 def check_name(name: str, kind: str = "package") -> None:
     """Checks that a name can name a package or a binary.
 
