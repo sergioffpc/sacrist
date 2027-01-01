@@ -9,8 +9,13 @@ import subprocess
 import sys
 
 from sacrist import binaries as binaries_lib
-from sacrist import cmake, dependencies, errors, hardening, library, profiles
+from sacrist import cmake
+from sacrist import dependencies
+from sacrist import errors
+from sacrist import hardening
+from sacrist import library
 from sacrist import package as package_lib
+from sacrist import profiles
 from sacrist import toolchain as toolchain_lib
 
 # The compiler flags of each profile.

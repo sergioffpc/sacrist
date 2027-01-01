@@ -6,7 +6,9 @@ import os
 import pathlib
 
 from sacrist import cmake as cmake_lib
-from sacrist import dependencies, errors, library
+from sacrist import dependencies
+from sacrist import errors
+from sacrist import library
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 

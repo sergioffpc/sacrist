@@ -3,7 +3,8 @@
 import dataclasses
 import re
 
-from sacrist import editions, manifest
+from sacrist import editions
+from sacrist import manifest
 
 # What follows `-W` in a flag of the compiler, such as `no-unused-parameter`,
 # `c++98-compat` or `format=2`. A name cannot hold another flag.

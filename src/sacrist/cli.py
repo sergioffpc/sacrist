@@ -7,8 +7,10 @@ import sys
 
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
-from sacrist import errors, new, profiles
+from sacrist import errors
 from sacrist import manifest as manifest_lib
+from sacrist import new
+from sacrist import profiles
 
 
 def main(argv: list[str] | None = None) -> int:

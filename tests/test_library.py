@@ -785,7 +785,11 @@ def _recording_c_compiler(tmp_path: pathlib.Path, log: pathlib.Path) -> str:
 
 
 def _c_package(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates a package whose binary returns a number from a C source."""
+    """Creates a package whose binary returns a number from a C source.
+
+    Returns:
+        Its root.
+    """
     package = _new_package(tmp_path)
     _write(
         package,

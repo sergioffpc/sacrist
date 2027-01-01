@@ -798,11 +798,8 @@ def _documented_as_left_out() -> set[str]:
     section = text.split("\n### What is left out\n")[1].split("\n## ")[0]
     rows = [line for line in section.splitlines() if line.startswith("| `")]
     assert rows, "the table of what is left out is gone"
-    return {
-        name
-        for row in rows
-        for name in re.findall(r"`([^`]+)`", row.split(" | ")[0])
-    }
+    names = " ".join(row.split(" | ")[0] for row in rows)
+    return set(re.findall(r"`([^`]+)`", names))
 
 
 # The one test here that is not end-to-end: besides the command line of

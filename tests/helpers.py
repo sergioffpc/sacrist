@@ -50,7 +50,11 @@ def real(tool: str) -> str:
 
 
 def script(path: pathlib.Path, body: str) -> pathlib.Path:
-    """Writes an executable shell script and returns its path."""
+    """Writes an executable shell script.
+
+    Returns:
+        Its path.
+    """
     path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
@@ -68,9 +72,10 @@ def git(repository: pathlib.Path, *args: str) -> str:
         What it prints, without the spaces around it.
     """
     author = {
-        f"GIT_{role}_{key}": value
-        for role in ("AUTHOR", "COMMITTER")
-        for key, value in (("NAME", "Test"), ("EMAIL", "test@example.com"))
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
     }
     finished = subprocess.run(
         ["git", *args],
@@ -119,14 +124,22 @@ def home() -> pathlib.Path:
 
 
 def run(package: pathlib.Path) -> str:
-    """Runs a package, which must build, and returns what it prints."""
+    """Runs a package, which must build.
+
+    Returns:
+        What it prints.
+    """
     ran = sacrist("run", cwd=package)
     assert ran.returncode == 0, ran.stderr
     return ran.stdout
 
 
 def errors(package: pathlib.Path) -> list[str]:
-    """Builds a package, which must fail, and returns what the errors say."""
+    """Builds a package, which must fail.
+
+    Returns:
+        What the errors say, with the paths from the package root.
+    """
     built = sacrist("build", cwd=package)
     assert built.returncode == 1, built.stderr
     assert "Traceback" not in built.stderr

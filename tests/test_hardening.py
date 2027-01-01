@@ -173,7 +173,11 @@ def _run(
     *options: str,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Runs the binary of a package, which must build."""
+    """Runs the binary of a package, which must build.
+
+    Returns:
+        The finished program.
+    """
     ran = helpers.sacrist("run", *options, cwd=package, env=env)
     assert "error: the build failed" not in ran.stderr, ran.stderr
     return ran

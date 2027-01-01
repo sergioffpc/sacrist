@@ -57,6 +57,8 @@ jobs:
         run: uv run ruff check
       - name: Format
         run: uv run ruff format --check
+      - name: Style rules that ruff does not have
+        run: uv run python tools/check_style.py
       - name: Types
         run: uv run mypy
       - name: Tests

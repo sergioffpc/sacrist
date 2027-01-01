@@ -90,12 +90,12 @@ def string_key(required: bool = False) -> Key:
 
 
 def boolean_key() -> Key:
-    """Describes a key whose value is true or false."""
+    """Returns a key whose value is true or false."""
     return Key("true or false", lambda value: isinstance(value, bool))
 
 
 def string_array_key() -> Key:
-    """Describes a key whose value is an array of strings."""
+    """Returns a key whose value is an array of strings."""
     return Key(
         "an array of strings",
         lambda value: (
@@ -128,7 +128,7 @@ def choice_key(*values: object) -> Key:
 
 
 def any_key() -> Key:
-    """Describes a key whose value sacrist does not read."""
+    """Returns a key whose value sacrist does not read."""
     return Key("anything", lambda value: True)
 
 
