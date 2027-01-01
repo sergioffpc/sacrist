@@ -1,9 +1,51 @@
 """Shared by the end-to-end tests, which run the sacrist command line."""
 
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+
+# A library that installs a CMake package. It is a shared one, unless whoever
+# builds it says otherwise.
+GREET_CMAKELISTS = """\
+cmake_minimum_required(VERSION 3.25)
+project(greet LANGUAGES CXX)
+option(BUILD_SHARED_LIBS "Build a shared library" ON)
+add_library(greet greet.cpp)
+target_include_directories(greet PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+install(TARGETS greet EXPORT greet-targets)
+install(DIRECTORY include/ DESTINATION include)
+install(EXPORT greet-targets
+  FILE greet-config.cmake
+  NAMESPACE greet::
+  DESTINATION lib/cmake/greet)
+"""
+
+GREET_H = """\
+#pragma once
+
+#include <string>
+
+namespace greet {
+
+std::string Greeting();
+
+}  // namespace greet
+"""
+
+GREET_MAIN = """\
+#include <iostream>
+
+#include "greet/greet.h"
+
+int main() {
+  std::cout << greet::Greeting() << "\\n";
+  return 0;
+}
+"""
 
 
 def sacrist(
@@ -53,3 +95,119 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
     path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def git(repository: pathlib.Path, *args: str) -> str:
+    """Runs git in a repository, as an author, and returns what it prints."""
+    author = {
+        f"GIT_{role}_{key}": value
+        for role in ("AUTHOR", "COMMITTER")
+        for key, value in (("NAME", "Test"), ("EMAIL", "test@example.com"))
+    }
+    finished = subprocess.run(
+        ["git", *args],
+        cwd=repository,
+        env=os.environ | author,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert finished.returncode == 0, finished.stderr
+    return finished.stdout.strip()
+
+
+def commit(repository: pathlib.Path, files: dict[str, str]) -> str:
+    """Commits files to a repository, which is created if it is not there.
+
+    Args:
+        repository: The root of the repository.
+        files: The content of each file, by its path from the root.
+
+    Returns:
+        The hash of the commit.
+    """
+    if not repository.exists():
+        repository.mkdir()
+        git(repository, "init", "--initial-branch=main")
+    for path, content in files.items():
+        write(repository, path, content)
+    git(repository, "add", "--all")
+    git(repository, "commit", "--message=Change")
+    return git(repository, "rev-parse", "HEAD")
+
+
+def greet_cpp(text: str) -> str:
+    """Returns the source of a library that greets with a text."""
+    return (
+        '#include "greet/greet.h"\n'
+        "\n"
+        "namespace greet {\n"
+        "\n"
+        # Without -fPIC, a shared library cannot have the code that uses a
+        # global variable.
+        "int greetings = 0;\n"
+        "\n"
+        "std::string Greeting() {\n"
+        "  ++greetings;\n"
+        f'  return "{text}";\n'
+        "}\n"
+        "\n"
+        "}  // namespace greet\n"
+    )
+
+
+def greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
+    """Creates the repository of a library, with one commit tagged v1."""
+    repository = tmp_path / "greet"
+    commit(
+        repository,
+        {
+            "CMakeLists.txt": GREET_CMAKELISTS,
+            "include/greet/greet.h": GREET_H,
+            "greet.cpp": greet_cpp(text),
+        },
+    )
+    git(repository, "tag", "v1")
+    return repository
+
+
+def new_package(
+    tmp_path: pathlib.Path, dependencies: str, name: str = "hello"
+) -> pathlib.Path:
+    """Creates a package that prints the greeting of its dependency.
+
+    Args:
+        tmp_path: The directory to create the package in.
+        dependencies: What `[dependencies]` holds.
+        name: The name of the package.
+
+    Returns:
+        The root of the package.
+    """
+    created = sacrist("new", name, cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    package = tmp_path / name
+    write_main(package, GREET_MAIN)
+    set_dependencies(package, dependencies)
+    return package
+
+
+def set_dependencies(package: pathlib.Path, dependencies: str) -> None:
+    """Replaces the `[dependencies]` of a package, which come last."""
+    manifest = package / "sacrist.toml"
+    text = manifest.read_text(encoding="utf-8").split("\n[dependencies]\n")[0]
+    manifest.write_text(
+        f"{text}\n[dependencies]\n{dependencies}\n", encoding="utf-8"
+    )
+
+
+def home() -> pathlib.Path:
+    """Returns the directory that sacrist keeps the dependencies in."""
+    return pathlib.Path(os.environ["SACRIST_HOME"])
+
+
+def run(package: pathlib.Path) -> str:
+    """Runs a package, which must build, and returns what it prints."""
+    ran = sacrist("run", cwd=package)
+    assert ran.returncode == 0, ran.stderr
+    return ran.stdout

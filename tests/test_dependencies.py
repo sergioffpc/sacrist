@@ -4,54 +4,24 @@ The repositories are local ones, made by the tests: nothing here uses the
 network.
 """
 
-import os
 import pathlib
 import re
-import subprocess
 
 import helpers
 import pytest
 
-# A library that installs a CMake package. It is a shared one, unless whoever
-# builds it says otherwise.
-_CMAKELISTS = """\
-cmake_minimum_required(VERSION 3.25)
-project(greet LANGUAGES CXX)
-option(BUILD_SHARED_LIBS "Build a shared library" ON)
-add_library(greet greet.cpp)
-target_include_directories(greet PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>)
-install(TARGETS greet EXPORT greet-targets)
-install(DIRECTORY include/ DESTINATION include)
-install(EXPORT greet-targets
-  FILE greet-config.cmake
-  NAMESPACE greet::
-  DESTINATION lib/cmake/greet)
-"""
-
-_GREET_H = """\
-#pragma once
-
-#include <string>
-
-namespace greet {
-
-std::string Greeting();
-
-}  // namespace greet
-"""
-
-_MAIN = """\
-#include <iostream>
-
-#include "greet/greet.h"
-
-int main() {
-  std::cout << greet::Greeting() << "\\n";
-  return 0;
-}
-"""
+# Shared with the tests of the cache, under the names that they have here.
+_CMAKELISTS = helpers.GREET_CMAKELISTS
+_GREET_H = helpers.GREET_H
+_MAIN = helpers.GREET_MAIN
+_git = helpers.git
+_commit = helpers.commit
+_greet_cpp = helpers.greet_cpp
+_greet = helpers.greet
+_new_package = helpers.new_package
+_set_dependencies = helpers.set_dependencies
+_home = helpers.home
+_run = helpers.run
 
 # A header that the strict preset and `all` both refuse, if it is taken for
 # one of the package.
@@ -79,124 +49,6 @@ int Narrow(T value) {
 
 }  // namespace greet
 """
-
-
-@pytest.fixture(autouse=True)
-def _author(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Gives git the author that a commit needs."""
-    for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.com")
-
-
-def _git(repository: pathlib.Path, *args: str) -> str:
-    """Runs git in a repository and returns what it prints."""
-    finished = subprocess.run(
-        ["git", *args],
-        cwd=repository,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert finished.returncode == 0, finished.stderr
-    return finished.stdout.strip()
-
-
-def _commit(repository: pathlib.Path, files: dict[str, str]) -> str:
-    """Commits files to a repository, which is created if it is not there.
-
-    Args:
-        repository: The root of the repository.
-        files: The content of each file, by its path from the root.
-
-    Returns:
-        The hash of the commit.
-    """
-    if not repository.exists():
-        repository.mkdir()
-        _git(repository, "init", "--initial-branch=main")
-    for path, content in files.items():
-        helpers.write(repository, path, content)
-    _git(repository, "add", "--all")
-    _git(repository, "commit", "--message=Change")
-    return _git(repository, "rev-parse", "HEAD")
-
-
-def _greet_cpp(text: str) -> str:
-    """Returns the source of a library that greets with a text."""
-    return (
-        '#include "greet/greet.h"\n'
-        "\n"
-        "namespace greet {\n"
-        "\n"
-        # Without -fPIC, a shared library cannot have the code that uses a
-        # global variable.
-        "int greetings = 0;\n"
-        "\n"
-        "std::string Greeting() {\n"
-        "  ++greetings;\n"
-        f'  return "{text}";\n'
-        "}\n"
-        "\n"
-        "}  // namespace greet\n"
-    )
-
-
-def _greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
-    """Creates the repository of a library, with one commit tagged v1."""
-    repository = tmp_path / "greet"
-    _commit(
-        repository,
-        {
-            "CMakeLists.txt": _CMAKELISTS,
-            "include/greet/greet.h": _GREET_H,
-            "greet.cpp": _greet_cpp(text),
-        },
-    )
-    _git(repository, "tag", "v1")
-    return repository
-
-
-def _new_package(
-    tmp_path: pathlib.Path, dependencies: str, name: str = "hello"
-) -> pathlib.Path:
-    """Creates a package that prints the greeting of its dependency.
-
-    Args:
-        tmp_path: The directory to create the package in.
-        dependencies: What `[dependencies]` holds.
-        name: The name of the package.
-
-    Returns:
-        The root of the package.
-    """
-    created = helpers.sacrist("new", name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / name
-    helpers.write_main(package, _MAIN)
-    _set_dependencies(package, dependencies)
-    return package
-
-
-def _set_dependencies(package: pathlib.Path, dependencies: str) -> None:
-    """Replaces the `[dependencies]` of a package, which come last."""
-    manifest = package / "sacrist.toml"
-    text = manifest.read_text(encoding="utf-8").split("\n[dependencies]\n")[0]
-    manifest.write_text(
-        f"{text}\n[dependencies]\n{dependencies}\n", encoding="utf-8"
-    )
-
-
-def _home() -> pathlib.Path:
-    """Returns the directory that sacrist keeps the dependencies in."""
-    return pathlib.Path(os.environ["SACRIST_HOME"])
-
-
-def _run(package: pathlib.Path) -> str:
-    """Runs a package, which must build, and returns what it prints."""
-    ran = helpers.sacrist("run", cwd=package)
-    assert ran.returncode == 0, ran.stderr
-    return ran.stdout
 
 
 def test_a_package_uses_a_library_from_a_tag(tmp_path: pathlib.Path) -> None:
