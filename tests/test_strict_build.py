@@ -1,7 +1,7 @@
 """End-to-end tests of how a strict package is built.
 
-That is with libc++, without exceptions and without RTTI, unless its
-manifest says otherwise. The warnings of the preset are in `test_strict.py`.
+That is with libc++ and without exceptions, unless its manifest says otherwise.
+The warnings of the preset are in `test_strict.py`.
 """
 
 import pathlib
@@ -181,8 +181,8 @@ int main() {
 _CASTS = _SHAPES.replace("@", "dynamic_cast<const Square*>(&reference)")
 _ASKS_THE_TYPE = _SHAPES.replace("@", "typeid(reference) == typeid(Square)")
 
-# What each program is refused for, the key of `[package]` that accepts it
-# and what it prints then.
+# What each program is refused for, the key of `[package]` that decides it, and
+# what it prints when it is accepted.
 _REFUSED = {
     "throw": (
         _THROWS,
@@ -212,17 +212,15 @@ _REFUSED = {
 
 
 @pytest.mark.parametrize("stdlib", ["libc++", "libstdc++"])
-@pytest.mark.parametrize("construct", _REFUSED)
-def test_exceptions_and_rtti_are_errors_until_the_manifest_turns_them_on(
+@pytest.mark.parametrize("construct", ["throw", "try"])
+def test_exceptions_are_errors_until_the_manifest_turns_them_on(
     tmp_path: pathlib.Path, construct: str, stdlib: str
 ) -> None:
-    source, message, key, output = _REFUSED[construct]
-    (other,) = {"exceptions", "rtti"} - {key}
+    source, message, _, output = _REFUSED[construct]
     chosen = f'stdlib = "{stdlib}"\n'
     package = _new_package(tmp_path, _manifest(chosen), source)
 
-    # Turning the other one on does not turn on this one.
-    for more in ("", f"{key} = false\n", f"{other} = true\n"):
+    for more in ("", "exceptions = false\n"):
         _write_manifest(package, _manifest(chosen + more))
         refused = helpers.sacrist("build", cwd=package)
 
@@ -230,12 +228,38 @@ def test_exceptions_and_rtti_are_errors_until_the_manifest_turns_them_on(
         assert f"error: {message}" in refused.stderr, more
         assert "Traceback" not in refused.stderr
 
-    _write_manifest(package, _manifest(f"{chosen}{key} = true\n"))
+    _write_manifest(package, _manifest(f"{chosen}exceptions = true\n"))
     ran = helpers.sacrist("run", cwd=package)
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout == output
     assert "warning:" not in ran.stderr
+
+
+@pytest.mark.parametrize("stdlib", ["libc++", "libstdc++"])
+@pytest.mark.parametrize("construct", ["dynamic_cast", "typeid"])
+def test_rtti_works_until_the_manifest_turns_it_off(
+    tmp_path: pathlib.Path, construct: str, stdlib: str
+) -> None:
+    source, message, _, output = _REFUSED[construct]
+    chosen = f'stdlib = "{stdlib}"\n'
+    package = _new_package(tmp_path, _manifest(chosen), source)
+
+    for options in ((), ("--release",)):
+        ran = helpers.sacrist("run", *options, cwd=package)
+
+        assert ran.returncode == 0, ran.stderr
+        assert ran.stdout == output
+        assert "warning:" not in ran.stderr
+
+    # Exceptions do not turn on RTTI.
+    for more in ("", "exceptions = true\n"):
+        _write_manifest(package, _manifest(f"{chosen}rtti = false\n{more}"))
+        refused = helpers.sacrist("build", cwd=package)
+
+        assert refused.returncode != 0, more
+        assert f"error: {message}" in refused.stderr, more
+        assert "Traceback" not in refused.stderr
 
 
 @pytest.mark.parametrize("construct", _REFUSED)
