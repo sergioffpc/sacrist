@@ -18,6 +18,7 @@ from sacrist import library
 from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
+from sacrist import timings
 from sacrist import toolchain as toolchain_lib
 
 # The compiler flags of each profile.
@@ -28,6 +29,11 @@ _PROFILE_FLAGS = {
 
 # The directory in the package root that holds everything sacrist builds.
 _BUILD_DIR = "build"
+
+# The directory in it for the reports of the time of a build, and the one in
+# that for what is built to make them.
+_TIMINGS_DIR = "timings"
+_TIMED_BUILD = ".build"
 
 # The link in the package root that clangd reads.
 _COMPILE_COMMANDS = "compile_commands.json"
@@ -78,6 +84,7 @@ def build(
     binaries: list[binaries_lib.Binary],
     locked: bool,
     verbose: bool,
+    recording: timings.Recording | None = None,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
@@ -85,7 +92,8 @@ def build(
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
-    left as a link to that of the profile built.
+    left as a link to that of the profile built. A build that is recorded has
+    another directory, and leaves the link as it is.
 
     Args:
         package: The package to build.
@@ -96,6 +104,8 @@ def build(
             change.
         verbose: Whether to show the commands of git, CMake, the compiler
             and the linker, and all that they print.
+        recording: What took how long is added to it, and ccache is not
+            used. None for the usual build.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
@@ -120,7 +130,11 @@ def build(
 
     # The binaries go to the output directory. What sacrist and CMake
     # generate stays in a directory that no package name can collide with.
-    output_dir = package.root / _BUILD_DIR / profile.value
+    usual_dir = package.root / _BUILD_DIR / profile.value
+    is_timed = recording is not None
+    output_dir = _timed_build(package) if is_timed else usual_dir
+    if recording is None:
+        recording = timings.Recording(package.root)
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
     toolchain = toolchain_lib.check(
@@ -139,7 +153,10 @@ def build(
         needs_git=bool(package.all_dependencies),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
-    launcher = _compiler_launcher(package.root, toolchain.ccache)
+    # ccache does not work with the flag that has Clang write its times.
+    launcher = _compiler_launcher(
+        package.root, None if is_timed else toolchain.ccache
+    )
     macros = hardening.library_macros(
         profile,
         package.stdlib,
@@ -154,9 +171,10 @@ def build(
         # Both change the binary interface of the standard library, so the
         # whole graph has the same.
         (f"-stdlib={package.stdlib}", *macros),
-        project_dir / "CMakeLists.txt",
+        usual_dir / ".cmake" / "project" / "CMakeLists.txt",
         locked,
         verbose,
+        recording,
     )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
@@ -167,7 +185,11 @@ def build(
         cxx=package.cxx,
         output_dir=cmake.quoted(output_dir.as_posix()),
         path_flags=" ".join(
-            cmake.quoted(flag) for flag in _path_flags(package.root, build_dir)
+            cmake.quoted(flag)
+            for flag in (
+                *_path_flags(package.root, build_dir),
+                *([timings.COMPILER_FLAG] if is_timed else []),
+            )
         ),
         launcher=_launcher_command(launcher),
         hardening=_hardening(
@@ -200,13 +222,17 @@ def build(
     # lacks is an error of sacrist, and not of CMake.
     is_configured = (build_dir / "build.ninja").is_file()
     if package.dependencies or not is_configured:
-        output = process.output_of_failure(
-            ["cmake", "--build", build_dir, "--target", "build.ninja"]
-            if is_configured
-            else ["cmake", "-S", project_dir, "-B", build_dir, "-G", "Ninja"],
-            toolchain.environment,
-            verbose,
-        )
+        with recording.step(timings.Kind.SETUP, "CMake"):
+            output = process.output_of_failure(
+                ["cmake", "--build", build_dir, "--target", "build.ninja"]
+                if is_configured
+                else [
+                    *("cmake", "-S", project_dir, "-B", build_dir),
+                    *("-G", "Ninja"),
+                ],
+                toolchain.environment,
+                verbose,
+            )
         if output is not None:
             if error := dependencies.missing_targets(
                 package, packages, build_dir, toolchain.environment
@@ -217,7 +243,8 @@ def build(
 
     # Linked before the build, so that clangd works on code that does not
     # compile yet.
-    _link_compile_commands(package.root, build_dir / _COMPILE_COMMANDS)
+    if not is_timed:
+        _link_compile_commands(package.root, build_dir / _COMPILE_COMMANDS)
 
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
@@ -225,15 +252,73 @@ def build(
     if verbose:
         command.append("--verbose")
         process.show(command)
+    start = recording.now()
     compile_and_link = subprocess.run(
         command,
         check=False,
         env=toolchain.environment,
         stdout=sys.stderr,
     )
+    if is_timed:
+        recording.read(build_dir, start, toolchain.environment)
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
     return outputs
+
+
+def build_and_report(
+    package: package_lib.Package,
+    profile: profiles.Profile,
+    binaries: list[binaries_lib.Binary],
+    locked: bool,
+    verbose: bool,
+) -> None:
+    """Builds a package from nothing, and reports where the time goes.
+
+    What the usual builds made is neither used nor changed, and what this one
+    makes is deleted. Only the dependencies are those of every build. The path
+    of the report goes to stderr. A build that fails has a report too, if
+    anything was compiled, and one that is interrupted has none.
+
+    Args:
+        package: The package to build.
+        profile: The profile to build in.
+        binaries: The binaries of the package.
+        locked: Whether to fail if the lockfile of the package needs to
+            change.
+        verbose: Whether to show the commands and all that they print.
+
+    Raises:
+        errors.SacristError: The build failed, for any reason that `build`
+            has.
+        OSError: The report cannot be written, or what was built for it or
+            for the last one cannot be deleted.
+    """
+    directory = _timed_build(package)
+    if os.path.lexists(directory):
+        disk.remove(directory, disk.Removal())
+    recording = timings.Recording(package.root)
+    title = f"{package.name}, {profile.value}"
+
+    def report(failed: bool) -> None:
+        path = recording.write(directory.parent, title, failed)
+        print(f"timing report saved to {path}", file=sys.stderr)
+
+    try:
+        build(package, profile, binaries, locked, verbose, recording)
+        report(failed=False)
+    except errors.SacristError:
+        if recording.has_compiled:
+            report(failed=True)
+        raise
+    finally:
+        if directory.exists():
+            disk.remove(directory, disk.Removal())
+
+
+def _timed_build(package: package_lib.Package) -> pathlib.Path:
+    """Returns the output directory of a build that makes a report."""
+    return package.root / _BUILD_DIR / _TIMINGS_DIR / _TIMED_BUILD
 
 
 def clean(package: package_lib.Package) -> disk.Removal:

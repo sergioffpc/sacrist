@@ -56,9 +56,10 @@ def main(argv: list[str] | None = None) -> int:
             new.new_package(args.path, new.Vcs(args.vcs))
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            build_lib.build(
-                package, args.profile, binaries, args.locked, args.verbose
+            build = (
+                build_lib.build_and_report if args.timings else build_lib.build
             )
+            build(package, args.profile, binaries, args.locked, args.verbose)
         elif args.command == "run":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             # A binary that cannot be chosen fails before anything is built.
@@ -153,7 +154,7 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     build_parser = command(
         "build", "[OPTIONS]", "Build the package and its dependencies"
     )
-    _add_options(build_parser)
+    _add_options(build_parser, has_timings=True)
 
     run_parser = command(
         "run",
@@ -206,12 +207,15 @@ def _age(text: str) -> int:
     return int(age[1]) * _UNITS[age[2]]
 
 
-def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:
+def _add_options(
+    parser: usage.Parser, has_bin: bool = False, has_timings: bool = False
+) -> None:
     """Adds the options of a command that builds the package.
 
     Args:
         parser: The parser of the command.
         has_bin: Whether the command takes one of the binaries.
+        has_timings: Whether the command can report the time of the build.
     """
     options = parser.add_argument_group("Options")
     # Without a default, these two leave alone what came before the command.
@@ -223,7 +227,8 @@ def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:
             metavar="<NAME>",
             help="The binary to run, when the package has several",
         )
-    parser.add_argument_group("Compilation Options").add_argument(
+    options = parser.add_argument_group("Compilation Options")
+    options.add_argument(
         "-r",
         "--release",
         dest="profile",
@@ -232,6 +237,12 @@ def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:
         default=profiles.Profile.DEBUG,
         help="Build in the release profile, with optimizations",
     )
+    if has_timings:
+        options.add_argument(
+            "--timings",
+            action="store_true",
+            help="Output a build timing report at the end of the build",
+        )
     _add_locked(
         parser.add_argument_group("Manifest Options"), default=argparse.SUPPRESS
     )

@@ -38,6 +38,7 @@ from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import recipes
+from sacrist import timings
 from sacrist import toolchain as toolchain_lib
 
 # CMake's name for the build type of each profile. A library may choose one
@@ -165,6 +166,7 @@ def build(
     project: pathlib.Path,
     locked: bool,
     verbose: bool,
+    recording: timings.Recording,
 ) -> Packages:
     """Clones and builds the dependencies of a package.
 
@@ -191,6 +193,7 @@ def build(
             there. The user is not told again of the builds that it uses.
         locked: Whether to fail if the lockfile needs to change.
         verbose: Whether to show the commands and their output.
+        recording: What took how long is added to it.
 
     Returns:
         The CMake packages of each dependency that was built.
@@ -212,14 +215,15 @@ def build(
     git_environment = git_lib.without_repository(toolchain.environment)
 
     def find_sources(dependency: package_lib.Dependency) -> pathlib.Path:
-        return _sources(
-            dependency,
-            lockfile.commit(dependency),
-            package.root,
-            directory / "git",
-            git_environment,
-            verbose,
-        )
+        with recording.sources(dependency.name):
+            return _sources(
+                dependency,
+                lockfile.commit(dependency),
+                package.root,
+                directory / "git",
+                git_environment,
+                verbose,
+            )
 
     sources = {each.name: find_sources(each) for each in package.dependencies}
     # The directory of the sources has the name of their commit.
@@ -244,6 +248,7 @@ def build(
     used = project.read_text(encoding="utf-8") if project.is_file() else ""
     packages = {}
     for dependency in package.dependencies:
+        start = recording.now()
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
@@ -255,6 +260,7 @@ def build(
             environment,
             verbose,
         )
+        recording.add_dependency(dependency.name, start, reused)
         if reused and not all(
             _paths(path) in used for path in packages[dependency.name].values()
         ):
