@@ -55,6 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     # argparse takes one such as `-1` for an argument, and not for an option.
     if args.command == "test" and (args.filter or "").startswith("-"):
         command.error(f"unexpected argument '{args.filter}' found")
+    if args.command == "run" and len(args.bin) > 1:
+        command.error(
+            "`sacrist run` can run at most one binary, but --bin was given "
+            "more than once"
+        )
     if after_separator[1:] and args.command not in ("run", "test", "bench"):
         command.error(f"`sacrist {args.command}` takes no arguments after `--`")
 
@@ -69,14 +74,15 @@ def main(argv: list[str] | None = None) -> int:
             build(package, args.profile, binaries, args.locked, args.verbose)
         elif args.command == "run":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            name = args.bin[0] if args.bin else None
             # A binary that cannot be chosen fails before anything is built.
             # A package with no binary is built first: it has a library.
             if binaries:
-                binaries_lib.select(binaries, args.bin)
+                binaries_lib.select(binaries, name)
             outputs = build_lib.build(
                 package, args.profile, binaries, args.locked, args.verbose
             )
-            binary = outputs[binaries_lib.select(binaries, args.bin).name]
+            binary = outputs[binaries_lib.select(binaries, name).name]
             # A `--` after the first argument of the program is one of them.
             program_args = (
                 [*args.program_args, *after_separator]
@@ -91,13 +97,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "test":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             # One that cannot be chosen fails before anything is built.
-            tests = tests_lib.select(
-                tests_lib.find(package, binaries), args.test
-            )
+            tests = tests_lib.choose(package, binaries, args.lib, args.test)
             if not tests:
                 print(
-                    "no tests to run: the package has no *_test.cpp in src/ "
-                    "and no test in tests/",
+                    "no tests to run: the package has no *_test.cpp in src/"
+                    + ("" if args.lib else " and no test in tests/"),
                     file=sys.stderr,
                 )
                 return 0
@@ -264,7 +268,9 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     )
     test_args.required = False
     _add_options(
-        test_parser, target=("--test", "The only integration test to run")
+        test_parser,
+        target=("--test", "Test only the specified integration test"),
+        has_lib=True,
     )
     bench_parser = command(
         "bench",
@@ -283,7 +289,11 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     _add_verbose(options, default=argparse.SUPPRESS)
     _add_help(options)
     bench_parser.add_argument_group("Target Selection").add_argument(
-        "--bench", metavar="<NAME>", help="The only benchmark to run"
+        "--bench",
+        metavar="<NAME>",
+        action="append",
+        default=[],
+        help="Benchmark only the specified benchmark",
     )
     _add_locked(
         bench_parser.add_argument_group("Manifest Options"),
@@ -329,6 +339,7 @@ def _age(text: str) -> int:
 def _add_options(
     parser: usage.Parser,
     target: tuple[str, str] | None = None,
+    has_lib: bool = False,
     has_timings: bool = False,
 ) -> None:
     """Adds the options of a command that builds the package.
@@ -336,7 +347,9 @@ def _add_options(
     Args:
         parser: The parser of the command.
         target: The option that chooses what to run by its name, and the help
-            of the option, if the command has one.
+            of the option, if the command has one. Its value is the list of
+            the names that the user gives.
+        has_lib: Whether the command can choose the unit tests too.
         has_timings: Whether the command can report the time of the build.
     """
     options = parser.add_argument_group("Options")
@@ -345,8 +358,15 @@ def _add_options(
     _add_help(options)
     if target:
         option, text = target
-        parser.add_argument_group("Target Selection").add_argument(
-            option, metavar="<NAME>", help=text
+        selection = parser.add_argument_group("Target Selection")
+        if has_lib:
+            selection.add_argument(
+                "--lib",
+                action="store_true",
+                help="Test only this package's library",
+            )
+        selection.add_argument(
+            option, metavar="<NAME>", action="append", default=[], help=text
         )
     options = parser.add_argument_group("Compilation Options")
     options.add_argument(

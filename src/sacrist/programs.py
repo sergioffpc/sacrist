@@ -1,6 +1,7 @@
 """What the tests and the benchmarks of a package share: targets and runs."""
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import contextlib
 import dataclasses
 import pathlib
 import sys
@@ -74,63 +75,61 @@ def check(
 def collect(
     package: package_lib.Package,
     finders: Iterable[Callable[[package_lib.Package], list[Program]]],
-    tolerant: bool,
 ) -> list[Program]:
     """Finds the programs of a package that several functions find.
 
     Args:
         package: The package.
         finders: The functions.
-        tolerant: Whether a mistake in what one of them finds leaves that out.
 
     Returns:
-        What they return, in their order.
-
-    Raises:
-        errors.SacristError: There is a mistake, and it is not `tolerant`.
+        What they return, in their order. A mistake in what one of them finds
+        leaves that out.
     """
     found = []
     for find in finders:
-        try:
+        with contextlib.suppress(errors.SacristError):
             found += find(package)
-        except errors.SacristError:
-            if not tolerant:
-                raise
     return found
 
 
 def select(
-    programs: Sequence[Program], name: str | None, kind: str, directory: str
+    programs: Sequence[Program],
+    names: Collection[str],
+    kind: str,
+    directory: str,
 ) -> list[Program]:
-    """Chooses the tests or the benchmarks of a package to run.
+    """Chooses the integration tests or the benchmarks of a package to run.
 
     Args:
-        programs: The tests or the benchmarks of the package.
-        name: The name of the only one that the user asked for, or None.
+        programs: The integration tests or the benchmarks of the package.
+        names: The names of those that the user asked for, if any.
         kind: What an error calls one with a name, such as "benchmark".
         directory: Where those with a name are, such as "bench/".
 
     Returns:
-        The one with the name, or all of them without a name.
+        Those with the names, or all of them without a name, in the order of
+        `programs`.
 
     Raises:
-        errors.SacristError: None has the name.
+        errors.SacristError: None has one of the names.
     """
-    if name is None:
+    if not names:
         return list(programs)
-    named = [program for program in programs if program.title is not None]
-    chosen = [program for program in named if program.binary.name == name]
-    if not chosen:
-        available = ", ".join(program.binary.name for program in named)
+    known = [program.binary.name for program in programs]
+    # Each one once, however often it was given.
+    unknown = [name for name in dict.fromkeys(names) if name not in known]
+    if unknown:
+        available = ", ".join(known)
         raise errors.SacristError(
-            f"the package has no {kind} named {name} "
+            f"the package has no {kind} named {' or '.join(unknown)} "
             + (
                 f"(available: {available})"
                 if available
                 else f"({directory} has none)"
             )
         )
-    return chosen
+    return [program for program in programs if program.binary.name in names]
 
 
 def cmake(

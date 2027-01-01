@@ -1,7 +1,7 @@
 """The tests of a package: the unit tests, and the integration tests."""
 
 import collections
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 import dataclasses
 import pathlib
 
@@ -18,9 +18,7 @@ _FILTER_SYNTAX = "*?:-"
 
 
 def find(
-    package: package_lib.Package,
-    binaries: Sequence[binaries_lib.Binary],
-    tolerant: bool = False,
+    package: package_lib.Package, binaries: Sequence[binaries_lib.Binary]
 ) -> list[programs.Program]:
     """Finds the tests of a package.
 
@@ -28,42 +26,54 @@ def find(
         package: The package.
         binaries: The binaries of the package, which the integration tests may
             run.
-        tolerant: Whether a mistake in the unit tests, or in the integration
-            tests, leaves out all of these in place of being an error.
 
     Returns:
         The binary of the unit tests, if there are any, and then the
-        integration tests in the order of their names.
-
-    Raises:
-        errors.SacristError: There is a mistake in the tests, as
-            `unit_tests.find` and `programs.check` say, or there are
-            integration tests and two binaries with the same macro in them.
+        integration tests in the order of their names. A mistake in the unit
+        tests, or in the integration tests, leaves out all of these: only
+        `choose` reports it.
     """
     return programs.collect(
         package,
         (unit_tests.find, lambda each: _find_integration(each, binaries)),
-        tolerant,
     )
 
 
-def select(
-    tests: Sequence[programs.Program], name: str | None
+def choose(
+    package: package_lib.Package,
+    binaries: Sequence[binaries_lib.Binary],
+    lib: bool,
+    names: Collection[str],
 ) -> list[programs.Program]:
-    """Chooses the tests of a package to run.
+    """Finds the tests of a package that the user asks for.
 
     Args:
-        tests: The tests of the package.
-        name: The name of the only integration test that the user asked for,
-            or None. The unit tests have no name.
+        package: The package.
+        binaries: The binaries of the package.
+        lib: Whether the user asked for the unit tests, which have no name.
+        names: The names of the integration tests that the user asked for.
 
     Returns:
-        The one with the name, or all of them without a name.
+        Those asked for, or all of them if nothing was, in the order of
+        `find`. There may be no unit tests, be they asked for or not.
 
     Raises:
-        errors.SacristError: No integration test has the name.
+        errors.SacristError: There is a mistake in the tests, as
+            `unit_tests.find` and `programs.check` say, or there are
+            integration tests and two binaries with the same macro in them, or
+            no integration test has one of the names. With the unit tests
+            alone, a mistake in the integration tests does not matter.
     """
-    return programs.select(tests, name, "integration test", "tests/")
+    units = unit_tests.find(package)
+    if lib and not names:
+        return units
+    chosen = programs.select(
+        _find_integration(package, binaries),
+        names,
+        "integration test",
+        "tests/",
+    )
+    return [*units, *chosen] if lib or not names else chosen
 
 
 def targets(
@@ -132,7 +142,7 @@ def filter_argument(text: str) -> str:
 
 
 def has_c(package: package_lib.Package) -> bool:
-    """Returns whether a test has a C source, even one `find` refuses."""
+    """Returns whether a test has a C source, even one `find` leaves out."""
     return unit_tests.has_c(package) or binaries_lib.has_c(
         _integration_binaries(package)
     )

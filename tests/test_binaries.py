@@ -275,6 +275,36 @@ def test_run_with_bin_gives_the_program_its_arguments_and_exit_code(
     assert ran.stdout == "--bin\nx\n"
 
 
+def test_run_with_bin_given_twice_is_an_error_and_builds_nothing(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+
+    for args in (
+        ["--bin", "client", "--bin", "hello"],
+        ["--bin=client", "--bin=hello"],
+        ["--bin", "client", "--bin=client"],
+    ):
+        ran = helpers.sacrist("run", *args, cwd=package)
+        assert ran.returncode == 2
+        assert ran.stdout == ""
+        assert ran.stderr == (
+            "error: `sacrist run` can run at most one binary, but --bin was "
+            "given more than once\n\n"
+            "Usage: sacrist run [OPTIONS] [ARGS]...\n\n"
+            "For more information, try '--help'.\n"
+        )
+    assert not (package / "build").exists()
+
+    # After the first argument of the program, it is one of them.
+    ran = helpers.sacrist(
+        "run", "--bin", "client", "one", "--bin", "hello", cwd=package
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am the client\n"
+
+
 def test_run_with_an_unknown_bin_fails_and_lists_the_binaries(
     tmp_path: pathlib.Path,
 ) -> None:

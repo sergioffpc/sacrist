@@ -649,6 +649,46 @@ def test_no_command_undoes_the_work_of_another(
     ]
 
 
+def test_no_choice_of_tests_undoes_the_work_of_another_command(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What ccache knows is compiled too, as far as Ninja says.
+    monkeypatch.setenv("CCACHE_DISABLE", "1")
+    sources = {
+        "src/main.cpp": _plain("binary"),
+        "src/three_test.cpp": _UNIT,
+        "tests/size.cpp": _LENGTH,
+        "tests/sum.c": "int main(void) { return 0; }\n",
+        "bench/sort.cpp": _plain("sort"),
+    }
+    package = _new_package(tmp_path, sources, _WITH_CHECK)
+
+    compiled = []
+    for command in 2 * (
+        "test -r --lib",
+        "build -r",
+        "test -r --test size",
+        "bench",
+        "test -r",
+    ):
+        done = helpers.sacrist(*command.split(), cwd=package)
+        assert done.returncode == 0, done.stderr
+        compiled.append(helpers.compiled(done.stderr))
+        # clangd knows what was not chosen, from the first command on.
+        assert _sources_of_clangd(package) == sorted(
+            [*sources, "src/length.cpp"]
+        )
+
+    assert compiled == [
+        ["length.cpp", "three_test.cpp"],
+        ["main.cpp"],
+        ["size.cpp"],
+        ["sort.cpp"],
+        ["sum.c"],
+        *([] for _ in range(5)),
+    ]
+
+
 def test_a_test_in_c_alone_does_not_have_the_package_built_again(
     tmp_path: pathlib.Path,
 ) -> None:

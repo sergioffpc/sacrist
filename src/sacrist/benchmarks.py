@@ -1,6 +1,6 @@
 """The benchmarks of a package: where they are, and how one is chosen."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from sacrist import binaries as binaries_lib
 from sacrist import package as package_lib
@@ -54,18 +54,19 @@ def _binaries(package: package_lib.Package) -> list[binaries_lib.Binary]:
 
 
 def select(
-    benchmarks: Sequence[programs.Program], name: str | None
+    benchmarks: Sequence[programs.Program], names: Collection[str]
 ) -> list[programs.Program]:
     """Chooses the benchmarks of a package to run.
 
     Args:
         benchmarks: The benchmarks of the package.
-        name: The name of the only one that the user asked for, or None.
+        names: The names of those that the user asked for, if any.
 
     Returns:
-        The one with the name, or all of them without a name.
+        Those with the names, or all of them without a name, in the order of
+        `benchmarks`.
 
     Raises:
-        errors.SacristError: None has the name.
+        errors.SacristError: None has one of the names.
     """
-    return programs.select(benchmarks, name, "benchmark", "bench/")
+    return programs.select(benchmarks, names, "benchmark", "bench/")

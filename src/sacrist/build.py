@@ -153,12 +153,10 @@ def build(
     """
     sources = library.find_sources(package)
     purpose = goal.purpose if goal else None
-    # A mistake in the tests or the benchmarks is only an error for those who
-    # build them.
-    tests = tests_lib.find(package, binaries, purpose is not _TEST)
-    benchmarks = programs_lib.collect(
-        package, (benchmarks_lib.find,), tolerant=purpose is not _BENCH
-    )
+    # A mistake in the tests or the benchmarks leaves them out here. The command
+    # that builds them has reported it before, unless they were not chosen.
+    tests = tests_lib.find(package, binaries)
+    benchmarks = programs_lib.collect(package, (benchmarks_lib.find,))
     if not (goal or binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
