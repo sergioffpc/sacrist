@@ -176,8 +176,8 @@ def test_an_option_cannot_set_what_sacrist_sets(
     tmp_path: pathlib.Path,
 ) -> None:
     _greet(tmp_path)
-    # A new package is a strict one, whose dependencies are hardened.
-    package = helpers.new_package(tmp_path, f"{_GREET} }}")
+    # The dependencies of a strict package are hardened.
+    package = helpers.new_package(tmp_path, f"{_GREET} }}", preset="strict")
     built = helpers.sacrist("build", "--release", "--verbose", cwd=package)
     assert built.returncode == 0, built.stderr
     (configure,) = (

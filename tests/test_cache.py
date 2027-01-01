@@ -27,14 +27,16 @@ _FAIL = "errno = EACCES; return -1;"
 _UNITS = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 
 
-def _built_package(tmp_path: pathlib.Path) -> pathlib.Path:
+def _built_package(
+    tmp_path: pathlib.Path, preset: str = "default"
+) -> pathlib.Path:
     """Creates a package with a dependency and builds both.
 
     Returns:
         The root of the package.
     """
     helpers.greet(tmp_path)
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset=preset)
     assert helpers.run(package) == "one\n"
     return package
 
@@ -110,7 +112,7 @@ def test_cache_shows_the_space_of_the_clones_and_of_the_builds(
 def test_what_hardens_a_library_counts_and_goes_with_its_build(
     tmp_path: pathlib.Path,
 ) -> None:
-    _built_package(tmp_path)
+    _built_package(tmp_path, "strict")
     before = _cache(tmp_path)
     # The files of sacrist there are too small to show.
     data = _entry("build") / "hardening" / "data"

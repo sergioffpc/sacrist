@@ -78,11 +78,12 @@ every tool that is missing, of another version or does not answer. A check that 
 remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
 and `PATH` changes.
 
-A package with the [strict preset](#strict-preset), as `sacrist new` writes
-it, also needs libc++ 22, the standard library of LLVM. The same check says
-when it is missing. A strict package that sets `stdlib = "libstdc++"` does not
-need it. Without the preset, a package only needs it for `stdlib = "libc++"`,
-and the check does not look for it.
+A package from `sacrist new` needs nothing else. One with the
+[strict preset](#strict-preset) also needs libc++ 22, the standard library of
+LLVM, and the sanitizer runtimes of Clang 22. The same check says when libc++ is
+missing. A strict package that sets `stdlib = "libstdc++"` does not need it. Any
+other package only needs it for `stdlib = "libc++"`, and the check does not look
+for it.
 
 A package with `[dependencies]` also needs the C compiler, whether it has `.c`
 sources or not: a dependency may have some.
@@ -91,9 +92,9 @@ sources or not: a dependency may have some.
 [Compiler cache](#compiler-cache).
 
 On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake`,
-`ninja-build` and `git`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
-`libclang-rt-22-dev` for the [strict preset](#strict-preset), and `ccache`. The
-compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
+`ninja-build` and `git`. The [strict preset](#strict-preset) also needs
+`libc++-22-dev`, `libc++abi-22-dev` and `libclang-rt-22-dev`, and `ccache` is
+optional. The compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
 `.devcontainer/` of this repository is a working environment with all of them.
 
 ### Installing
@@ -194,6 +195,12 @@ hello/
 `src/main.cpp`, add sources beside it, and run again: only what changed is
 compiled.
 
+The package has the [default preset](#presets): the usual compiler warnings,
+which do not fail the build. In place of the first command above,
+`sacrist new --preset strict hello` creates a package that refuses unsafe code
+from its first line, with the [strict preset](#strict-preset). That one
+[needs more to be installed](#requirements).
+
 The repository has no commit and nothing staged: what goes in the first one is
 up to you. The name of its branch comes from your git configuration. Inside an
 existing repository, `sacrist new` creates no other, and with `--vcs none` it
@@ -206,6 +213,7 @@ the package is created without a repository, and a warning says why.
 | --- | --- |
 | `sacrist new <name>` | Creates the package `<name>` in a new directory of that name, with a git repository |
 | `sacrist new --vcs none <name>` | Creates it without a git repository |
+| `sacrist new --preset strict <name>` | Creates it with the [strict preset](#strict-preset) |
 | `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
 | `sacrist build --release`, `sacrist build -r` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |
@@ -288,14 +296,9 @@ The sections below describe one thing each: [profiles](#profiles),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
 [benchmarks](#benchmarks),
 [dependencies](#dependencies), [the environment](#environment),
-[warnings](#warnings), [errors as values](#errors-as-values),
-[the manifest](#manifest), [debugging](#debugging) and
-[the compiler cache](#compiler-cache).
-
-A package that `sacrist new` creates has the [strict preset](#strict-preset):
-it is built with libc++ and without exceptions, its build fails on any compiler
-warning of a long list, and its program stops at the mistakes that the compiler
-cannot see.
+[warnings](#warnings), [presets](#presets),
+[errors as values](#errors-as-values), [the manifest](#manifest),
+[debugging](#debugging) and [the compiler cache](#compiler-cache).
 
 ### Profiles
 
@@ -324,9 +327,10 @@ hardening = "fast"   # "none", "fast", "extensive" or "debug"
 The value `"debug"` is a mode of the standard library and not the `debug`
 profile: either profile can have it. With the strict preset, it is the default
 of the `debug` profile, and `"extensive"` is that of `release`. Without the
-preset, a profile that does not set `hardening` has what the standard library
-does by itself. With libstdc++, `"debug"` changes the layout of the containers:
-code that was built without it cannot be given a container of the package.
+strict preset, a profile that does not set `hardening` has what the standard
+library does by itself. With libstdc++, `"debug"` changes the layout of the
+containers: code that was built without it cannot be given a container of the
+package.
 
 ### Standard and standard library
 
@@ -336,7 +340,7 @@ The `[package]` table of `sacrist.toml` sets both:
 [package]
 name = "hello"
 version = "0.1.0"
-edition = "2027"    # see "Strict preset"
+edition = "2027"    # see "Presets"
 cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 23 if left out
 stdlib = "libc++"   # or "libstdc++"
 ```
@@ -997,9 +1001,40 @@ deny = true
 A package with no `[lints]` table gets `all` and `extra`, not as errors. A
 change takes effect on the next build.
 
+### Presets
+
+`preset` in `[lints]` chooses how much is asked of the code. `sacrist new`
+writes `"default"`, or the one that `--preset` names:
+
+| | `preset = "default"` | `preset = "strict"` |
+| --- | --- | --- |
+| What for | Any C++ code, new or not | New code that is written to pass it, and has to be safe |
+| Warnings | `all` and `extra` | Nearly all those of Clang |
+| A warning is an error | No | Yes |
+| Standard library | libstdc++ | libc++ |
+| Exceptions | Yes | No |
+| The program stops at [what goes wrong](#what-stops-the-program) | No | Yes |
+
+- A package without a `preset` is built as one with `"default"`: to add the line
+  compiles nothing again. The one difference is `warnings`, which is then no
+  longer the whole list.
+- With either preset, `warnings` adds to its list, and a name that starts with
+  `no-` takes a warning out of it. So `everything` and `no-everything`, which
+  would replace the list, are refused:
+
+  ```toml
+  [lints]
+  preset = "default"
+  warnings = ["shadow", "no-unused-parameter"]
+  ```
+
+- `deny`, and `stdlib` and `exceptions` in `[package]`, win over the preset.
+- `edition` in `[package]` only changes the list of `"strict"`. What `all` and
+  `extra` hold is up to Clang.
+
 ### Strict preset
 
-`sacrist new` writes a manifest with the strict preset:
+`sacrist new --preset strict` writes this manifest:
 
 ```toml
 [package]
@@ -1017,15 +1052,12 @@ preset = "strict"
   enumerator, values that may be uninitialized or dangling, indexing and
   arithmetic on raw pointers, data used without its lock where the code is
   annotated for it, unused results, shadowed names, unreachable code, global
-  objects with a constructor or a destructor, and much more. `"strict"` is the
-  only preset.
+  objects with a constructor or a destructor, and much more.
 - `edition` chooses the version of the list. `"2027"` is the first and so far
   the only edition, and the one of a package that sets none. The list of an
   edition never changes: a warning that a newer Clang brings comes with a new
   edition, which a package moves to when it is ready.
-- `warnings` now adds to the list of the preset, and a name that starts with
-  `no-` takes a warning out of it. This switches one warning off and keeps the
-  rest:
+- `warnings` can switch one warning of the list off and keep the rest:
 
   ```toml
   [lints]
@@ -1033,13 +1065,10 @@ preset = "strict"
   warnings = ["no-global-constructors"]
   ```
 
-  Beside a preset, `warnings` refuses `everything` and `no-everything`: the
-  list of the preset is fixed, and what `-Weverything` means is not.
 - In `bench/`, `global-constructors` is off, and only there: the macro that
   registers a benchmark makes a global object. `warnings =
   ["global-constructors"]` turns it on there too.
-- `deny = false` leaves the warnings of the preset as warnings. With a preset,
-  the default is `true`.
+- `deny = false` leaves the warnings of the preset as warnings.
 - Two warnings are left out of the list because a package cannot always
   satisfy them, and can be switched on by name: `weak-vtables`, which
   header-only code cannot pass, and `thread-safety-negative`, which reaches
@@ -1228,20 +1257,20 @@ all the tables and keys that it takes:
 | --- | --- | --- | --- | --- |
 | `[package]` | `name` | string | required | The name of the package, of its library and of the binary of `src/main.cpp` |
 | `[package]` | `version` | string | none | The version of the package |
-| `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes what a preset of `[lints]` turns on |
+| `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes the warnings of the strict preset |
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `23` | The C++ standard |
-| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with a preset | The C++ standard library |
-| `[package]` | `exceptions` | boolean | `true`; `false` with a preset | Whether the C++ code may use `throw` and `try` |
+| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with the strict preset | The C++ standard library |
+| `[package]` | `exceptions` | boolean | `true`; `false` with the strict preset | Whether the C++ code may use `throw` and `try` |
 | `[package]` | `rtti` | boolean | `true` | Whether the C++ code may use `dynamic_cast` and `typeid` |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps what it refers to nothing of: every object of a static library and, with the strict preset, the shared library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | the source in `src/main.cpp` or `src/bin/` that the `name` has | The source of the binary, from the package root |
-| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib` and `exceptions` |
+| `[lints]` | `preset` | string: `"default"` or `"strict"` | none, which builds as `"default"` | The [preset](#presets): the list of compiler warnings, whether they are errors, the checks that stop the program, and the defaults of `stdlib` and `exceptions` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
-| `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
-| `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
+| `[lints]` | `deny` | boolean | `false`; `true` with the strict preset | Whether a warning is an error |
+| `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with the strict preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
 | `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |

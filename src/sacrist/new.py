@@ -48,17 +48,18 @@ class Vcs(enum.Enum):
     NONE = "none"
 
 
-def new_package(path: pathlib.Path, vcs: Vcs) -> None:
+def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
     """Creates a package with a binary in a new directory.
 
-    The package has the strict preset of the newest edition, which its
-    source passes without a warning. It gets a git repository too, unless it
-    is already inside one. If git cannot create it, the package is created
-    all the same, with a warning on stderr.
+    The package has the newest edition, and its source passes each preset
+    without a warning. It gets a git repository too, unless it is already
+    inside one. If git cannot create it, the package is created all the same,
+    with a warning on stderr.
 
     Args:
         path: The directory to create. Its last component names the package.
         vcs: The repository to create.
+        preset: The preset of its `[lints]`, one of `editions.PRESETS`.
 
     Raises:
         errors.SacristError: The path already exists, or its last component
@@ -74,7 +75,7 @@ def new_package(path: pathlib.Path, vcs: Vcs) -> None:
             name=path.name,
             edition=editions.NEWEST,
             cxx=package_lib.DEFAULT_CXX,
-            preset=editions.STRICT,
+            preset=preset,
         ),
         encoding="utf-8",
     )

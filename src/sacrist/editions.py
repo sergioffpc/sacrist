@@ -1,14 +1,22 @@
-"""The editions: what a preset of `[lints]` turns on in each of them.
+"""The presets of `[lints]`, and the list of the strict one in each edition.
 
-An edition fixes the list of a preset. A warning that only a newer Clang
-has comes with a new edition, and never changes an old one.
+An edition fixes the list of the strict preset. A warning that only a newer
+Clang has comes with a new edition, and never changes an old one.
 """
+
+# The preset that names how a package without a preset is built.
+DEFAULT_PRESET = "default"
 
 # The preset that turns on nearly every warning of the compiler, as errors.
 STRICT = "strict"
 
 # The presets that `preset` in `[lints]` accepts.
-PRESETS = (STRICT,)
+PRESETS = (DEFAULT_PRESET, STRICT)
+
+# The warnings of a package without a preset, and of one with the default
+# preset. They belong to no edition: what each of the two groups holds is up
+# to the installed compiler.
+DEFAULT_WARNINGS = ("all", "extra")
 
 # The strict list of the edition 2027: every warning group of Clang 22,
 # which is what `-Weverything` turns on there, except those that
@@ -439,11 +447,10 @@ DEFAULT = EDITIONS[0]
 NEWEST = EDITIONS[-1]
 
 
-def warnings(preset: str, edition: str) -> tuple[str, ...]:
-    """Returns the warnings that a preset turns on in an edition.
+def strict_warnings(edition: str) -> tuple[str, ...]:
+    """Returns the warnings that the strict preset turns on in an edition.
 
     Args:
-        preset: One of `PRESETS`.
         edition: One of `EDITIONS`.
 
     Returns:
@@ -451,4 +458,4 @@ def warnings(preset: str, edition: str) -> tuple[str, ...]:
         order the compiler needs: a name that starts with `no-` switches off
         part of what comes before it.
     """
-    return {STRICT: _STRICT}[preset][edition]
+    return _STRICT[edition]
