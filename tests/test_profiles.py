@@ -503,7 +503,11 @@ int main() {
 def _c_package(
     tmp_path: pathlib.Path, package_fields: str = ""
 ) -> pathlib.Path:
-    """Creates a package whose binary reports the flags of its C source."""
+    """Creates a package whose binary reports the flags of its C source.
+
+    Returns:
+        Its root.
+    """
     package = _new_package(tmp_path, package_fields)
     _write(package, "src/flags.c", _FLAGS_C)
     helpers.write_main(package, _FLAGS_MAIN)

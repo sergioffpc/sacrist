@@ -4,6 +4,7 @@
 """
 
 import argparse
+import itertools
 from typing import NoReturn
 
 
@@ -22,9 +23,9 @@ class Parser(argparse.ArgumentParser):
         """Returns the whole help of the command."""
         blocks = [f"{self.description}\n", self.format_usage()]
         for group in self._action_groups:
-            rows = [
-                row for action in group._group_actions for row in _rows(action)
-            ]
+            rows = list(
+                itertools.chain.from_iterable(map(_rows, group._group_actions))
+            )
             if rows:
                 width = max(len(name) for name, _ in rows)
                 blocks.append(

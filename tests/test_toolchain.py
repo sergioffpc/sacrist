@@ -49,7 +49,11 @@ def _env(
 
 
 def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates the hello-world package and returns its root."""
+    """Creates the hello-world package.
+
+    Returns:
+        Its root.
+    """
     created = helpers.sacrist("new", "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     return tmp_path / "hello"

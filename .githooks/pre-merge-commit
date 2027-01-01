@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Checks which branches are merged into main and develop."""
+"""Checks the branches that are merged, and the style of the result."""
 
 import os
 
 import common
+
+common.check_style()
 
 branch = common.current_branch()
 

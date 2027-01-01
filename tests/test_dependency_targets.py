@@ -147,7 +147,11 @@ def test_a_mistake_in_the_targets_is_reported(
 
 
 def _error(package: pathlib.Path) -> str:
-    """Builds a package, which must fail, and returns all that it says."""
+    """Builds a package, which must fail.
+
+    Returns:
+        All that sacrist says.
+    """
     built = helpers.sacrist("build", cwd=package)
     assert built.returncode == 1, built.stderr
     return built.stderr

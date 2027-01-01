@@ -143,7 +143,11 @@ def test_a_mistake_shows_the_usage_of_the_command(
 
 
 def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates a package, and returns its root."""
+    """Creates a package.
+
+    Returns:
+        Its root.
+    """
     created = helpers.sacrist("new", "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     return tmp_path / "hello"

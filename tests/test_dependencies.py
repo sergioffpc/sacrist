@@ -107,7 +107,11 @@ def _greet_cpp(text: str) -> str:
 
 
 def _greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
-    """Creates the repository of a library, with one commit tagged v1."""
+    """Creates the repository of a library, with one commit tagged v1.
+
+    Returns:
+        Its root.
+    """
     repository = tmp_path / "greet"
     _commit(
         repository,

@@ -15,7 +15,7 @@ def is_missing(commit: str) -> bool:
 
 
 def check_messages(remote: str, commit: str) -> None:
-    """Fails if a commit that the remote lacks has a message out of the rules."""
+    """Fails if a commit that the remote lacks has a wrong message."""
     log = common.git(
         "log", "--format=%h %s", commit, "--not", f"--remotes={remote}"
     )

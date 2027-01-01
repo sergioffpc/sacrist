@@ -73,7 +73,11 @@ int Port() { return 8080; }
 
 
 def _new_package(tmp_path: pathlib.Path, name: str = "hello") -> pathlib.Path:
-    """Creates a package with `sacrist new` and returns its root."""
+    """Creates a package with `sacrist new`.
+
+    Returns:
+        Its root.
+    """
     created = helpers.sacrist("new", name, cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     return tmp_path / name
@@ -105,7 +109,11 @@ def _add_to_manifest(package: pathlib.Path, text: str) -> None:
 
 
 def _output(binary: pathlib.Path) -> str:
-    """Runs a built binary and returns what it prints."""
+    """Runs a built binary.
+
+    Returns:
+        What it prints.
+    """
     return subprocess.run(
         [binary], check=True, capture_output=True, text=True
     ).stdout
@@ -742,7 +750,11 @@ int main() {{
 
 
 def _build_package(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates a package of four binaries that say how they were built."""
+    """Creates a package of four binaries that say how they were built.
+
+    Returns:
+        Its root.
+    """
     package = _new_package(tmp_path)
     helpers.write_main(package, _BUILD_MAIN.format(name="hello"))
     _write(package, "src/bin/client.cpp", _BUILD_MAIN.format(name="client"))

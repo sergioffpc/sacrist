@@ -7,7 +7,8 @@ import shutil
 import subprocess
 import sys
 
-from sacrist import editions, errors
+from sacrist import editions
+from sacrist import errors
 from sacrist import git as git_lib
 from sacrist import package as package_lib
 

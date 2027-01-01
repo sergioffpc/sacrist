@@ -21,11 +21,13 @@ import tempfile
 from typing import Any
 
 from sacrist import cmake as cmake_lib
-from sacrist import errors, process, profiles
+from sacrist import errors
 from sacrist import git as git_lib
 from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
+from sacrist import process
+from sacrist import profiles
 from sacrist import toolchain as toolchain_lib
 
 # CMake's name for the build type of each profile. A library may choose one
@@ -277,11 +279,11 @@ def link(package: package_lib.Package, target: str) -> list[str]:
         The lines. The headers of the dependencies are `SYSTEM` headers:
         the code that `cmake` returns sees to that.
     """
-    return [
-        f"target_link_libraries({target} PRIVATE {linked})"
-        for dependency in package.dependencies
-        for linked in dependency.targets
-    ]
+    lines = []
+    for dependency in package.dependencies:
+        for linked in dependency.targets:
+            lines.append(f"target_link_libraries({target} PRIVATE {linked})")
+    return lines
 
 
 def missing_targets(

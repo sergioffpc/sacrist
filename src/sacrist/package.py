@@ -7,9 +7,11 @@ import os
 import pathlib
 import re
 
-from sacrist import editions, errors, profiles
+from sacrist import editions
+from sacrist import errors
 from sacrist import lints as lints_lib
 from sacrist import manifest as manifest_lib
+from sacrist import profiles
 
 MANIFEST_NAME = "sacrist.toml"
 
