@@ -169,11 +169,12 @@ cd hello
 sacrist run
 ```
 
-`sacrist new hello` creates the directory `hello/` with a manifest, a source
-and a `.gitignore`:
+`sacrist new hello` creates the directory `hello/` with a manifest, a source,
+a `.gitignore` and a git repository:
 
 ```
 hello/
+├── .git/
 ├── .gitignore
 ├── sacrist.toml
 └── src/
@@ -185,11 +186,18 @@ hello/
 `src/main.cpp`, add sources beside it, and run again: only what changed is
 compiled.
 
+The repository has no commit and nothing staged: what goes in the first one is
+up to you. The name of its branch comes from your git configuration. Inside an
+existing repository, `sacrist new` creates no other, and with `--vcs none` it
+never does; `.gitignore` is written all the same. If git is missing or fails,
+the package is created without a repository, and a warning says why.
+
 ### Commands
 
 | Command | What it does |
 | --- | --- |
-| `sacrist new <name>` | Creates the package `<name>` in a new directory of that name |
+| `sacrist new <name>` | Creates the package `<name>` in a new directory of that name, with a git repository |
+| `sacrist new --vcs none <name>` | Creates it without a git repository |
 | `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
 | `sacrist build --release` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |

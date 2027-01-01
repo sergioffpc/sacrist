@@ -40,6 +40,13 @@ def main(argv: list[str] | None = None) -> int:
     new_parser.add_argument(
         "path", type=pathlib.Path, help="the directory to create"
     )
+    new_parser.add_argument(
+        "--vcs",
+        choices=[vcs.value for vcs in new.Vcs],
+        default=new.Vcs.GIT.value,
+        help="the repository to create, unless the directory is already "
+        "inside one (default: %(default)s)",
+    )
     build_parser = commands.add_parser("build", help="build the package")
     run_parser = commands.add_parser(
         "run",
@@ -66,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "new":
-            new.new_package(args.path)
+            new.new_package(args.path, new.Vcs(args.vcs))
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             build_lib.build(package, args.profile, binaries)
