@@ -48,8 +48,9 @@ arm64; macOS is untested.
 
 **Status:** early development, not yet released. `sacrist new`,
 `sacrist build` and `sacrist run` work for a package with a library, one or
-more binaries or both, in the `dev` and `release` profiles. Dependencies,
-tests, workspaces and plugins are planned: the design and the release plan are
+more binaries or both, in the `debug` and `release` profiles, with
+[dependencies](#dependencies) from git that install a CMake package. Tests,
+workspaces and plugins are planned: the design and the release plan are
 in [docs/design.md](docs/design.md), and what changed is in
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -68,6 +69,7 @@ it. To build projects, it needs these tools:
 | lld | 22 | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
+| git, for a package with [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
 
 `sacrist build` and `sacrist run` check them first, and report in one message
 every tool that is missing, of another version or does not answer. A check that passed is
@@ -80,11 +82,14 @@ when it is missing. A strict package that sets `stdlib = "libstdc++"` does not
 need it. Without the preset, a package only needs it for `stdlib = "libc++"`,
 and the check does not look for it.
 
+A package with dependencies also needs the C compiler, whether it has `.c`
+sources or not: a dependency may have some.
+
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
-On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake` and
-`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
+On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake`,
+`ninja-build` and `git`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
 `libclang-rt-22-dev` for the [strict preset](#strict-preset), and `ccache`. The
 compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
 `.devcontainer/` of this repository is a working environment with all of them.
@@ -149,12 +154,13 @@ pipx uninstall sacrist      # if it was installed with pipx
 uv tool uninstall sacrist   # if it was installed with uv
 ```
 
-That removes the command and its environment. sacrist keeps nothing else on
-the machine: no configuration and no cache of its own. What is left is in the
-packages it built, and is safe to delete:
+That removes the command and its environment. sacrist keeps no configuration.
+What is left is safe to delete:
 
 - the `build/` directory of each package;
-- the `compile_commands.json` link in the root of each package.
+- the `compile_commands.json` link in the root of each package;
+- `~/.sacrist`, or the directory that `SACRIST_HOME` names, with the clones
+  and the builds of the [dependencies](#dependencies).
 
 The objects that ccache stored belong to ccache: `ccache --clear` empties its
 cache. The clone, if there is one, is an ordinary directory.
@@ -169,11 +175,12 @@ cd hello
 sacrist run
 ```
 
-`sacrist new hello` creates the directory `hello/` with a manifest, a source
-and a `.gitignore`:
+`sacrist new hello` creates the directory `hello/` with a manifest, a source,
+a `.gitignore` and a git repository:
 
 ```
 hello/
+├── .git/
 ├── .gitignore
 ├── sacrist.toml
 └── src/
@@ -181,47 +188,85 @@ hello/
 ```
 
 `sacrist run` builds the package and runs its binary, which prints
-`Hello, world!`. The binary is `build/dev/hello`. From here, edit
+`Hello, world!`. The binary is `build/debug/hello`. From here, edit
 `src/main.cpp`, add sources beside it, and run again: only what changed is
 compiled.
+
+The repository has no commit and nothing staged: what goes in the first one is
+up to you. The name of its branch comes from your git configuration. Inside an
+existing repository, `sacrist new` creates no other, and with `--vcs none` it
+never does; `.gitignore` is written all the same. If git is missing or fails,
+the package is created without a repository, and a warning says why.
 
 ### Commands
 
 | Command | What it does |
 | --- | --- |
-| `sacrist new <name>` | Creates the package `<name>` in a new directory of that name |
-| `sacrist build` | Builds the library and every binary of the package, in `build/dev/` |
-| `sacrist build --release` | Builds them optimized, in `build/release/` |
+| `sacrist new <name>` | Creates the package `<name>` in a new directory of that name, with a git repository |
+| `sacrist new --vcs none <name>` | Creates it without a git repository |
+| `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
+| `sacrist build --release`, `sacrist build -r` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |
-| `sacrist run -- a b` | Passes whatever follows `--` to the program |
+| `sacrist run a b` | Passes `a b` to the program |
+| `sacrist run -- --help` | Passes whatever follows `--`. It is needed when the first argument starts with `-` |
 | `sacrist run --release` | Builds in release, then runs the binary |
+| `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
+| `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
+| `sacrist clean` | Deletes the `build/` directory of the package |
+| `sacrist cache` | Shows the space that the [clones and the builds](#the-cache) of dependencies take |
+| `sacrist cache --prune 30d` | Deletes those that were not used for 30 days |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
-`build` and `run` work from the package root and from any directory below it.
+The options of sacrist come before the first argument of the program, and
+whatever comes after it is for the program. `--verbose` and `--locked` may come
+before the command too, as in `sacrist -v build`. The name of an option cannot
+be cut: `--rel` is an error.
+
+`build`, `run` and `clean` work from the package root and from any directory
+below it.
 `run` returns the exit code of the program. A command that fails prints lines
 that start with `error:` and returns a status that is not zero.
+
+`sacrist clean` deletes `build/` and nothing else: the dependencies stay in
+[the cache](#the-cache), and the `compile_commands.json` link stays for the next
+build, which fills `build/` again. It follows no link, so if `build` itself is
+one, the link goes and what it points to stays. As for a build, a mistake in
+`sacrist.toml` is an error.
+
+#### The commands of a build
+
+A build shows its progress and what the compiler has to say. With `-v`, or
+`--verbose`, it also shows each command that builds the package and its
+dependencies, and all that it prints: those of git and of CMake, which start
+with `+`, and those of the compiler and the linker, with every flag. Only what
+the build has to do is shown: to see the command of a source that is up to date,
+look for it in `compile_commands.json`.
+
+All of it goes to stderr, so with `sacrist run -v` stdout still has only what the
+program prints. The option changes nothing in what is built.
 
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
-[the environment](#environment), [warnings](#warnings),
-[errors as values](#errors-as-values), [the manifest](#manifest), [debugging](#debugging) and
+[dependencies](#dependencies), [the environment](#environment),
+[warnings](#warnings), [errors as values](#errors-as-values),
+[the manifest](#manifest), [debugging](#debugging) and
 [the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):
-it is built with libc++, without exceptions and without RTTI, its build fails
-on any compiler warning of a long list, and its program stops at the mistakes
-that the compiler cannot see.
+it is built with libc++ and without exceptions, its build fails on any compiler
+warning of a long list, and its program stops at the mistakes that the compiler
+cannot see.
 
 ### Profiles
 
-`build` and `run` use the `dev` profile: no optimization, with debug
+`build` and `run` use the `debug` profile: no optimization, with debug
 information and assertions (`-O0 -g`). With `--release` they use the `release`
 profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
 its own directory below `build/`, so switching between them recompiles nothing.
 
-The `[profile.dev]` and `[profile.release]` tables of `sacrist.toml` take one
+The `[profile.debug]` and `[profile.release]` tables of `sacrist.toml` take one
 key so far, `hardening`, which sets how much the standard library checks in
 that profile:
 
@@ -237,11 +282,12 @@ hardening = "fast"   # "none", "fast", "extensive" or "debug"
 | `"extensive"` | Those, and more that cost little | `_GLIBCXX_ASSERTIONS`: libstdc++ has nothing between it and the next one |
 | `"debug"` | Every check, with a message | `_GLIBCXX_ASSERTIONS` and `_GLIBCXX_DEBUG`, which also checks iterators and is slow |
 
-With the strict preset, a profile that does not set it has `"debug"` in `dev`
-and `"extensive"` in `release`. Without the preset, it has what the standard
-library does by itself. With libstdc++, `"debug"` changes the layout of the
-containers: code that was built without it cannot be given a container of the
-package.
+The value `"debug"` is a mode of the standard library and not the `debug`
+profile: either profile can have it. With the strict preset, it is the default
+of the `debug` profile, and `"extensive"` is that of `release`. Without the
+preset, a profile that does not set `hardening` has what the standard library
+does by itself. With libstdc++, `"debug"` changes the layout of the containers:
+code that was built without it cannot be given a container of the package.
 
 ### Standard and standard library
 
@@ -319,7 +365,7 @@ under the [strict preset](#strict-preset), a binary that refers to nothing in
 the shared library is not linked to it at all, unless `whole-archive` is
 `true`.
 
-The library is written to the directory of the profile, `build/dev/` or
+The library is written to the directory of the profile, `build/debug/` or
 `build/release/`, next to the binaries, as `lib<package>.a` or
 `lib<package>.so`. A build removes from the directory of its profile the
 binaries and the library that the package no longer produces.
@@ -341,7 +387,7 @@ hello/
 ```
 
 A package can have several binaries. All of them are built by `sacrist build`,
-each to `<name>` in the directory of the profile, `build/dev/` or
+each to `<name>` in the directory of the profile, `build/debug/` or
 `build/release/`, and all are linked to the library of the package.
 
 - `src/main.cpp` is the binary with the name of the package.
@@ -364,6 +410,19 @@ each to `<name>` in the directory of the profile, `build/dev/` or
   of the cases above, the table gives that binary another name, which is also
   how a file whose name cannot name a binary gets one. Two tables with the
   same `path` are an error.
+- A `[[bin]]` table with no `path` is the binary that one of the first three
+  cases gives that `name`, and changes nothing in it:
+
+  ```toml
+  [[bin]]
+  name = "client"
+  ```
+
+  This is `src/bin/client.cpp`, or `.cc`, `.cxx` or `.c`, or the directory
+  `src/bin/client/` with its `main.cpp`. With the name of the package, it may
+  be `src/main.cpp` too. The name has to be the same, with `-` and `_` as they
+  are. It is an error if there is none of them, if there is more than one, or
+  if the only one is the `path` of another table.
 
 The name of a binary follows the rules of the name of a package: letters,
 digits, `-` and `_`, starting with a letter. Two binaries with the same name
@@ -376,8 +435,295 @@ library.
 `run` fails and lists the binaries of the package. `--bin` and `--release` go
 together: `sacrist run --release --bin client`.
 
+### Dependencies
+
+The `[dependencies]` table of `sacrist.toml` names the libraries that the
+package uses. Each one comes from a git repository, and `tag`, `rev` or
+`branch` may say which commit:
+
+```toml
+[dependencies]
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+```
+
+```cpp
+#include <fmt/core.h>
+
+int main() { fmt::print("Hello from {}!\n", "fmt"); }
+```
+
+There is nothing else to write: the next `sacrist build` or `sacrist run`
+clones the library with its submodules, builds it and links it into the
+library and the binaries of the package.
+
+- `git` is whatever `git clone` takes, with the credentials that git has. A
+  path of the machine may be relative to the package root.
+- With `git` alone, the dependency is the default branch of the repository,
+  whatever its name is. In a repository of the machine, that is what is checked
+  out there. The first build uses its last commit, and the builds after it that
+  same one: see [the lockfile](#the-lockfile).
+- To choose something else, set one of these, and only one:
+  - `tag` is the name of a tag.
+  - `rev` is the hash of a commit, whole or cut to at least 7 digits. The commit
+    has to be in the history of a branch or of a tag. The hash of an annotated
+    tag is not that of its commit, and is an error.
+  - `branch` is the name of a branch. The first build uses its last commit, and
+    the builds after it that same one, as with the default branch.
+- The name of the dependency is the name of its CMake package: with `fmt`,
+  sacrist looks for the package that `find_package(fmt)` finds, and links the
+  target `fmt::fmt`. A library that installs no CMake package with that name
+  needs a recipe: see
+  [Libraries without a CMake package](#libraries-without-a-cmake-package).
+- `targets` names the CMake targets to link, in place of that one. See
+  [Choosing the targets](#choosing-the-targets).
+- The headers of a dependency are system headers: they give no warnings,
+  whatever `[lints]` says.
+
+#### Choosing the targets
+
+Many libraries export several CMake targets, or none that is named after the
+library. `targets` lists those to link:
+
+```toml
+[dependencies]
+absl = { git = "https://github.com/abseil/abseil-cpp", tag = "20250814.1", targets = ["absl::strings", "absl::flat_hash_map"] }
+```
+
+The list takes the place of `<name>::<name>`: to link that one too, name it. It
+has at least one target, and none twice. A change of `targets` takes effect on
+the next build, and the library is not built again.
+
+A target that does not exist, or that cannot be linked, such as a program or a
+plugin, is an error that lists those of the library to choose from. So is a
+library with no `<name>::<name>` when there is no `targets`:
+
+```
+error: dependency fmt: the library exports no target to link named "fmt::headers" (available: "fmt::fmt", "fmt::fmt-header-only")
+error: dependency shapes: the library exports no target to link named "shapes::shapes": choose those to link with targets (available: "shapes::circle", "shapes::square")
+```
+
+A target that the CMake package of the library brings from elsewhere, such as
+`Threads::Threads`, can be named too, although the list leaves it out. So can
+a target of a dependency that comes before this one in the manifest, but not
+of one that comes after it.
+
+#### Libraries without a CMake package
+
+Some libraries, such as [stb](https://github.com/nothings/stb), do not use
+CMake, and others install no CMake package. For one of them, write a recipe:
+the file `cmake/<name>.cmake` in the package, with the name of the dependency,
+which defines the targets of the library in CMake. It needs no `install()`.
+
+```toml
+[dependencies]
+stb = { git = "https://github.com/nothings/stb", rev = "21866938dc8288aec83f31bb02e655a0d3847cd7" }
+```
+
+```cmake
+# cmake/stb.cmake
+add_library(stb ${CMAKE_CURRENT_LIST_DIR}/stb/stb.c)
+target_include_directories(stb PUBLIC ${stb_SOURCE_DIR})
+```
+
+```c
+/* cmake/stb/stb.c */
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+```
+
+The package can then include `stb_image.h`. Without a recipe, the error says
+which file to write:
+
+```
+error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: write the CMake code that defines its targets in cmake/stb.cmake
+```
+
+- `<name>_SOURCE_DIR` is the directory with the sources of the library.
+- Any other file that the recipe needs goes in `cmake/<name>/`, which is
+  `${CMAKE_CURRENT_LIST_DIR}/<name>` in the recipe. sacrist builds from a copy
+  of the recipe and of that directory: a recipe cannot use other files of the
+  package, and the messages of CMake and of the compiler name the copy. Hidden
+  files and directories, names that end with `~` and `__pycache__` are left
+  out: a recipe cannot use them, and a change in them builds nothing again.
+- Each library that the recipe defines is a target `<name>::<target>` for the
+  package, such as `stb::stb`, and [`targets`](#choosing-the-targets) chooses
+  among them. Only these libraries are built, with what they need. Plugins,
+  which are `MODULE` libraries, and programs are left out.
+- A header that a custom target generates needs an `add_dependencies` from the
+  library to that target, or it is not generated.
+- To give a target another name for the package, set its `EXPORT_NAME`. An
+  `ALIAS` is not exported, and cannot do that.
+  `sacrist_list_targets(<variable>)` sets a variable to the list of the
+  libraries defined so far. With it, a recipe takes the prefix off the targets
+  of a library that has a `CMakeLists.txt`:
+
+  ```cmake
+  # cmake/shapes.cmake: shapes_circle becomes shapes::circle
+  add_subdirectory(${shapes_SOURCE_DIR} upstream)
+  sacrist_list_targets(targets)
+  foreach(target IN LISTS targets)
+    string(REGEX REPLACE "^shapes_(.*)" "\\1" name ${target})
+    set_target_properties(${target} PROPERTIES EXPORT_NAME ${name})
+  endforeach()
+  ```
+
+- A library with a recipe is used through it, even if the library installs a
+  CMake package.
+- sacrist writes the CMake package. A recipe can write its config file instead,
+  `<name>-config.cmake` in the directory `<name>_PACKAGE_DIR`, where the targets
+  are in `<name>-targets.cmake`. It has to do so when a target links to one that
+  `find_package` brought, which the package has to find too:
+
+  ```cmake
+  # cmake/sqlite3.cmake
+  find_package(Threads REQUIRED)
+  add_library(sqlite3 ${sqlite3_SOURCE_DIR}/sqlite3.c)
+  target_include_directories(sqlite3 PUBLIC ${sqlite3_SOURCE_DIR})
+  target_link_libraries(sqlite3 PRIVATE Threads::Threads)
+  file(WRITE ${sqlite3_PACKAGE_DIR}/sqlite3-config.cmake [[
+  include(CMakeFindDependencyMacro)
+  find_dependency(Threads)
+  include(${CMAKE_CURRENT_LIST_DIR}/sqlite3-targets.cmake)
+  ]])
+  ```
+
+After a change to the recipe, or to a file in `cmake/<name>/`, the next build
+builds the library again. Two projects with the same recipe share the build.
+
+#### How a library is built
+
+Each library is built by itself, apart from the package, with CMake and Ninja.
+It gets the compiler, the standard library and its `hardening`, and the flags
+of [the profile](#profiles) from the package, and the C++ standard too, unless
+it sets its own. It does not get the warnings of `[lints]`, and it may use
+exceptions and RTTI. It is a static library, with position-independent code.
+Only what the library installs is built, so its tests and examples are not. The
+output of its build is only shown when it fails. A library with a
+[recipe](#libraries-without-a-cmake-package) is built in the same way, except
+that nothing is installed.
+
+The libraries of a package with the [strict preset](#strict-preset) are hardened
+as the package is. In the `debug` profile, a library that does something that
+C++ leaves undefined, such as a signed overflow or an access out of the bounds
+of an array, [stops the program](#what-stops-the-program) with a message that
+names its source and the line. What is defined does not stop it, in the sources
+of the library nor in its headers: an unsigned number that wraps around, or an
+implicit conversion that loses a value. A library whose `CMakeLists.txt` keeps
+sacrist from hardening it is an error, and builds with a
+[recipe](#libraries-without-a-cmake-package).
+
+What a library needs to find, such as another library, it looks for on the
+machine: dependencies of a dependency cannot be declared yet.
+
+A library is built once. Another project that has the same dependency, at the
+same commit and with the same configuration, gets the build that is there, and
+so does the same project after its `build` directory was deleted. sacrist then
+says `reusing the build of fmt`, once. Two sacrist processes that need the same
+library build it once too: one of them waits for the other. A build that was
+interrupted is never used: the library is built again from nothing.
+
+The clones and the builds are kept in `~/.sacrist`, outside the package:
+
+| Directory | What it holds |
+| --- | --- |
+| `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library. A package with the strict preset and one without it do not share a build |
+
+`SACRIST_HOME` names another directory in its place. It may be relative to the
+directory sacrist is started in. Its file system needs to have locks, which
+some network ones lack. Nothing in it has to be kept: what was deleted is cloned
+and built again. It cannot be moved, so after a change of `SACRIST_HOME` the
+libraries are cloned and built again too.
+
+A library that was built is not looked at again. If it used something that it
+found on the machine and that has changed since, delete its directory in
+`~/.sacrist/build`, while no sacrist is running, to have it built again.
+
+#### The cache
+
+`~/.sacrist` only grows by itself. `sacrist cache` shows the space that it takes
+on the disk, from any directory:
+
+```
+/home/me/.sacrist:
+  2 clones  41.3MiB
+  5 builds  118.0MiB
+  total     159.3MiB
+```
+
+A build shares the files of the history of the library with its clone. They
+count once, with the clones.
+
+`sacrist cache --prune 30d` deletes each clone and each build that no build of a
+package used in the last 30 days, and says how much space the disk got back. The
+age is a whole number of hours, days or weeks, as in `12h`, `30d` or `4w`. With
+`0d`, everything goes. What a running sacrist uses is left alone, whatever its
+age, so the command is safe at any moment. What is missing later is cloned and
+built again.
+
+- What an interrupted clone left behind goes too, once nothing was written to it
+  for that long.
+- A clone or a build from a version of sacrist that did not record its use counts
+  as used when something in it was last written.
+- Neither `sacrist cache` nor `sacrist clean` touches the cache of
+  [ccache](#compiler-cache).
+
+#### The lockfile
+
+The first build writes `sacrist.lock`, beside `sacrist.toml`, with the exact
+commit of each dependency. Commit it to the repository of the package: every
+build after that, on any machine, uses those commits, even if a branch or a tag
+has moved. A build that changes nothing in the file does not write it, and a
+commit that is already in `~/.sacrist` is used without reaching its repository.
+
+- After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
+  `sacrist.toml`, or after one of them is added or taken out, the next build
+  finds the commit of that dependency again and leaves the others as they are. A
+  dependency that is added or removed is added to the file or removed from it.
+- To move a dependency to the last commit of its branch, delete its
+  `[[package]]` from `sacrist.lock` and build. Delete the file to do it for all
+  of them. With `git` alone, that is the branch that is the default one by then.
+  A tag that was cloned on this machine stays where it was.
+- With `--locked`, `sacrist build` and `sacrist run` fail if the file needs to
+  change, before anything is cloned, and say what would change. Use it in
+  continuous integration, where nobody commits the new file:
+
+  ```
+  error: /home/me/hello/sacrist.lock needs to change, which --locked does not allow. Without it, this command would:
+    change fmt, from the tag "12.0.0" of "https://github.com/fmtlib/fmt" to the tag "12.1.0" of "https://github.com/fmtlib/fmt"
+  ```
+
+The file is TOML:
+
+```toml
+version = 1
+
+[[package]]
+name = "fmt"
+source = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
+```
+
+| Key | Type | What it holds |
+| --- | --- | --- |
+| `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
+| `[[package]]` | array of tables | One for each dependency, sorted by name |
+| `name` | string | The name of the dependency |
+| `source` | table | `git` and, if there is one, the `tag`, `rev` or `branch`, as `sacrist.toml` has them |
+| `commit` | string | The whole hash of the commit, in lowercase |
+
+A file with anything else in it, such as the marks of a merge conflict, is an
+error: restore it, or delete it to lock every dependency again. So is a
+`commit` that is not the `rev` beside it, and one that the repository no longer
+has.
+
+`sacrist.lock` may be a symbolic link: sacrist writes the file that it points
+to.
+
 ### Environment
 
+- `SACRIST_HOME` is the directory for the clones and the builds of the
+  [dependencies](#dependencies), `~/.sacrist` without it.
 - `CXX` chooses the C++ compiler, by a name in `PATH` or by a path, which may be
   relative to the directory sacrist is started in. It has to be a single
   program, without arguments, and it has to be Clang: any other compiler is an
@@ -387,9 +733,25 @@ together: `sacrist run --release --bin client`.
   A `CC` that breaks the rules is an error even in a package with no C.
 - `CXXFLAGS` and `LDFLAGS` have no effect on the build. sacrist sets every flag
   itself and warns when one of them is set.
+- The build of a dependency gets few variables, so that projects can share it.
+  Another value of one of these is another build, and a path in it has to be
+  absolute:
+  - `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `LIBRARY_PATH`,
+    `SOURCE_DATE_EPOCH` and `CLANG_NO_DEFAULT_CONFIG`, for Clang.
+  - `CMAKE_PREFIX_PATH`, `CMAKE_INCLUDE_PATH`, `CMAKE_LIBRARY_PATH`,
+    `CMAKE_PROGRAM_PATH` and `CMAKE_POLICY_VERSION_MINIMUM`, for CMake.
+  - `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `LD_LIBRARY_PATH`, `HOME` and
+    `XDG_CONFIG_HOME`.
+
+  `TMPDIR`, `CMAKE_BUILD_PARALLEL_LEVEL`, and the variables of proxies, SSH and
+  certificates get there too, and change nothing. All others do not. In place of
+  `<name>_DIR` or `<name>_ROOT`, use `CMAKE_PREFIX_PATH`. A program that a
+  library needs and that is not in a directory of the system, such as
+  `/usr/bin`, is not found through `PATH`: name its directory in
+  `CMAKE_PROGRAM_PATH`.
 - Building with another compiler, or with a compiler that was replaced at the
   same path, rebuilds the package from scratch. So does the first `.c` source
-  of a package that was built without one.
+  or the first dependency of a package that was built without one.
 
 ### Warnings
 
@@ -437,10 +799,10 @@ preset = "strict"
   annotated for it, unused results, shadowed names, unreachable code, global
   objects with a constructor or a destructor, and much more. `"strict"` is the
   only preset.
-- `edition` chooses the version of the list, as in Rust. `"2027"` is the first
-  and so far the only edition, and the one of a package that sets none. The
-  list of an edition never changes: a warning that a newer Clang brings comes
-  with a new edition, which a package moves to when it is ready.
+- `edition` chooses the version of the list. `"2027"` is the first and so far
+  the only edition, and the one of a package that sets none. The list of an
+  edition never changes: a warning that a newer Clang brings comes with a new
+  edition, which a package moves to when it is ready.
 - `warnings` now adds to the list of the preset, and a name that starts with
   `no-` takes a warning out of it. This switches one warning off and keeps the
   rest:
@@ -470,8 +832,16 @@ The preset also changes how the C++ code is built:
   other library, which has no annotations.
 - There are no exceptions: a `throw` or a `try` does not compile. See
   [Errors as values](#errors-as-values).
-- There is no RTTI: a `dynamic_cast` that needs the type of the object and a
-  `typeid` do not compile. `rtti = true` in `[package]` turns it on.
+
+RTTI stays on, as in any package. `rtti = false` in `[package]` turns it off: a
+`dynamic_cast` that needs the type of the object and a `typeid` do not compile
+then. In a package with dependencies, leave it on: a library that is built with
+RTTI may crash at a `dynamic_cast` of its own, if the package uses the same
+class without it. The exception is a library that is built without RTTI by its
+own `CMakeLists.txt`, which has the same trouble the other way around. A class
+of the package that derives from one of its classes may fail to link, with
+`undefined symbol: typeinfo for ...`, and with libc++ `std::any_cast` may find
+nothing in a `std::any` that it made. Both work with `rtti = false`.
 
 The preset is strict on purpose, and some ordinary code does not pass it. To
 read the arguments of the program, mark the one place that touches the raw
@@ -494,23 +864,25 @@ refused too: use `std::cout`, `std::format` and the standard algorithms.
 
 #### What stops the program
 
-What the compiler cannot refuse is checked while the program runs. Where Rust
-panics, the program stops, with a status that is not zero:
+What the compiler cannot refuse is checked while the program runs. When a
+check fails, the program stops, with a status that is not zero:
 
-- In `dev`, with a message that names a line: an access out of the bounds of a
-  container or of an array, an overflow of a signed or an unsigned number, a
+- In `debug`, with a message that names a line: an access out of the bounds of
+  a container or of an array, an overflow of a signed or an unsigned number, a
   left shift that loses bits, an implicit conversion that loses a value, a null
   pointer that is used, a division by zero, and the rest of what Clang's
   undefined behaviour sanitizer finds. A check of a container names the line in
   the header of the standard library.
-- These checks are for the code of the package, its headers included. What
+- These checks are for the code of the package, its headers included. A
+  [dependency](#how-a-library-is-built) only has those for what C++ leaves
+  undefined, so an unsigned overflow in it does not stop the program. What
   happens inside a header of the standard library is not reported, such as the
   overflow of a `std::accumulate` over numbers of type `int`.
 - In `release`, an access out of the bounds of a container, and the other
   checks of the `hardening` of [the profile](#profiles). With libc++ there is
   no message: the program stops at an illegal instruction. Integers are not
   checked, and an overflow wraps around.
-- In both, a variable without a value is filled, with a pattern in `dev` and
+- In both, a variable without a value is filled, with a pattern in `debug` and
   with zeros in `release`. That does not stop the program that reads it.
 
 The binaries and shared libraries also get the protections of the stack, of
@@ -548,16 +920,15 @@ std::uint32_t Hash(std::string_view text) {
 }
 ```
 
-The preset is not a borrow checker, and it only checks thread safety where
-the code is annotated. What it covers, what it cannot check, and every warning
-of Clang that is left out of the list, with the reason, are in the
+The preset does not follow how long an object lives, and it only checks thread
+safety where the code is annotated. What it covers, what it cannot check, and
+every warning of Clang that is left out of the list, with the reason, are in the
 ["Strict preset" section of the design](docs/design.md#strict-preset).
 
 ### Errors as values
 
 A strict package has no exceptions. A function that can fail returns
-`std::expected`, which holds the value or the error, as `Result` does in
-Rust:
+`std::expected`, which holds the value or the error:
 
 ```cpp
 #include <expected>
@@ -638,16 +1009,23 @@ all the tables and keys that it takes:
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `23` | The C++ standard |
 | `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with a preset | The C++ standard library |
 | `[package]` | `exceptions` | boolean | `true`; `false` with a preset | Whether the C++ code may use `throw` and `try` |
-| `[package]` | `rtti` | boolean | `true`; `false` with a preset | Whether the C++ code may use `dynamic_cast` and `typeid` |
+| `[package]` | `rtti` | boolean | `true` | Whether the C++ code may use `dynamic_cast` and `typeid` |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps what it refers to nothing of: every object of a static library and, with the strict preset, the shared library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
-| `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
-| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib`, `exceptions` and `rtti` |
+| `[[bin]]` | `path` | string | the source in `src/main.cpp` or `src/bin/` that the `name` has | The source of the binary, from the package root |
+| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib` and `exceptions` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
-| `[profile.dev]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; `"debug"` in `dev` and `"extensive"` in `release` with a preset | How much the standard library checks in the profile |
+| `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
+| `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
+| `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
+| `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |
+| `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
+
+`[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:
+TOML has both ways to write it, and errors use the first.
 
 `[package]` is required. The other tables may be left out, and `[[bin]]` may
 be repeated, once for each binary that it declares.
@@ -667,17 +1045,17 @@ error: /home/me/hello/sacrist.toml: unknown table [lint]: did you mean [lints]?
 ```
 
 The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]`,
-`[profile]` and then what sacrist does not know, and for each table what its keys hold comes before
-what only the rest of the package shows, such as a `path` that does not exist.
+`[profile]`, `[dependencies]` and then what sacrist does not know, and for
+each table what its keys hold comes before what only the rest of the package
+shows, such as a `path` that does not exist.
 
 - Invalid TOML is reported with its line and column, as in
   `sacrist.toml:3:6: invalid TOML`, or as `at the end of the file` for what
   does not end, and by itself: nothing else can be checked until it is fixed.
 - A table or a key that is not in the list above is an error, with the closest
   name that is. Only `[package.metadata]` holds whatever is put there.
-- The tables planned for later versions, `[dependencies]`,
-  `[dev-dependencies]`, `[override]` and `[workspace]`, are reported as not
-  supported yet.
+- The tables planned for later versions, `[dev-dependencies]`, `[override]`
+  and `[workspace]`, are reported as not supported yet.
 - `[[bin]] #2` is the second `[[bin]]` table of the file.
 - What an error quotes from the manifest is written as TOML would have it, in
   one line, with control characters as escapes such as `\u001b`. A long name
@@ -689,13 +1067,13 @@ what other tools read to `[package.metadata]`.
 
 ### Debugging
 
-The `dev` profile builds with debug information. Its paths are relative to the
-package root, so that the objects do not depend on where the package is checked
-out. Because of that, start lldb in the package root:
+The `debug` profile builds with debug information. Its paths are relative to
+the package root, so that the objects do not depend on where the package is
+checked out. Because of that, start lldb in the package root:
 
 ```sh
 cd hello
-lldb build/dev/hello
+lldb build/debug/hello
 ```
 
 Started in any other directory, lldb stops at a breakpoint but shows no source,
@@ -713,7 +1091,7 @@ before the program runs:
 
 When [ccache](https://ccache.dev) is in `PATH`, `sacrist build` and
 `sacrist run` compile through it, with nothing to configure: C++ and C
-sources, in the `dev` and the `release` profile. A build then takes
+sources, in the `debug` and the `release` profile. A build then takes
 from the cache the objects that were already compiled from the same sources:
 after the `build` directory was deleted, or in another clone or worktree of the
 same package. Without ccache, the build is the same, only slower, and the
@@ -725,6 +1103,9 @@ does not answer is left out: the build goes on without it, and a line that
 starts with `warning: building without ccache` says why. The warning is
 printed when the check runs, not at every build. A package whose path has a
 `:` in it is built without ccache too, which cannot handle such a path.
+
+The [dependencies](#dependencies) are built without ccache: `~/.sacrist`
+already keeps what was built.
 
 Installing, removing or replacing ccache takes effect on the next build, which
 compiles every source of the package again.

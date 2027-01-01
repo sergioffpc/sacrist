@@ -8,7 +8,8 @@ Only the latest release of sacrist gets security fixes. While the version is
 ## Reporting a vulnerability
 
 Do not open a public issue for a vulnerability. Report it in private, on
-GitHub: in the repository, open the **Security** tab and choose
+GitHub: <https://github.com/sergioffpc/sacrist/security/advisories/new>. The
+same form is in the **Security** tab of the repository, under
 **Report a vulnerability**.
 
 Say what the problem is, how to reproduce it, and which version or commit you

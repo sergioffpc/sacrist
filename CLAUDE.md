@@ -10,8 +10,8 @@ the release plan are in `docs/design.md`.
   [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html):
   80 columns, imports of modules and not of names (`import pathlib`,
   `from sacrist import errors`), and docstrings with `Args:`, `Returns:` and
-  `Raises:`. `uv run ruff check` and `uv run ruff format --check` enforce what
-  they can.
+  `Raises:`. `uv run ruff check`, `uv run ruff format --check` and
+  `uv run python tools/check_style.py` enforce it, in each commit and in CI.
 - C++ code, including what `sacrist new` writes and the sources in the tests,
   follows the
   [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),

@@ -3,6 +3,7 @@
 Each test has a ccache directory of its own: see `conftest.py`.
 """
 
+import itertools
 import os
 import pathlib
 import shutil
@@ -38,7 +39,7 @@ _GOODBYE = "Goodbye\nsrc/main.cpp\nsrc/greeting.h\n"
 
 @pytest.fixture(scope="module")
 def path_without_ccache(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """A `PATH` with every program of the current one, except ccache."""
+    """Returns a `PATH` with the programs of the current one, except ccache."""
     programs = tmp_path_factory.mktemp("programs")
     for directory in os.environ["PATH"].split(os.pathsep):
         if not os.path.isdir(directory):
@@ -54,7 +55,7 @@ def path_without_ccache(tmp_path_factory: pytest.TempPathFactory) -> str:
 def path_with_ccache(
     tmp_path_factory: pytest.TempPathFactory, path_without_ccache: str
 ) -> str:
-    """A `PATH` with ccache in it."""
+    """Returns a `PATH` with ccache in it."""
     programs = tmp_path_factory.mktemp("ccache-program")
     (programs / "ccache").symlink_to(_real_ccache())
     return os.pathsep.join([str(programs), path_without_ccache])
@@ -707,7 +708,7 @@ def test_a_release_build_in_a_second_checkout_comes_from_the_cache(
 
     assert _stats() == {"hits": len(objects), "misses": 0}
     assert printed == _HELLO
-    assert not (second / "build" / "dev").exists()
+    assert not (second / "build" / "debug").exists()
     # What came from the cache is what the second checkout would have built.
     from_the_cache = _objects(second)
     shutil.rmtree(second / "build")
@@ -720,14 +721,14 @@ def test_the_profiles_do_not_get_the_objects_of_each_other(
 ) -> None:
     env = _environment(path_with_ccache)
     package = _new_package(tmp_path)
-    # `release` defines NDEBUG and `dev` does not.
+    # `release` defines NDEBUG and `debug` does not.
     helpers.write_main(
         package,
         "#include <iostream>\n"
         "\n"
         "int main() {\n"
         "#ifndef NDEBUG\n"
-        '  std::cout << "dev\\n";\n'
+        '  std::cout << "debug\\n";\n'
         "#else\n"
         '  std::cout << "release\\n";\n'
         "#endif\n"
@@ -735,7 +736,7 @@ def test_the_profiles_do_not_get_the_objects_of_each_other(
         "}\n",
     )
 
-    assert _run(package, env) == "dev\n"
+    assert _run(package, env) == "debug\n"
     assert _run(package, env, "--release") == "release\n"
     assert _stats() == {"hits": 0, "misses": 2}
 
@@ -743,7 +744,7 @@ def test_the_profiles_do_not_get_the_objects_of_each_other(
     _zero_stats()
 
     assert _run(package, env, "--release") == "release\n"
-    assert _run(package, env) == "dev\n"
+    assert _run(package, env) == "debug\n"
     assert _stats() == {"hits": 2, "misses": 0}
 
 
@@ -845,8 +846,7 @@ def test_the_sources_of_every_target_are_compiled_through_ccache(
 
     compiled = {
         pathlib.Path(argument).relative_to(package).as_posix()
-        for call in _compilations(calls)
-        for argument in call
+        for argument in itertools.chain.from_iterable(_compilations(calls))
         if argument.startswith(f"{package}/src/")
     }
     assert compiled == {
@@ -910,7 +910,7 @@ def test_a_change_of_the_warnings_is_not_answered_from_the_cache(
     (package / "src" / "main.cpp").touch()
     _zero_stats()
     compiled = subprocess.run(
-        ["ninja", "-C", package / "build" / "dev" / ".cmake" / "build"],
+        ["ninja", "-C", package / "build" / "debug" / ".cmake" / "build"],
         env=env,
         check=False,
         capture_output=True,
@@ -1015,7 +1015,7 @@ def test_a_source_that_the_warnings_now_refuse_is_not_taken_from_the_cache(
     response.write_text(
         written_by_sacrist + "-Wno-conversion\n", encoding="utf-8"
     )
-    build_dir = package / "build" / "dev" / ".cmake" / "build"
+    build_dir = package / "build" / "debug" / ".cmake" / "build"
     ninja = ["ninja", "-C", str(build_dir)]
     without = subprocess.run(
         ninja, env=env, check=False, capture_output=True, text=True

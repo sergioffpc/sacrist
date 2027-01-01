@@ -83,7 +83,7 @@ def test_an_unknown_table_like_no_other_lists_the_tables(
     assert errors == [
         (
             "unknown table [zzz]: the tables are [package], [lib], [[bin]], "
-            "[lints] and [profile]"
+            "[lints], [profile] and [dependencies]"
         )
     ]
 
@@ -121,8 +121,9 @@ def test_an_unknown_key_of_a_bin_table_says_which_table(
     assert errors == [
         "[[bin]] #2: unknown key paths: did you mean path?",
         (
-            "[[bin]] #2: path is missing: it must be the path of a source, "
-            "from the root of the package"
+            '[[bin]] #2: path is missing, and there is no source for "two": '
+            'sacrist looked for "src/bin/two.cpp", "src/bin/two.cc", '
+            '"src/bin/two.cxx", "src/bin/two.c" and "src/bin/two/main.cpp"'
         ),
     ]
 
@@ -133,7 +134,7 @@ def test_a_key_outside_any_table_is_an_error(tmp_path: pathlib.Path) -> None:
     assert errors == [
         (
             "unknown key cxx outside a table: the tables are [package], [lib], "
-            "[[bin]], [lints] and [profile]"
+            "[[bin]], [lints], [profile] and [dependencies]"
         )
     ]
 
@@ -269,10 +270,6 @@ def test_what_the_manifest_must_have_is_reported_when_missing(
         ],
         '[package]\nname = "hello"\n[[bin]]\n': [
             "[[bin]] #1: name is missing: it must be a string",
-            (
-                "[[bin]] #1: path is missing: it must be the path of a source, "
-                "from the root of the package"
-            ),
         ],
     }
     for manifest, errors in cases.items():
@@ -290,10 +287,11 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
         'type = "dynamic"\n'
         "\n[[bin]]\n"
         'name = "9lives"\n'
+        "path = 1\n"
         "\n[lints]\n"
         'warnings = ["-Wall", "error"]\n'
         "deny = 1\n"
-        "\n[dependencies]\n"
+        "\n[dev-dependencies]\n"
         "\n[tool]\n",
     )
 
@@ -302,14 +300,14 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
     assert errors[1].startswith("[package]: unknown key stdlibs")
     assert errors[2].startswith('[package]: name is "he llo"')
     assert errors[3].startswith('[lib]: type is "dynamic"')
-    assert errors[4].startswith("[[bin]] #1: path is missing")
+    assert errors[4].startswith("[[bin]] #1: path is 1")
     assert errors[5].startswith('[[bin]] #1: name is "9lives"')
     assert errors[6].startswith("[lints]: deny is 1")
     assert errors[7].startswith('[lints]: warnings has "-Wall"')
     assert errors[8].startswith('[lints]: warnings has "error"')
     assert errors[9] == (
-        "[dependencies] is not supported yet: it is planned for a later "
-        "version of sacrist"
+        "[dev-dependencies] is not supported yet: it is planned for a "
+        "later version of sacrist"
     )
     assert errors[10].startswith("unknown table [tool]")
 
@@ -351,7 +349,6 @@ def test_a_table_planned_for_a_later_version_is_not_supported_yet(
     tmp_path: pathlib.Path,
 ) -> None:
     for table in (
-        "dependencies",
         "dev-dependencies",
         "override",
         "workspace",
@@ -434,7 +431,8 @@ def test_what_the_manifest_holds_is_never_printed_raw(
     cases = {
         f'{forged} = 1\n[package]\nname = "hello"\n': (
             f"unknown key {shown} outside a table: the tables are "
-            "[package], [lib], [[bin]], [lints] and [profile]"
+            "[package], [lib], [[bin]], [lints], [profile] and "
+            "[dependencies]"
         ),
         f'[package]\nname = "hello"\n{forged} = 1\n': (
             f"[package]: unknown key {shown}: the keys are name, version, "
@@ -442,7 +440,7 @@ def test_what_the_manifest_holds_is_never_printed_raw(
         ),
         f'[package]\nname = "hello"\n[{forged}]\n': (
             f"unknown table [{shown}]: the tables are [package], [lib], "
-            "[[bin]], [lints] and [profile]"
+            "[[bin]], [lints], [profile] and [dependencies]"
         ),
         f'[package]\nname = "hello"\n[lib]\ntype = {forged}\n': (
             f'[lib]: type is {shown}, but must be "static" or "shared"'

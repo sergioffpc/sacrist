@@ -443,14 +443,14 @@ def test_the_strict_preset_refuses_what_a_package_without_it_accepts(
     for warning in refused_for:
         assert f"[-Werror,-W{warning}]" in refused.stderr, warning
     assert "Traceback" not in refused.stderr
-    assert not (package / "build" / "dev" / "hello").exists()
+    assert not (package / "build" / "debug" / "hello").exists()
 
     (package / "sacrist.toml").write_text(_PACKAGE, encoding="utf-8")
     accepted = helpers.sacrist("build", cwd=package)
 
     assert accepted.returncode == 0, accepted.stderr
     assert "error:" not in accepted.stderr
-    assert (package / "build" / "dev" / "hello").is_file()
+    assert (package / "build" / "debug" / "hello").is_file()
 
 
 def test_the_strict_list_is_written_out_and_holds_what_the_issue_names(
@@ -522,7 +522,7 @@ def test_deny_can_be_switched_off_with_the_preset(
     assert "[-Wshorten-64-to-32]" in built.stderr
     assert "error" not in built.stderr
     assert "error" not in _warnings(package)
-    assert (package / "build" / "dev" / "hello").is_file()
+    assert (package / "build" / "debug" / "hello").is_file()
 
 
 def test_a_warning_of_the_preset_can_be_switched_off(
@@ -585,7 +585,7 @@ def test_a_package_without_the_preset_gets_the_warnings_it_always_got(
 
     assert built.returncode == 0, built.stderr
     assert _warnings(package) == expected
-    project = package / "build" / "dev" / ".cmake" / "project"
+    project = package / "build" / "debug" / ".cmake" / "project"
     assert [file.name for file in project.iterdir()] == ["CMakeLists.txt"]
 
 
@@ -601,7 +601,7 @@ def test_dropping_the_preset_leaves_nothing_of_it_behind(
 
     assert built.returncode == 0, built.stderr
     assert _warnings(package) == ["all", "extra"]
-    project = package / "build" / "dev" / ".cmake" / "project"
+    project = package / "build" / "debug" / ".cmake" / "project"
     assert [file.name for file in project.iterdir()] == ["CMakeLists.txt"]
 
 
@@ -798,11 +798,8 @@ def _documented_as_left_out() -> set[str]:
     section = text.split("\n### What is left out\n")[1].split("\n## ")[0]
     rows = [line for line in section.splitlines() if line.startswith("| `")]
     assert rows, "the table of what is left out is gone"
-    return {
-        name
-        for row in rows
-        for name in re.findall(r"`([^`]+)`", row.split(" | ")[0])
-    }
+    names = " ".join(row.split(" | ")[0] for row in rows)
+    return set(re.findall(r"`([^`]+)`", names))
 
 
 # The one test here that is not end-to-end: besides the command line of

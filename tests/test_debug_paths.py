@@ -49,7 +49,7 @@ def _new_package(
 
 def _binary(package: pathlib.Path) -> pathlib.Path:
     """Returns the path of the binary of a built package."""
-    return package / "build" / "dev" / "hello"
+    return package / "build" / "debug" / "hello"
 
 
 def _objects(package: pathlib.Path) -> list[bytes]:

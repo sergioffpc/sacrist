@@ -1,5 +1,6 @@
 """Checks the tools that a build needs, before CMake can fail on them."""
 
+from collections.abc import Mapping
 import dataclasses
 import json
 import os
@@ -120,6 +121,13 @@ _CCACHE = _Tool(
     where="as `ccache` in PATH",
     optional=True,
 )
+_GIT = _Tool(
+    name="git",
+    program="git",
+    version=re.compile(r"git version (\d+(?:\.\d+)*)"),
+    minimum=(2, 29),
+    where="as `git` in PATH",
+)
 
 # Where a record keeps the outcome of the check of ccache: its version, or
 # None for a ccache that is not there or cannot be used.
@@ -141,6 +149,9 @@ class Toolchain:
         cxx: The absolute path of the C++ compiler.
         cc: The absolute path of the C compiler, or None if the build has
             no C to compile and `CC` does not choose one.
+        lld: The absolute path of the linker.
+        cmake: The absolute path of CMake.
+        ninja: The absolute path of Ninja.
         environment: The environment to run CMake in.
         ccache: The absolute path of ccache, or None if it is not installed
             or cannot be used.
@@ -148,6 +159,9 @@ class Toolchain:
 
     cxx: pathlib.Path
     cc: pathlib.Path | None
+    lld: pathlib.Path | None
+    cmake: pathlib.Path | None
+    ninja: pathlib.Path | None
     environment: dict[str, str]
     ccache: pathlib.Path | None
 
@@ -157,6 +171,7 @@ def check(
     build_dir: pathlib.Path,
     needs_c: bool,
     needs_libcxx: bool,
+    needs_git: bool,
 ) -> Toolchain:
     """Checks that the tools sacrist builds with are there and supported.
 
@@ -181,6 +196,8 @@ def check(
             compiler is only checked when `CC` chooses one.
         needs_libcxx: Whether the package has the strict preset and C++ to
             compile with libc++. Without it, libc++ is not looked for.
+        needs_git: Whether the package has dependencies to clone. Without
+            it, git is not looked for.
 
     Returns:
         The tools to build with.
@@ -197,6 +214,8 @@ def check(
     # A wrong CC is a mistake even when nothing is compiled as C.
     if needs_c or _CC.chosen:
         paths[_CC] = _locate_cc(cxx)
+    if needs_git:
+        paths[_GIT] = _locate(_GIT)
     ccache = _locate(_CCACHE)
 
     recorded = _read(record)
@@ -210,7 +229,7 @@ def check(
     expected = _identities(remembered)
     if needs_libcxx:
         for name in _LIBCXX_LIBRARIES:
-            expected[name] = _identity(_recorded_path(recorded, name))
+            expected[name] = identity(_recorded_path(recorded, name))
     if cxx is None or recorded != expected:
         problems = {tool: _problem(tool, path) for tool, path in paths.items()}
         if cxx is not None and problems[_CXX] is None:
@@ -233,7 +252,7 @@ def check(
         passed = _identities(paths | {_CCACHE: ccache})
         if needs_libcxx:
             for name in _LIBCXX_LIBRARIES:
-                passed[name] = _identity(
+                passed[name] = identity(
                     _answered_path(cxx, f"-print-file-name={name}")
                 )
         compilers = [key for key in (_CXX.key, _CC.key) if key in passed]
@@ -258,6 +277,9 @@ def check(
     return Toolchain(
         cxx=cxx,
         cc=paths.get(_CC),
+        lld=paths.get(_LLD, remembered[_LLD]),
+        cmake=paths[_CMAKE],
+        ninja=paths[_NINJA],
         environment=environment,
         ccache=ccache if ccache_version else None,
     )
@@ -453,7 +475,9 @@ def _output(command: list[str]) -> str | None:
 
 
 def _run(
-    command: list[str], text: str = ""
+    command: list[str],
+    text: str = "",
+    environment: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
     """Runs a command of a check.
 
@@ -464,6 +488,7 @@ def _run(
     Args:
         command: The command.
         text: What the command reads from its standard input.
+        environment: The environment to run it in. Defaults to that of sacrist.
 
     Returns:
         The finished command, which printed nothing and failed if it cannot
@@ -473,7 +498,9 @@ def _run(
         return subprocess.run(
             command,
             check=False,
-            env=_without_ccache_settings(os.environ),
+            env=_without_ccache_settings(
+                os.environ if environment is None else environment
+            ),
             input=text,
             capture_output=True,
             text=True,
@@ -486,7 +513,7 @@ def _run(
         return subprocess.CompletedProcess(command, 127, "", "")
 
 
-def _without_ccache_settings(environment: os._Environ[str]) -> dict[str, str]:
+def _without_ccache_settings(environment: Mapping[str, str]) -> dict[str, str]:
     """Returns an environment without the settings of ccache.
 
     Args:
@@ -519,13 +546,13 @@ def _identities(paths: dict[_Tool, pathlib.Path | None]) -> dict[str, Any]:
     }
     for tool, path in paths.items():
         identities[tool.key] = {
-            **_identity(path),
+            **identity(path),
             "minimum": _dotted(tool.minimum),
         }
     return identities
 
 
-def _identity(path: pathlib.Path | None) -> dict[str, Any]:
+def identity(path: pathlib.Path | None) -> dict[str, Any]:
     """Returns what a record keeps of a file, or of None for no file."""
     try:
         if path is None:
@@ -535,6 +562,79 @@ def _identity(path: pathlib.Path | None) -> dict[str, Any]:
     except OSError:
         file = None
     return {"path": None if path is None else str(path), "file": file}
+
+
+def description(
+    compiler: pathlib.Path, environment: Mapping[str, str]
+) -> list[str]:
+    """Returns what a Clang says it is, and what its configuration files say.
+
+    Its file does not tell everything: the compiler may be a script, and a
+    configuration file may give it any flag.
+
+    Args:
+        compiler: The path of a compiler that passed the check.
+        environment: The environment to ask it in.
+
+    Returns:
+        What it says, with its version and its target, and the content of each
+        configuration file. The files that these include are not followed.
+
+    Raises:
+        errors.SacristError: The compiler does not answer.
+    """
+    version = _answer(compiler, ["--version"], environment)
+    files = re.findall(r"^Configuration file: (.+)$", version, re.MULTILINE)
+    return [
+        version,
+        *(
+            pathlib.Path(file).read_text(encoding="utf-8", errors="replace")
+            for file in files
+        ),
+    ]
+
+
+def library_macros(
+    cxx: pathlib.Path, stdlib: str, environment: Mapping[str, str]
+) -> str:
+    """Returns the macros of a standard library and of the compiler.
+
+    The version of the library is one of them, and the library can change
+    without the compiler.
+
+    Args:
+        cxx: The path of the C++ compiler, which passed the check.
+        stdlib: The standard library, "libstdc++" or "libc++".
+        environment: The environment to ask the compiler in.
+
+    Returns:
+        The macros. Empty if the library is missing: a package in C may not
+        need it, and for others the compiler says what is wrong.
+
+    Raises:
+        errors.SacristError: The compiler does not answer.
+    """
+    return _answer(
+        cxx,
+        [f"-stdlib={stdlib}", "-E", "-dM", "-x", "c++", "-"],
+        environment,
+        "#include <version>\n",
+    )
+
+
+def _answer(
+    compiler: pathlib.Path,
+    arguments: list[str],
+    environment: Mapping[str, str],
+    text: str = "",
+) -> str:
+    """Returns what a compiler prints, given arguments and its input."""
+    finished = _run([str(compiler), *arguments], text, environment)
+    if finished is None:
+        raise errors.SacristError(
+            f"`{compiler}` did not answer in {_TIMEOUT} seconds"
+        )
+    return finished.stdout
 
 
 def _read(record: pathlib.Path) -> dict[str, Any] | None:

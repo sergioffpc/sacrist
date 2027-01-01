@@ -22,7 +22,7 @@ _MODES = ("none", "fast", "extensive", "debug")
 
 # Those measured in each profile, against a build without the preset, which
 # goes by None in place of a mode.
-_VARIANTS = {"dev": ("none", "debug"), "release": _MODES}
+_VARIANTS = {"debug": ("none", "debug"), "release": _MODES}
 
 
 def _build(
@@ -62,7 +62,11 @@ def _build(
 
 
 def _times(program: pathlib.Path) -> dict[str, float]:
-    """Runs a program and returns the seconds that each part of it took."""
+    """Runs a program that times its parts.
+
+    Returns:
+        The seconds that each part took, by its name.
+    """
     ran = subprocess.run([program], check=True, capture_output=True, text=True)
     return {
         line.split()[0]: float(line.split()[1])

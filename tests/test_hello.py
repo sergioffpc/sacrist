@@ -18,7 +18,7 @@ def test_new_then_run_prints_the_program_output(tmp_path: pathlib.Path) -> None:
 def test_new_creates_a_manifest_a_main_and_a_gitignore(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
+    helpers.sacrist("new", "--vcs", "none", "hello", cwd=tmp_path)
 
     created = {
         p.relative_to(tmp_path).as_posix()

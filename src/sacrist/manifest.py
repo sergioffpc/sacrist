@@ -19,7 +19,6 @@ from sacrist import errors
 
 # The tables that the design plans for later versions.
 _PLANNED_TABLES = (
-    "dependencies",
     "dev-dependencies",
     "override",
     "workspace",
@@ -91,12 +90,12 @@ def string_key(required: bool = False) -> Key:
 
 
 def boolean_key() -> Key:
-    """Describes a key whose value is true or false."""
+    """Returns a key whose value is true or false."""
     return Key("true or false", lambda value: isinstance(value, bool))
 
 
 def string_array_key() -> Key:
-    """Describes a key whose value is an array of strings."""
+    """Returns a key whose value is an array of strings."""
     return Key(
         "an array of strings",
         lambda value: (
@@ -129,7 +128,7 @@ def choice_key(*values: object) -> Key:
 
 
 def any_key() -> Key:
-    """Describes a key whose value sacrist does not read."""
+    """Returns a key whose value sacrist does not read."""
     return Key("anything", lambda value: True)
 
 
@@ -216,6 +215,7 @@ class Table:
         self._problems = problems
         self._where = where
         self._keys = keys
+        self._given = frozenset(values or ())
         self._values: dict[str, Any] = {}
         for key, value in (values or {}).items():
             if key in keys:
@@ -261,6 +261,10 @@ class Table:
             raise KeyError(key)
         return self._values.get(key, default)
 
+    def has(self, key: str) -> bool:
+        """Returns whether the table has a key, with a valid value or not."""
+        return key in self._given
+
     def report(self, key: str, message: str) -> None:
         """Reports a mistake in a key of the table, once.
 
@@ -299,8 +303,8 @@ class Manifest:
                 [f"{path}: the file is not UTF-8 text"]
             ) from error
         try:
-            self._values = _parsed(text)
-        except _TomlError as error:
+            self._values = parsed(text, "manifest")
+        except TomlError as error:
             raise ManifestError([f"{path}{error}"]) from error
 
     def table(
@@ -404,6 +408,52 @@ class Manifest:
             for child, child_keys in keys.items()
         }
 
+    def chosen_tables(
+        self,
+        name: str,
+        keys: Mapping[str, Key],
+        is_name: Callable[[str], bool],
+        rule: str,
+    ) -> dict[str, Table]:
+        """Returns the tables of a table whose names the manifest chooses.
+
+        Args:
+            name: The name of the table that holds them, such as
+                `dependencies`.
+            keys: The keys that each of them takes.
+            is_name: Returns whether a name is one that a table may have.
+            rule: What a name must do, as it follows "must" in an error.
+
+        Returns:
+            Each table, by its name, in the order of the manifest. One with
+            a name that breaks the rule, or that is not a table, is
+            reported and left out.
+        """
+        where = self._tables[name] = f"[{name}]"
+        values = self._values.get(name, {})
+        if not isinstance(values, dict):
+            self._problems.append(
+                f"{name} is {show(values)}, but must be a table, as in {where}"
+            )
+            return {}
+        tables = {}
+        for child, value in values.items():
+            shown = show_name(child)
+            if not is_name(child):
+                self._problems.append(
+                    f"{where}: {shown} is not a valid name: it must {rule}"
+                )
+            elif not isinstance(value, dict):
+                self._problems.append(
+                    f"{where}: {shown} is {show(value)}, but must be a "
+                    f"table, as in [{name}.{shown}]"
+                )
+            else:
+                tables[child] = Table(
+                    self._problems, f"[{name}.{shown}]", keys, value
+                )
+        return tables
+
     def check(self) -> None:
         """Reports every mistake found, once all the tables were read.
 
@@ -439,27 +489,28 @@ class Manifest:
             )
 
 
-class _TomlError(Exception):
+class TomlError(Exception):
     """Text that is not TOML: where the mistake is, and what it is."""
 
 
-def _parsed(text: str) -> dict[str, Any]:
-    """Parses the text of a manifest.
+def parsed(text: str, kind: str) -> dict[str, Any]:
+    """Parses the text of a manifest or of a lockfile.
 
     Args:
         text: The text.
+        kind: What the file is, as an error names it.
 
     Returns:
-        What the manifest holds.
+        What the file holds.
 
     Raises:
-        _TomlError: The text is not TOML that can be read. The message
-            is what follows the path of the manifest in an error.
+        TomlError: The text is not TOML that can be read. The message
+            is what follows the path of the file in an error.
     """
     if text.startswith("\ufeff"):
-        raise _TomlError(
-            ":1:1: the file starts with a byte order mark, which a "
-            "manifest must not have"
+        raise TomlError(
+            f":1:1: the file starts with a byte order mark, which a {kind} "
+            "must not have"
         )
     try:
         return tomllib.loads(text)
@@ -474,9 +525,9 @@ def _parsed(text: str) -> dict[str, Any]:
             message = message.removesuffix(_AT_THE_END)
             where = ": at the end of the file"
         message = message[:200] + _cut_mark(len(message), 200)
-        raise _TomlError(f"{where}: invalid TOML: {message}") from error
+        raise TomlError(f"{where}: invalid TOML: {message}") from error
     except RecursionError as error:
-        raise _TomlError(
+        raise TomlError(
             ": invalid TOML: its arrays or inline tables are nested too deeply"
         ) from error
     except ValueError as error:
@@ -487,7 +538,7 @@ def _parsed(text: str) -> dict[str, Any]:
             line = text.count("\n", 0, match.start()) + 1
             column = match.start() - text.rfind("\n", 0, match.start())
             where = f":{line}:{column}"
-        raise _TomlError(
+        raise TomlError(
             f"{where}: invalid TOML: an integer has more than {limit} digits"
         ) from error
 

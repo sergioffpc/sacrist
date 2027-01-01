@@ -173,7 +173,11 @@ def _run(
     *options: str,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Runs the binary of a package, which must build."""
+    """Runs the binary of a package, which must build.
+
+    Returns:
+        The finished program.
+    """
     ran = helpers.sacrist("run", *options, cwd=package, env=env)
     assert "error: the build failed" not in ran.stderr, ran.stderr
     return ran
@@ -212,7 +216,7 @@ def _run(
         "null-dereference",
     ],
 )
-def test_dev_stops_at_an_error_and_names_a_line(
+def test_debug_stops_at_an_error_and_names_a_line(
     tmp_path: pathlib.Path, stdlib: str, main: str, message: str
 ) -> None:
     package = _new_package(tmp_path, main, stdlib, extra=_NO_NARROWING)
@@ -237,7 +241,9 @@ def test_release_stops_at_an_access_out_of_bounds(
     assert ran.stdout == "before\n"
 
 
-@pytest.mark.parametrize("option", [(), ("--release",)], ids=["dev", "release"])
+@pytest.mark.parametrize(
+    "option", [(), ("--release",)], ids=["debug", "release"]
+)
 def test_a_package_without_the_preset_is_not_stopped(
     tmp_path: pathlib.Path, option: tuple[str, ...]
 ) -> None:
@@ -260,7 +266,7 @@ def test_a_package_without_the_preset_is_not_stopped(
         assert ran.stdout.endswith("after\n")
 
 
-@pytest.mark.parametrize("profile", ["dev", "release"])
+@pytest.mark.parametrize("profile", ["debug", "release"])
 def test_a_package_without_the_preset_gets_the_flags_it_always_got(
     tmp_path: pathlib.Path, profile: str
 ) -> None:
@@ -271,7 +277,7 @@ def test_a_package_without_the_preset_gets_the_flags_it_always_got(
 
     assert built.returncode == 0, built.stderr
     flags = {
-        "dev": ["-O0", "-g", "-stdlib=libstdc++", "-std=c++20"],
+        "debug": ["-O0", "-g", "-stdlib=libstdc++", "-std=c++20"],
         "release": ["-O3", "-DNDEBUG", "-stdlib=libstdc++", "-std=c++20"],
     }[profile]
     compilation = _compilation(package, profile)
@@ -536,7 +542,7 @@ def test_the_checks_reach_the_public_headers_of_the_package(
 
     # Without ccache the compiler gets the absolute path of the header, and
     # with it a relative one: the ignore list must match neither.
-    for env in (None, _without_ccache(tmp_path)):
+    for env in (None, helpers.without_ccache(tmp_path)):
         shutil.rmtree(package / "build", ignore_errors=True)
         ran = _run(package, env=env)
 
@@ -589,14 +595,14 @@ _MODES = {
 
 
 @pytest.mark.parametrize("stdlib", _STDLIBS)
-@pytest.mark.parametrize("profile", ["dev", "release"])
+@pytest.mark.parametrize("profile", ["debug", "release"])
 def test_hardening_sets_the_mode_of_the_standard_library(
     tmp_path: pathlib.Path, stdlib: str, profile: str
 ) -> None:
     package = _new_package(tmp_path, _MODE, stdlib)
     option = ("--release",) if profile == "release" else ()
-    default = {"dev": "debug", "release": "extensive"}[profile]
-    other = {"dev": "release", "release": "dev"}[profile]
+    default = {"debug": "debug", "release": "extensive"}[profile]
+    other = {"debug": "release", "release": "debug"}[profile]
 
     ran = _run(package, *option)
 
@@ -652,7 +658,7 @@ _COMPILER_FLAGS = (
         "aarch64": "-mbranch-protection=standard",
     }[platform.machine()],
 )
-_DEV_FLAGS: tuple[str, ...] = (
+_DEBUG_FLAGS: tuple[str, ...] = (
     "-ftrivial-auto-var-init=pattern",
     (
         "-fsanitize=undefined,integer,implicit-conversion,nullability,"
@@ -669,13 +675,13 @@ _RELEASE_FLAGS: tuple[str, ...] = (
     "-D_FORTIFY_SOURCE=3",
 )
 _LIBRARY_FLAGS = {
-    ("libc++", "dev"): (
+    ("libc++", "debug"): (
         "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG",
     ),
     ("libc++", "release"): (
         "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE",
     ),
-    ("libstdc++", "dev"): ("-D_GLIBCXX_ASSERTIONS", "-D_GLIBCXX_DEBUG"),
+    ("libstdc++", "debug"): ("-D_GLIBCXX_ASSERTIONS", "-D_GLIBCXX_DEBUG"),
     ("libstdc++", "release"): ("-D_GLIBCXX_ASSERTIONS",),
 }
 _LINKER_FLAGS = (
@@ -745,7 +751,7 @@ def _new_package_with_a_library(
 
 
 @pytest.mark.parametrize("stdlib", _STDLIBS)
-@pytest.mark.parametrize("profile", ["dev", "release"])
+@pytest.mark.parametrize("profile", ["debug", "release"])
 def test_each_profile_has_its_flags_and_the_compiler_takes_them_all(
     tmp_path: pathlib.Path, stdlib: str, profile: str
 ) -> None:
@@ -761,8 +767,8 @@ def test_each_profile_has_its_flags_and_the_compiler_takes_them_all(
     assert built.returncode == 0, built.stderr
     assert "warning" not in built.stderr
     own, others = {
-        "dev": (_DEV_FLAGS, _RELEASE_FLAGS),
-        "release": (_RELEASE_FLAGS, _DEV_FLAGS),
+        "debug": (_DEBUG_FLAGS, _RELEASE_FLAGS),
+        "release": (_RELEASE_FLAGS, _DEBUG_FLAGS),
     }[profile]
     for source in ("src/main.cpp", "src/next.c", "src/bin/plain.c"):
         flags = _compilation(package, profile, source)
@@ -797,7 +803,7 @@ def _dynamic_section(path: pathlib.Path) -> str:
     ).stdout
 
 
-@pytest.mark.parametrize("profile", ["dev", "release"])
+@pytest.mark.parametrize("profile", ["debug", "release"])
 def test_the_linker_hardens_what_it_writes(
     tmp_path: pathlib.Path, profile: str
 ) -> None:
@@ -843,7 +849,7 @@ def test_a_shared_library_can_be_loaded_by_any_program(
             timeout=60,
         )
 
-    for profile, option in (("dev", ()), ("release", ("--release",))):
+    for profile, option in (("debug", ()), ("release", ("--release",))):
         built = helpers.sacrist("build", *option, cwd=package)
         assert built.returncode == 0, built.stderr
 
@@ -853,7 +859,7 @@ def test_a_shared_library_can_be_loaded_by_any_program(
 
     # The checks are there, and name the line, without the preset in the
     # program.
-    stopped = load("dev", 2**31 - 1)
+    stopped = load("debug", 2**31 - 1)
 
     assert stopped.returncode != 0
     assert f"src/{source}:3:" in stopped.stderr
@@ -996,19 +1002,6 @@ def test_the_branch_protection_is_marked_in_the_binary(
     assert mark in notes
 
 
-def _without_ccache(tmp_path: pathlib.Path) -> dict[str, str]:
-    """Returns an environment whose `PATH` has every program but ccache."""
-    programs = tmp_path / "programs"
-    programs.mkdir()
-    for directory in os.environ["PATH"].split(os.pathsep):
-        if os.path.isdir(directory):
-            for program in pathlib.Path(directory).iterdir():
-                link = programs / program.name
-                if program.name != "ccache" and not link.is_symlink():
-                    link.symlink_to(program)
-    return {**os.environ, "PATH": str(programs)}
-
-
 def test_a_message_names_the_source_from_the_root_with_and_without_ccache(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1020,7 +1013,9 @@ def test_a_message_names_the_source_from_the_root_with_and_without_ccache(
 
     shutil.rmtree(package / "build")
 
-    assert expected in _run(package, env=_without_ccache(tmp_path)).stderr
+    assert (
+        expected in _run(package, env=helpers.without_ccache(tmp_path)).stderr
+    )
 
 
 def test_a_change_of_the_ignore_list_rebuilds_and_ccache_sees_it(
@@ -1035,9 +1030,11 @@ def test_a_change_of_the_ignore_list_rebuilds_and_ccache_sees_it(
     (ignore_list,) = (package / "build").rglob("sanitizers-ignore-*.txt")
     with ignore_list.open("a", encoding="utf-8") as file:
         file.write("src:*/src/main.cpp\n")
-    subprocess.run(["ninja", "-C", _build_dir(package, "dev")], check=True)
+    subprocess.run(["ninja", "-C", _build_dir(package, "debug")], check=True)
     ignored = subprocess.run(
-        [package / "build" / "dev" / "hello"], check=False, capture_output=True
+        [package / "build" / "debug" / "hello"],
+        check=False,
+        capture_output=True,
     )
 
     assert ignored.returncode == 0
@@ -1069,21 +1066,29 @@ def test_dropping_the_preset_leaves_nothing_of_the_hardening_behind(
             ),
         ),
         (
-            "[profile.dev]\nhardening = true\n",
+            "[profile.debug]\nhardening = true\n",
             (
-                "[profile.dev]: hardening is true, but must be one of "
+                "[profile.debug]: hardening is true, but must be one of "
                 '"none", "fast", "extensive" or "debug"'
             ),
         ),
         (
-            "[profile.dev]\nopt-level = 2\n",
-            "[profile.dev]: unknown key opt-level: the keys are hardening",
+            "[profile.debug]\nopt-level = 2\n",
+            "[profile.debug]: unknown key opt-level: the keys are hardening",
         ),
         (
             '[profile.asan]\nhardening = "debug"\n',
             (
                 "unknown table [profile.asan]: the tables are "
-                "[profile.dev] and [profile.release]"
+                "[profile.debug] and [profile.release]"
+            ),
+        ),
+        # The name that the `debug` profile had in 0.1.0.
+        (
+            '[profile.dev]\nhardening = "debug"\n',
+            (
+                "unknown table [profile.dev]: the tables are "
+                "[profile.debug] and [profile.release]"
             ),
         ),
         (
@@ -1094,18 +1099,18 @@ def test_dropping_the_preset_leaves_nothing_of_the_hardening_behind(
             '[profile]\nhardening = "debug"\n',
             (
                 "[profile]: unknown key hardening: the tables are "
-                "[profile.dev] and [profile.release]"
+                "[profile.debug] and [profile.release]"
             ),
         ),
         (
-            "[profile]\ndev = 1\n",
-            "[profile]: dev is 1, but must be a table, as in [profile.dev]",
+            "[profile]\ndebug = 1\n",
+            "[profile]: debug is 1, but must be a table, as in [profile.debug]",
         ),
         (
             "[[profile]]\n",
             (
                 "profile is an array of tables, but must hold tables, as in "
-                "[profile.dev]"
+                "[profile.debug]"
             ),
         ),
     ],

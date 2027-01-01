@@ -26,14 +26,23 @@ The devcontainer has every tool. Run the tests, the type checker and the linter
 with uv, which creates the virtual environment on first use:
 
 ```sh
-uv run pytest
+uv run pytest -n auto
 uv run mypy
 uv run ruff check
 uv run ruff format --check
+uv run python tools/check_style.py
 ```
 
 The tests are end-to-end: they run the `sacrist` command line on packages
-created in temporary directories, and build them with the real toolchain.
+created in temporary directories, and build them with the real toolchain. That
+takes about a second for each test, so `-n auto` runs as many at a time as the
+machine has cores. Leave it out to run a single file or to debug a test.
+
+In the devcontainer, `sacrist` is in `PATH` and runs the code of the checkout
+that the container was created with, from any directory: a change to the code
+takes effect at once. In another worktree, `uv run sacrist` runs the code of
+that worktree. Outside the devcontainer, `uv tool install --editable .` gives
+the same command.
 
 Enable the git hooks once per clone:
 
@@ -41,7 +50,11 @@ Enable the git hooks once per clone:
 git config core.hooksPath .githooks
 ```
 
-They require [Conventional Commits](https://www.conventionalcommits.org)
+Each commit has to pass the last three commands above, which takes about a
+second, and CI runs them again. The hooks look at what is committed, and not at
+changes that are left out of the commit.
+
+They also require [Conventional Commits](https://www.conventionalcommits.org)
 messages and git flow: work happens in `feature/*`, `release/*` and `hotfix/*`,
 and `main` and `develop` only receive merge commits. The devcontainer enables
 them by itself.
@@ -63,7 +76,10 @@ and only allows merge commits.
 
 - Python code follows the
   [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
-  ruff checks the part of it that a tool can check.
+  ruff checks most of what a tool can check, with the rules in `pyproject.toml`,
+  and `tools/check_style.py` has those that ruff lacks: only modules are
+  imported, a comprehension has one `for`, no line ends with a backslash, there
+  is no `staticmethod`, and a docstring with sections names what is raised.
 - C++ code, including what `sacrist new` writes, follows the
   [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html),
   with one exception: a header starts with `#pragma once` and has no include

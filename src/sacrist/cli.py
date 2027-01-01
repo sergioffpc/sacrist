@@ -3,12 +3,24 @@
 import argparse
 import os
 import pathlib
+import re
 import sys
 
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
-from sacrist import errors, new, profiles
+from sacrist import dependencies
+from sacrist import disk
+from sacrist import errors
+from sacrist import housekeeping
 from sacrist import manifest as manifest_lib
+from sacrist import new
+from sacrist import package as package_lib
+from sacrist import profiles
+from sacrist import usage
+
+# The seconds of each unit of an age. Minutes are of no use here, and `m` could
+# be months.
+_UNITS = {"h": 60 * 60, "d": 24 * 60 * 60, "w": 7 * 24 * 60 * 60}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,65 +36,62 @@ def main(argv: list[str] | None = None) -> int:
         The exit code.
     """
     argv = sys.argv[1:] if argv is None else argv
-    # Whatever follows the first `--` belongs to the program, untouched.
+    # argparse has its own idea of `--`, which changed between versions.
     separator = argv.index("--") if "--" in argv else len(argv)
-    argv, program_args = argv[:separator], argv[separator + 1 :]
+    argv, after_separator = argv[:separator], argv[separator:]
 
-    parser = argparse.ArgumentParser(
-        prog="sacrist", description="Build C++ projects."
-    )
-    commands = parser.add_subparsers(
-        dest="command", required=True, metavar="<command>"
-    )
-    new_parser = commands.add_parser(
-        "new", help="create a package in a new directory"
-    )
-    new_parser.add_argument(
-        "path", type=pathlib.Path, help="the directory to create"
-    )
-    build_parser = commands.add_parser("build", help="build the package")
-    run_parser = commands.add_parser(
-        "run",
-        help="build the package and run its binary; "
-        "arguments after -- go to the program",
-    )
-    run_parser.add_argument(
-        "--bin",
-        metavar="<name>",
-        help="the binary to run, when the package has several",
-    )
-    for profile_parser in (build_parser, run_parser):
-        profile_parser.add_argument(
-            "--release",
-            dest="profile",
-            action="store_const",
-            const=profiles.Profile.RELEASE,
-            default=profiles.Profile.DEV,
-            help="build in the release profile, optimized and with NDEBUG",
-        )
-    args = parser.parse_args(argv)
-    if program_args and args.command != "run":
-        parser.error(f"`sacrist {args.command}` takes no arguments after `--`")
+    parser, commands = _parsers()
+    args, unknown = parser.parse_known_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 0
+    command = commands[args.command]
+    if unknown:
+        command.error(f"unexpected argument '{unknown[0]}' found")
+    if after_separator[1:] and args.command != "run":
+        command.error(f"`sacrist {args.command}` takes no arguments after `--`")
 
     try:
         if args.command == "new":
-            new.new_package(args.path)
+            new.new_package(args.path, new.Vcs(args.vcs))
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            build_lib.build(package, args.profile, binaries)
+            build_lib.build(
+                package, args.profile, binaries, args.locked, args.verbose
+            )
         elif args.command == "run":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             # A binary that cannot be chosen fails before anything is built.
             # A package with no binary is built first: it has a library.
             if binaries:
                 binaries_lib.select(binaries, args.bin)
-            outputs = build_lib.build(package, args.profile, binaries)
+            outputs = build_lib.build(
+                package, args.profile, binaries, args.locked, args.verbose
+            )
             binary = outputs[binaries_lib.select(binaries, args.bin).name]
+            # A `--` after the first argument of the program is one of them.
+            program_args = (
+                [*args.program_args, *after_separator]
+                if args.program_args
+                else after_separator[1:]
+            )
             # The program replaces sacrist, so its exit code and its signals
             # reach the caller as they are.
             sys.stdout.flush()
             sys.stderr.flush()
             os.execv(binary, [str(binary), *program_args])
+        elif args.command == "clean":
+            package, manifest = package_lib.read_package(pathlib.Path.cwd())
+            manifest.check()
+            removal = build_lib.clean(package)
+            files = "file" if removal.files == 1 else "files"
+            disk.say_removed(f"{removal.files} {files}", removal)
+        elif args.command == "cache":
+            home = dependencies.home()
+            if args.prune is None:
+                housekeeping.show(home)
+            else:
+                housekeeping.prune(home, args.prune)
     except manifest_lib.ManifestError as error:
         for problem in error.problems:
             print(f"error: {problem}", file=sys.stderr)
@@ -91,6 +100,167 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
+    """Returns the parser of sacrist, and that of each command by its name."""
+    parser = usage.Parser(
+        prog="sacrist",
+        usage="sacrist [OPTIONS] <COMMAND>",
+        description="Build C++ projects",
+        epilog="See 'sacrist <command> --help' for more information on a "
+        "specific command.",
+        add_help=False,
+        allow_abbrev=False,
+    )
+    options = parser.add_argument_group("Options")
+    _add_verbose(options, default=False)
+    _add_locked(options, default=False)
+    _add_help(options)
+    subparsers = parser.add_subparsers(
+        title="Commands", dest="command", metavar="<COMMAND>", prog="sacrist"
+    )
+
+    def command(name: str, arguments: str, description: str) -> usage.Parser:
+        return subparsers.add_parser(
+            name,
+            usage=f"sacrist {name} {arguments}",
+            help=description,
+            description=description,
+            add_help=False,
+            allow_abbrev=False,
+        )
+
+    new_parser = command(
+        "new", "[OPTIONS] <PATH>", "Create a package in a new directory"
+    )
+    new_parser.add_argument_group("Arguments").add_argument(
+        "path",
+        metavar="<PATH>",
+        type=pathlib.Path,
+        help="The directory to create",
+    )
+    options = new_parser.add_argument_group("Options")
+    options.add_argument(
+        "--vcs",
+        metavar="<VCS>",
+        choices=[vcs.value for vcs in new.Vcs],
+        default=new.Vcs.GIT.value,
+        help="The repository to create, unless the directory is in one",
+    )
+    _add_help(options)
+
+    build_parser = command(
+        "build", "[OPTIONS]", "Build the package and its dependencies"
+    )
+    _add_options(build_parser)
+
+    run_parser = command(
+        "run",
+        "[OPTIONS] [ARGS]...",
+        "Build the package and run its binary",
+    )
+    program_args = run_parser.add_argument_group("Arguments").add_argument(
+        "program_args",
+        metavar="[ARGS]...",
+        # The first one and whatever follows it, options included.
+        nargs=argparse.PARSER,
+        help="The arguments of the program",
+    )
+    program_args.required = False
+    _add_options(run_parser, has_bin=True)
+
+    clean_parser = command(
+        "clean", "[OPTIONS]", "Delete the build directory of the package"
+    )
+    _add_help(clean_parser.add_argument_group("Options"))
+
+    cache_parser = command(
+        "cache",
+        "[OPTIONS]",
+        "Show the space that cloned and built dependencies take",
+    )
+    options = cache_parser.add_argument_group("Options")
+    options.add_argument(
+        "--prune",
+        metavar="<AGE>",
+        type=_age,
+        help="Delete what was not used for this long, such as 12h, 30d or 4w",
+    )
+    _add_help(options)
+    return parser, dict(subparsers.choices)
+
+
+def _age(text: str) -> int:
+    """Returns the seconds of an age that the user gives, such as `30d`.
+
+    Raises:
+        argparse.ArgumentTypeError: It is not an age.
+    """
+    age = re.fullmatch(rf"([0-9]{{1,9}})([{''.join(_UNITS)}])", text)
+    if age is None:
+        raise argparse.ArgumentTypeError(
+            f"'{text}' is not a whole number of hours, days or weeks, such as "
+            "12h, 30d or 4w"
+        )
+    return int(age[1]) * _UNITS[age[2]]
+
+
+def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:
+    """Adds the options of a command that builds the package.
+
+    Args:
+        parser: The parser of the command.
+        has_bin: Whether the command takes one of the binaries.
+    """
+    options = parser.add_argument_group("Options")
+    # Without a default, these two leave alone what came before the command.
+    _add_verbose(options, default=argparse.SUPPRESS)
+    _add_help(options)
+    if has_bin:
+        parser.add_argument_group("Target Selection").add_argument(
+            "--bin",
+            metavar="<NAME>",
+            help="The binary to run, when the package has several",
+        )
+    parser.add_argument_group("Compilation Options").add_argument(
+        "-r",
+        "--release",
+        dest="profile",
+        action="store_const",
+        const=profiles.Profile.RELEASE,
+        default=profiles.Profile.DEBUG,
+        help="Build in the release profile, with optimizations",
+    )
+    _add_locked(
+        parser.add_argument_group("Manifest Options"), default=argparse.SUPPRESS
+    )
+
+
+def _add_verbose(group: argparse._ArgumentGroup, default: bool | str) -> None:
+    """Adds `--verbose`, with its value when it is not given."""
+    group.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=default,
+        help="Show the commands of the build and all that they print",
+    )
+
+
+def _add_locked(group: argparse._ArgumentGroup, default: bool | str) -> None:
+    """Adds `--locked`, with its value when it is not given."""
+    group.add_argument(
+        "--locked",
+        action="store_true",
+        default=default,
+        help="Assert that `sacrist.lock` will remain unchanged",
+    )
+
+
+def _add_help(group: argparse._ArgumentGroup) -> None:
+    """Adds `--help`, which comes last among the options."""
+    group.add_argument("-h", "--help", action="help", help="Print help")
 
 
 if __name__ == "__main__":

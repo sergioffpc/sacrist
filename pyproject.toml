@@ -1,6 +1,6 @@
 [project]
 name = "sacrist"
-version = "0.1.0"
+version = "0.2.0"
 description = "A build tool and package manager for C++ projects"
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,7 @@ dev = [
     "commitizen>=4.21.3",
     "mypy>=1.14",
     "pytest>=8",
+    "pytest-xdist>=3.6",
     "ruff>=0.9",
 ]
 
@@ -28,9 +29,10 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests", "benchmarks"]
+files = ["src", "tests", "benchmarks", "tools"]
 
-# The Google Python Style Guide, as far as ruff can check it.
+# The Google Python Style Guide, as far as ruff can check it. What it cannot is
+# in tools/check_style.py. The numbers are those of the sections of the guide.
 [tool.ruff]
 line-length = 80
 extend-include = [
@@ -41,17 +43,43 @@ extend-include = [
 ]
 
 [tool.ruff.lint]
-extend-select = ["D", "I", "N"]
+# A rule in preview is only on when its whole code is here.
+preview = true
+explicit-preview-rules = true
+extend-select = [
+  "E", "F", "W", "PLE", "PLW", # 2.1 what pylint would find, and 3.2, the length of lines
+  "TID252",                    # 2.2 no relative imports
+  "BLE", "S101",               # 2.4 no catch-all `except`, and no `assert`
+  "SIM118",                    # 2.8 iterate over a dictionary, not its keys
+  "B",                         # 2.12 no mutable defaults, and likely mistakes
+  "PLC1802",                   # 2.14 an empty sequence is false
+  "ANN", "RUF013", "UP",       # 2.21 and 3.19 type annotations
+  "EXE",                       # 3.7 the `#!` line
+  "D",                         # 3.8 docstrings, and their sections
+  "DOC201", "DOC202", "DOC402", "DOC403",
+  "G",                         # 3.10 logging takes a pattern
+  "SIM115",                    # 3.11 files are closed
+  "TD003", "TD004", "TD005", "TD006", "TD007", # 3.12 TODO comments
+  "E401", "I",                 # 3.13 one import in each line, sorted
+  "N",                         # 3.16 names
+]
+# `Any` is allowed where a value can be anything.
+ignore = ["ANN401"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.isort]
+force-single-line = true
+force-sort-within-sections = true
+single-line-exclusions = ["collections.abc", "typing"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-[tool.ruff.lint.isort]
-force-sort-within-sections = true
-
 [tool.ruff.lint.per-file-ignores]
 # Test functions are named after the behaviour they check.
-"tests/*" = ["D103"]
+"tests/*" = ["D103", "S101"]
 
 # commitizen sets the version of a release from the commit messages since the
 # last one, and writes CHANGELOG.md from them.

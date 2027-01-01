@@ -9,13 +9,20 @@ import subprocess
 import sys
 
 from sacrist import binaries as binaries_lib
-from sacrist import cmake, errors, hardening, library, profiles
+from sacrist import cmake
+from sacrist import dependencies
+from sacrist import disk
+from sacrist import errors
+from sacrist import hardening
+from sacrist import library
 from sacrist import package as package_lib
+from sacrist import process
+from sacrist import profiles
 from sacrist import toolchain as toolchain_lib
 
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
-    profiles.Profile.DEV: "-O0 -g",
+    profiles.Profile.DEBUG: "-O0 -g",
     profiles.Profile.RELEASE: "-O3 -DNDEBUG",
 }
 
@@ -69,8 +76,12 @@ def build(
     package: package_lib.Package,
     profile: profiles.Profile,
     binaries: list[binaries_lib.Binary],
+    locked: bool,
+    verbose: bool,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
+
+    The dependencies of the package are cloned and built first.
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
@@ -81,6 +92,10 @@ def build(
         profile: The profile to build in.
         binaries: The binaries of the package, as `binaries.load` returns
             them.
+        locked: Whether to fail if the lockfile of the package needs to
+            change.
+        verbose: Whether to show the commands of git, CMake, the compiler
+            and the linker, and all that they print.
 
     Returns:
         The path of each binary, by its name. Empty if the package is a
@@ -88,8 +103,10 @@ def build(
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
-            that sacrist does not support, the toolchain cannot build, or
-            CMake or the compiler failed.
+            that sacrist does not support, the toolchain cannot build, a
+            dependency cannot be cloned or built or lacks a target to link,
+            the lockfile cannot be used or needs to change and is `locked`,
+            or CMake or the compiler failed.
     """
     sources = library.find_sources(package)
     if not (binaries or sources or library.has_headers(package)):
@@ -109,9 +126,17 @@ def build(
     toolchain = toolchain_lib.check(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
-        needs_c=library.has_c(sources) or binaries_lib.has_c(binaries),
+        # A dependency may have sources of either language.
+        needs_c=library.has_c(sources)
+        or binaries_lib.has_c(binaries)
+        or bool(package.dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
-        and (library.has_cxx(sources) or binaries_lib.has_cxx(binaries)),
+        and (
+            library.has_cxx(sources)
+            or binaries_lib.has_cxx(binaries)
+            or bool(package.dependencies)
+        ),
+        needs_git=bool(package.dependencies),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     launcher = _compiler_launcher(package.root, toolchain.ccache)
@@ -120,6 +145,18 @@ def build(
         package.stdlib,
         package.hardening.get(profile),
         package.lints.strict,
+    )
+    packages = dependencies.build(
+        package,
+        profile,
+        toolchain,
+        _PROFILE_FLAGS[profile],
+        # Both change the binary interface of the standard library, so the
+        # whole graph has the same.
+        (f"-stdlib={package.stdlib}", *macros),
+        project_dir / "CMakeLists.txt",
+        locked,
+        verbose,
     )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
@@ -143,6 +180,7 @@ def build(
             )
         ),
     )
+    cmakelists += dependencies.cmake(package, packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
@@ -157,18 +195,24 @@ def build(
     if _configured_source_dir(build_dir) not in (None, project_dir):
         shutil.rmtree(build_dir)
 
-    # Ninja runs CMake again by itself when the generated project changes.
-    if not (build_dir / "build.ninja").is_file():
-        configure = subprocess.run(
-            ["cmake", "-S", project_dir, "-B", build_dir, "-G", "Ninja"],
-            check=False,
-            env=toolchain.environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+    # Ninja runs CMake again by itself when the generated project changes. With
+    # dependencies, it does that before the build: a target that one of them
+    # lacks is an error of sacrist, and not of CMake.
+    is_configured = (build_dir / "build.ninja").is_file()
+    if package.dependencies or not is_configured:
+        output = process.output_of_failure(
+            ["cmake", "--build", build_dir, "--target", "build.ninja"]
+            if is_configured
+            else ["cmake", "-S", project_dir, "-B", build_dir, "-G", "Ninja"],
+            toolchain.environment,
+            verbose,
         )
-        if configure.returncode:
-            sys.stderr.write(configure.stdout)
+        if output is not None:
+            if error := dependencies.missing_targets(
+                package, packages, build_dir, toolchain.environment
+            ):
+                raise error
+            sys.stderr.write(output)
             raise errors.SacristError("CMake could not configure the project")
 
     # Linked before the build, so that clangd works on code that does not
@@ -177,8 +221,12 @@ def build(
 
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
+    command: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
+    if verbose:
+        command.append("--verbose")
+        process.show(command)
     compile_and_link = subprocess.run(
-        ["cmake", "--build", build_dir],
+        command,
         check=False,
         env=toolchain.environment,
         stdout=sys.stderr,
@@ -186,6 +234,52 @@ def build(
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
     return outputs
+
+
+def clean(package: package_lib.Package) -> disk.Removal:
+    """Deletes the build directory of a package.
+
+    `compile_commands.json` stays in the package root, as a link to nothing:
+    the next build needs the same link.
+
+    Args:
+        package: The package.
+
+    Returns:
+        What was removed.
+
+    Raises:
+        errors.SacristError: What is there is not a directory, or a link took
+            its place during the deletion.
+        OSError: Something cannot be deleted.
+    """
+    build_dir = package.root / _BUILD_DIR
+    removal = disk.Removal()
+    if build_dir.is_symlink():
+        target = build_dir.parent / os.readlink(build_dir)
+        disk.remove(build_dir, removal)
+        print(
+            f"warning: {build_dir} was a link, and what is in {target} was "
+            "left alone",
+            file=sys.stderr,
+        )
+        return removal
+    if not build_dir.exists():
+        return removal
+    if not build_dir.is_dir():
+        raise errors.SacristError(f"{build_dir} is not a directory")
+    size = disk.allocated(build_dir.stat())
+    # One by one, so that an interruption leaves nothing outside of it.
+    for path in sorted(build_dir.iterdir()):
+        if build_dir.is_symlink():
+            raise errors.SacristError(
+                f"a link took the place of {build_dir}: what is left was not "
+                "deleted"
+            )
+        disk.remove(path, removal)
+    build_dir.rmdir()
+    removal.add(0, size)
+    return removal
 
 
 def _remove_stale_outputs(output_dir: pathlib.Path, produced: set[str]) -> None:

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 
 import helpers
+import pytest
 
 # Prints what the flags of the profile, the standard and the standard library
 # leave visible to a program.
@@ -87,7 +88,7 @@ def test_run_release_optimizes_and_defines_ndebug(
     assert ran.stdout.splitlines()[:2] == ["NDEBUG", "optimized"]
 
 
-def test_run_without_release_stays_in_the_dev_profile(
+def test_run_without_release_stays_in_the_debug_profile(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
@@ -96,6 +97,19 @@ def test_run_without_release_stays_in_the_dev_profile(
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.splitlines()[:2] == ["assertions", "unoptimized"]
+
+
+@pytest.mark.parametrize("command", ["build", "run"])
+def test_without_release_everything_is_written_to_build_debug(
+    tmp_path: pathlib.Path, command: str
+) -> None:
+    package = _new_package(tmp_path)
+
+    done = helpers.sacrist(command, cwd=package)
+
+    assert done.returncode == 0, done.stderr
+    assert (package / "build" / "debug" / "hello").is_file()
+    assert [p.name for p in (package / "build").iterdir()] == ["debug"]
 
 
 def test_build_release_puts_an_optimized_binary_in_build_release(
@@ -111,25 +125,25 @@ def test_build_release_puts_an_optimized_binary_in_build_release(
         [binary], check=False, capture_output=True, text=True
     )
     assert report.stdout.splitlines()[:2] == ["NDEBUG", "optimized"]
-    assert not (package / "build" / "dev").exists()
+    assert not (package / "build" / "debug").exists()
 
 
 def test_switching_profiles_recompiles_nothing(tmp_path: pathlib.Path) -> None:
     package = _new_package(tmp_path)
     helpers.sacrist("build", cwd=package)
     helpers.sacrist("build", "--release", cwd=package)
-    dev = _outputs(package / "build" / "dev")
+    debug = _outputs(package / "build" / "debug")
     release = _outputs(package / "build" / "release")
-    assert len(dev) == 2, dev
+    assert len(debug) == 2, debug
     assert len(release) == 2, release
 
-    dev_again = helpers.sacrist("build", cwd=package)
+    debug_again = helpers.sacrist("build", cwd=package)
     release_again = helpers.sacrist("build", "--release", cwd=package)
 
-    for again in (dev_again, release_again):
+    for again in (debug_again, release_again):
         assert again.returncode == 0, again.stderr
         assert "main.cpp" not in again.stderr
-    assert _outputs(package / "build" / "dev") == dev
+    assert _outputs(package / "build" / "debug") == debug
     assert _outputs(package / "build" / "release") == release
 
 
@@ -164,7 +178,7 @@ def test_the_standard_library_is_libstdcxx_by_default(
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.splitlines()[4] == "libstdc++"
-    binary = (package / "build" / "dev" / "hello").read_bytes()
+    binary = (package / "build" / "debug" / "hello").read_bytes()
     assert b"libstdc++.so" in binary
     assert b"libc++.so" not in binary
 
@@ -179,7 +193,7 @@ def test_stdlib_libcxx_builds_and_links_with_libcxx(
 
         assert ran.returncode == 0, ran.stderr
         assert ran.stdout.splitlines()[4] == "libc++"
-    for profile in ("dev", "release"):
+    for profile in ("debug", "release"):
         binary = (package / "build" / profile / "hello").read_bytes()
         assert b"libc++.so" in binary
         assert b"libstdc++.so" not in binary
@@ -261,9 +275,9 @@ def test_each_build_links_compile_commands_to_the_last_profile_built(
     link = package / "compile_commands.json"
 
     for profile_args, profile in (
-        ((), "dev"),
+        ((), "debug"),
         (("--release",), "release"),
-        ((), "dev"),
+        ((), "debug"),
     ):
         built = helpers.sacrist("build", *profile_args, cwd=package)
 
@@ -285,7 +299,7 @@ def test_compile_commands_is_linked_even_when_the_code_does_not_compile(
     assert built.returncode != 0
     link = package / "compile_commands.json"
     assert link.is_symlink()
-    assert link.resolve(strict=True).is_relative_to(package / "build" / "dev")
+    assert link.resolve(strict=True).is_relative_to(package / "build" / "debug")
 
 
 def test_a_build_after_a_move_links_the_commands_of_the_new_root(
@@ -301,7 +315,7 @@ def test_a_build_after_a_move_links_the_commands_of_the_new_root(
     link = moved / "compile_commands.json"
     assert link.is_symlink()
     target = link.resolve(strict=True)
-    assert target.is_relative_to(moved / "build" / "dev")
+    assert target.is_relative_to(moved / "build" / "debug")
     commands = target.read_text()
     assert str(moved / "src" / "main.cpp") in commands
     assert str(package) not in commands
@@ -343,7 +357,7 @@ def test_a_link_that_dangles_into_the_build_directory_is_replaced(
 
     assert built.returncode == 0, built.stderr
     assert "warning" not in built.stderr
-    assert link.resolve(strict=True).is_relative_to(package / "build" / "dev")
+    assert link.resolve(strict=True).is_relative_to(package / "build" / "debug")
 
 
 def test_a_standard_that_is_not_an_integer_is_refused(
@@ -489,7 +503,11 @@ int main() {
 def _c_package(
     tmp_path: pathlib.Path, package_fields: str = ""
 ) -> pathlib.Path:
-    """Creates a package whose binary reports the flags of its C source."""
+    """Creates a package whose binary reports the flags of its C source.
+
+    Returns:
+        Its root.
+    """
     package = _new_package(tmp_path, package_fields)
     _write(package, "src/flags.c", _FLAGS_C)
     helpers.write_main(package, _FLAGS_MAIN)
@@ -501,17 +519,21 @@ def test_a_c_source_gets_the_flags_of_the_profile(
 ) -> None:
     package = _c_package(tmp_path)
 
-    dev = helpers.sacrist("run", cwd=package)
+    debug = helpers.sacrist("run", cwd=package)
     release = helpers.sacrist("run", "--release", cwd=package)
 
-    assert dev.returncode == 0, dev.stderr
-    assert dev.stdout.splitlines() == ["assertions", "unoptimized", "libstdc++"]
+    assert debug.returncode == 0, debug.stderr
+    assert debug.stdout.splitlines() == [
+        "assertions",
+        "unoptimized",
+        "libstdc++",
+    ]
     assert release.returncode == 0, release.stderr
     assert release.stdout.splitlines() == ["NDEBUG", "optimized", "libstdc++"]
-    for ran in (dev, release):
+    for ran in (debug, release):
         assert "warning" not in ran.stderr
         assert "stdlib" not in ran.stderr
-    assert (package / "build" / "dev" / "libhello.a").is_file()
+    assert (package / "build" / "debug" / "libhello.a").is_file()
     assert (package / "build" / "release" / "libhello.a").is_file()
 
 
@@ -520,14 +542,14 @@ def test_a_c_source_builds_with_libcxx_and_no_warning(
 ) -> None:
     package = _c_package(tmp_path, 'stdlib = "libc++"\n')
 
-    dev = helpers.sacrist("run", cwd=package)
+    debug = helpers.sacrist("run", cwd=package)
     release = helpers.sacrist("run", "--release", cwd=package)
 
-    assert dev.returncode == 0, dev.stderr
-    assert dev.stdout.splitlines() == ["assertions", "unoptimized", "libc++"]
+    assert debug.returncode == 0, debug.stderr
+    assert debug.stdout.splitlines() == ["assertions", "unoptimized", "libc++"]
     assert release.returncode == 0, release.stderr
     assert release.stdout.splitlines() == ["NDEBUG", "optimized", "libc++"]
-    for ran in (dev, release):
+    for ran in (debug, release):
         assert "warning" not in ran.stderr
         assert "stdlib" not in ran.stderr
 
@@ -565,7 +587,10 @@ def test_a_shared_library_is_linked_with_the_standard_library_of_the_manifest(
             'int main() { std::cout << Greeting() << "\\n"; }\n',
         )
 
-        for profile_args, profile in (((), "dev"), (("--release",), "release")):
+        for profile_args, profile in (
+            ((), "debug"),
+            (("--release",), "release"),
+        ):
             ran = helpers.sacrist("run", *profile_args, cwd=package)
 
             assert ran.returncode == 0, ran.stderr
@@ -582,13 +607,13 @@ def test_run_release_of_a_library_alone_says_there_is_no_binary(
     package = _c_package(tmp_path)
     (package / "src" / "main.cpp").unlink()
 
-    dev = helpers.sacrist("run", cwd=package)
+    debug = helpers.sacrist("run", cwd=package)
     release = helpers.sacrist("run", "--release", cwd=package)
 
-    assert dev.returncode == 1
-    assert "no binary" in dev.stderr
+    assert debug.returncode == 1
+    assert "no binary" in debug.stderr
     assert release.returncode == 1
-    assert release.stderr.splitlines()[-1] == dev.stderr.splitlines()[-1]
+    assert release.stderr.splitlines()[-1] == debug.stderr.splitlines()[-1]
     assert "Traceback" not in release.stderr
     assert (package / "build" / "release" / "libhello.a").is_file()
 
@@ -607,7 +632,7 @@ def test_a_release_build_removes_the_binary_that_is_no_longer_produced(
     assert not (package / "build" / "release" / "hello").exists()
     assert (package / "build" / "release" / "libhello.a").is_file()
     # The other profile is not touched until it is built again.
-    assert (package / "build" / "dev" / "hello").is_file()
+    assert (package / "build" / "debug" / "hello").is_file()
 
 
 def test_file_macro_is_relative_to_the_root_in_release(
