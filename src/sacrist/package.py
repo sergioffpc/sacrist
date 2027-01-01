@@ -349,8 +349,8 @@ def read_package(
     )
     hardening = profiles.hardening_from_manifest(manifest)
     used, dev = _dependencies(manifest)
-    # The strict preset changes these defaults, and what the manifest sets
-    # always wins.
+    # The strict preset changes the defaults of `stdlib` and `exceptions`, and
+    # what the manifest sets always wins.
     return (
         Package(
             root=root,
@@ -359,7 +359,8 @@ def read_package(
             cxx=package.get("cxx", DEFAULT_CXX),
             stdlib=package.get("stdlib", LIBCXX if lints.strict else LIBSTDCXX),
             exceptions=package.get("exceptions", not lints.strict),
-            rtti=package.get("rtti", not lints.strict),
+            # Without RTTI, a `dynamic_cast` in a dependency may crash.
+            rtti=package.get("rtti", True),
             lints=lints,
             lib_type=lib.get("type", "static"),
             whole_archive=lib.get("whole-archive", False),

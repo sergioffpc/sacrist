@@ -255,9 +255,9 @@ The sections below describe one thing each: [profiles](#profiles),
 [the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):
-it is built with libc++, without exceptions and without RTTI, its build fails
-on any compiler warning of a long list, and its program stops at the mistakes
-that the compiler cannot see.
+it is built with libc++ and without exceptions, its build fails on any compiler
+warning of a long list, and its program stops at the mistakes that the compiler
+cannot see.
 
 ### Profiles
 
@@ -881,8 +881,16 @@ The preset also changes how the C++ code is built:
   other library, which has no annotations.
 - There are no exceptions: a `throw` or a `try` does not compile. See
   [Errors as values](#errors-as-values).
-- There is no RTTI: a `dynamic_cast` that needs the type of the object and a
-  `typeid` do not compile. `rtti = true` in `[package]` turns it on.
+
+RTTI stays on, as in any package. `rtti = false` in `[package]` turns it off: a
+`dynamic_cast` that needs the type of the object and a `typeid` do not compile
+then. In a package with dependencies, leave it on: a library that is built with
+RTTI may crash at a `dynamic_cast` of its own, if the package uses the same
+class without it. The exception is a library that is built without RTTI by its
+own `CMakeLists.txt`, which has the same trouble the other way around. A class
+of the package that derives from one of its classes may fail to link, with
+`undefined symbol: typeinfo for ...`, and with libc++ `std::any_cast` may find
+nothing in a `std::any` that it made. Both work with `rtti = false`.
 
 The preset is strict on purpose, and some ordinary code does not pass it. To
 read the arguments of the program, mark the one place that touches the raw
@@ -1050,13 +1058,13 @@ all the tables and keys that it takes:
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `23` | The C++ standard |
 | `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with a preset | The C++ standard library |
 | `[package]` | `exceptions` | boolean | `true`; `false` with a preset | Whether the C++ code may use `throw` and `try` |
-| `[package]` | `rtti` | boolean | `true`; `false` with a preset | Whether the C++ code may use `dynamic_cast` and `typeid` |
+| `[package]` | `rtti` | boolean | `true` | Whether the C++ code may use `dynamic_cast` and `typeid` |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps what it refers to nothing of: every object of a static library and, with the strict preset, the shared library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | the source in `src/main.cpp` or `src/bin/` that the `name` has | The source of the binary, from the package root |
-| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib`, `exceptions` and `rtti` |
+| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib` and `exceptions` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
 | `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
