@@ -3,6 +3,7 @@
 import pathlib
 
 import helpers
+import pytest
 
 
 def test_new_then_run_prints_the_program_output(tmp_path: pathlib.Path) -> None:
@@ -85,10 +86,11 @@ def test_outside_a_package_the_error_says_no_manifest_was_found(
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_arguments_after_two_dashes_reach_the_program(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
+    helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
     package = tmp_path / "hello"
     helpers.write_main(
         package,

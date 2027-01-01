@@ -36,9 +36,11 @@ Arguments:
   <PATH>  The directory to create
 
 Options:
-      --vcs <VCS>  The repository to create, unless the directory is in one \
-[default: git] [possible values: git, none]
-  -h, --help       Print help
+      --vcs <VCS>        The repository to create, unless the directory is in \
+one [default: git] [possible values: git, none]
+      --preset <PRESET>  The preset of the warnings and the checks of the \
+package [default: default] [possible values: default, strict]
+  -h, --help             Print help
 """
 
 _BUILD_HELP = """\

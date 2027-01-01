@@ -104,13 +104,15 @@ class _Report(html.parser.HTMLParser):
         return {row[0]: row[header.index(name)] for row in rows}
 
 
-def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
+def _new_package(
+    tmp_path: pathlib.Path, preset: str = "default"
+) -> pathlib.Path:
     """Creates a package with a library, in C++ and C, and a binary.
 
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     package = tmp_path / "hello"
     helpers.write(package, "src/tower.h", _TOWER_H)
@@ -157,10 +159,11 @@ def _seconds(cells: dict[str, str]) -> list[float]:
     return [float(cell.removesuffix(" s")) for cell in cells.values()]
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_the_report_lists_what_was_compiled_and_linked(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, preset)
 
     built = helpers.sacrist("build", "--timings", cwd=package)
 
