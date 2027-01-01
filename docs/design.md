@@ -178,6 +178,20 @@ my-project/
   tests are named as their targets, and a benchmark is built as `<name>.bench`.
   The name of a package, a binary, a test or a benchmark has no `.`, so none of
   these files collides with another, and a test may have the name of the package.
+- The target of a binary is `net.bin.server`, and its file has the name alone, in
+  `build/<profile>/`. CMake also gives Ninja a rule named as the file of each
+  target, and has some of its own: `all`, `clean`, `help`, `edit_cache` and
+  `rebuild_cache` in CMake 3.25 and in 4.2. A binary may have any of these
+  names: sacrist sets its `OUTPUT_NAME` to the path from the root of the package,
+  such as `build/debug/all`, and the rule gets that name too. The files of the
+  library, the tests and the benchmarks have a `.` in the name, and need nothing
+  of the kind.
+- CMake does not document an `OUTPUT_NAME` with directories. It was tried with
+  CMake 3.25 and 4.2. What is documented does not do it: the rule follows the
+  name of the file and not that of the target, `PREFIX` and `SUFFIX` are part of
+  that name, and `RUNTIME_OUTPUT_DIRECTORY` is not in the rule. To build the file
+  under another name and then rename it takes one more command for each binary,
+  and Ninja would not know the file that the user runs.
 
 ### The repository of a new package
 
@@ -950,6 +964,32 @@ it, and says how many files went and the space that they took.
 - Each directory in `build/` loses its name before its files, as in the cache: a
   build would take a CMake directory that lacks files for one that is configured.
 - There is no lock in `build/`: a build that runs at the same time may fail.
+
+### A build directory that Ninja cannot read
+
+Ninja runs CMake again when the generated project changes, but only if it can
+read the `build.ninja` of the last time. It refuses a file where two rules have
+the same name, as an older sacrist left for a binary named `all`, and one that
+ends in the middle of a rule. One that ends between two rules is worse, as Ninja
+takes it for whole. For an empty one, it finds nothing to do and calls it a
+success.
+
+So each build first asks Ninja for two rules, with
+`ninja -t query build.ninja help`. That reads the file and builds nothing. The
+first rule is the one that runs CMake again, and the second is the last that
+CMake writes. If one is missing, or Ninja refuses the file, sacrist runs CMake as
+in a new directory. The objects stay, and nothing is compiled again because of
+it.
+
+- Only the line after the last rule can be lost unseen: `default all`. Without
+  it, Ninja builds every rule that no other needs, and `clean` is one. So sacrist
+  always names what to build, and that is `all` for the library and the binaries.
+- A cut is all that is looked for. A file with other damage that Ninja still
+  reads, with every rule in its place, is used as it is.
+- A mistake in the code does not make Ninja refuse the file. One in the CMake
+  code of the user or of a dependency may, such as two custom targets with the
+  same `BYPRODUCTS`. CMake then runs at each build, and Ninja reports the mistake,
+  until it is corrected.
 
 ### Timing reports
 
