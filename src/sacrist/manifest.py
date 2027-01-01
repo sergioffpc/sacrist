@@ -60,6 +60,25 @@ class ManifestError(errors.SacristError):
         self.problems = problems
 
 
+class Float(float):
+    """A number with a fraction or an exponent, which is shown as written.
+
+    One such as 1.10 may be a version, which is not 1.1.
+    """
+
+    def __init__(self, text: str) -> None:
+        """Creates the number.
+
+        Args:
+            text: The number, as the manifest has it.
+        """
+        self._text = text
+
+    def __str__(self) -> str:
+        """Returns the text that the manifest has."""
+        return self._text
+
+
 @dataclasses.dataclass(frozen=True)
 class Key:
     """A key that a table of the manifest takes.
@@ -522,7 +541,7 @@ def parsed(text: str, kind: str) -> dict[str, Any]:
             "must not have"
         )
     try:
-        return tomllib.loads(text)
+        return tomllib.loads(text, parse_float=Float)
     except tomllib.TOMLDecodeError as error:
         # The message quotes what it found as Python shows it, escaped.
         message = str(error)

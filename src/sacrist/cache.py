@@ -483,6 +483,7 @@ def shared_key(
 def key(
     sources: pathlib.Path,
     recipe: dict[str, Any] | None,
+    options: Mapping[str, str],
     shared: dict[str, Any],
 ) -> str:
     """Returns the key of the build of a library.
@@ -492,11 +493,16 @@ def key(
             one repository.
         recipe: What the build depends on in the recipe of the library, or
             None if it has no recipe.
+        options: The value of each CMake option that the manifest sets for the
+            library, by its name.
         shared: What `shared_key` returns.
 
     Returns:
         The key, as text.
     """
-    return json.dumps(
-        {"sources": str(sources), "recipe": recipe, **shared}, sort_keys=True
-    )
+    parts = {"sources": str(sources), "recipe": recipe, **shared}
+    if options:
+        # A library without any keeps the key that it had before there were
+        # options, and its build.
+        parts["options"] = dict(options)
+    return json.dumps(parts, sort_keys=True)
