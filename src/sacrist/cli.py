@@ -18,6 +18,7 @@ from sacrist import manifest as manifest_lib
 from sacrist import new
 from sacrist import package as package_lib
 from sacrist import profiles
+from sacrist import programs
 from sacrist import unit_tests
 from sacrist import usage
 
@@ -86,19 +87,23 @@ def main(argv: list[str] | None = None) -> int:
             os.execv(binary, [str(binary), *program_args])
         elif args.command == "test":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            if not unit_tests.find(package):
-                unit_tests.say_none()
+            tests = unit_tests.find(package)
+            if not tests:
+                print(
+                    "no tests to run: the package has no *_test.cpp in src/",
+                    file=sys.stderr,
+                )
                 return 0
-            name = unit_tests.binary_name(package)
+            targets = tuple(test.target for test in tests)
             outputs = build_lib.build(
                 package,
                 args.profile,
                 binaries,
                 args.locked,
                 args.verbose,
-                build_lib.Goal(package_lib.Purpose.TEST, (name,)),
+                build_lib.Goal(package_lib.Purpose.TEST, targets),
             )
-            unit_tests.run(package, outputs[name])
+            programs.run(package, tests, outputs, [], "test binaries")
         elif args.command == "bench":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             benchmarks = benchmarks_lib.find(package)
@@ -107,16 +112,18 @@ def main(argv: list[str] | None = None) -> int:
             if not chosen:
                 print("no benchmarks to run: bench/ has none", file=sys.stderr)
                 return 0
-            targets = (benchmarks_lib.target(package, each) for each in chosen)
+            targets = tuple(benchmark.target for benchmark in chosen)
             outputs = build_lib.build(
                 package,
                 profiles.Profile.RELEASE,
                 binaries,
                 args.locked,
                 args.verbose,
-                build_lib.Goal(package_lib.Purpose.BENCH, tuple(targets)),
+                build_lib.Goal(package_lib.Purpose.BENCH, targets),
             )
-            benchmarks_lib.run(package, chosen, outputs, after_separator[1:])
+            programs.run(
+                package, chosen, outputs, after_separator[1:], "benchmarks"
+            )
         elif args.command == "clean":
             package, manifest = package_lib.read_package(pathlib.Path.cwd())
             manifest.check()
