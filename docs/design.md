@@ -287,16 +287,23 @@ A mistake in the manifest is an error before CMake runs:
 
 ### Sources and versions
 
-- The sources are `git` (with `tag`, `rev` or `branch`), `path` and `system`.
-- A `git` dependency has exactly one of `tag`, `rev` and `branch`. `rev` is the
+- The sources are `git` (alone, or with `tag`, `rev` or `branch`), `path` and
+  `system`.
+- A `git` dependency has at most one of `tag`, `rev` and `branch`. `rev` is the
   hash of a commit, which may be cut to 7 digits. The hash of an annotated tag
   is an error that gives the hash of its commit, and so is the name of a branch
   or a tag that could be a hash.
+- With none of them, it is the default branch of the repository: the one that
+  the `HEAD` of the repository points to. It is asked of the repository each
+  time that the dependency is resolved, and never of the clone, so that a
+  repository can choose another one. A detached `HEAD`, which a local repository
+  may have, is used as it is, as `git clone` does. A `HEAD` that points to no
+  commit, as in an empty repository, is an error.
 - A `git` that is a path may be relative to the root of the package.
 - A tag or a commit that the clone has is not looked for again. A tag in the
   clone is never moved. For a commit that the clone does not have, the branches
   and the tags of the repository are fetched, and these tags are kept apart. A
-  branch that is not locked is fetched.
+  branch that is not locked is fetched, the default one included.
 - There is no semver. [The lockfile](#the-lockfile) keeps the exact commit, and
   only the root's lockfile counts.
 - `sacrist update [name]` resolves again what the manifest says. A tag that has
@@ -327,9 +334,10 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
 - There is one `[[package]]` for each dependency, sorted by name, with these
   three keys and no other:
   - `name` is the name of the dependency. No two entries have the same.
-  - `source` is a table with `git` and one of `tag`, `rev` and `branch`, just as
-    the manifest has them. A relative path stays relative, so the file does not
-    depend on the machine.
+  - `source` is a table with `git` and, if the manifest has one of them, `tag`,
+    `rev` or `branch`, just as they are there. `git` alone is the default
+    branch, whose name is not kept. A relative path stays relative, so the file
+    does not depend on the machine.
   - `commit` is the whole hash of the commit, in lowercase: 40 digits, or 64 in
     a repository with SHA-256. With a `rev`, it starts with the digits of the
     `rev`.

@@ -96,23 +96,35 @@ _GIT_SETTINGS = {
 # may be in the way of a new one, as `next` is in that of `next/two`.
 _BRANCHES = "+refs/heads/*:refs/heads/*"
 
-# What git fetches for each kind of reference that a clone does not have. A
-# branch moves, and a tag must not: for a commit, the tags of the repository
-# go beside those of the clone, where one that moved is in no one's way.
-_REFSPECS = {
+# Where a clone keeps what the HEAD of the repository was at the last fetch.
+# That of the clone itself stays as git made it, and git may make up a branch
+# for it when that of the repository does not exist.
+_DEFAULT_BRANCH = "refs/sacrist/head"
+
+# Where a clone keeps the commits that were used, each under its own hash.
+_COMMITS = "refs/sacrist/commits"
+
+# What git fetches for each kind of reference that a clone does not have, and
+# for the default branch, which has none. A branch moves, and a tag must not:
+# for a commit, the tags of the repository go beside those of the clone, where
+# one that moved is in no one's way.
+_REFSPECS: dict[package_lib.ReferenceKind | None, tuple[str, ...]] = {
     package_lib.ReferenceKind.TAG: ("refs/tags/{}:refs/tags/{}",),
     package_lib.ReferenceKind.REV: (
         _BRANCHES,
         "+refs/tags/*:refs/sacrist/tags/*",
     ),
     package_lib.ReferenceKind.BRANCH: (_BRANCHES,),
+    None: (f"+HEAD:{_DEFAULT_BRANCH}",),
 }
 
-# How git is asked for the commit of each kind of reference.
-_REVISIONS = {
+# How git is asked for the commit of each kind of reference, and of the default
+# branch.
+_REVISIONS: dict[package_lib.ReferenceKind | None, str] = {
     package_lib.ReferenceKind.TAG: "refs/tags/{}^{{commit}}",
     package_lib.ReferenceKind.REV: "{}^{{commit}}",
     package_lib.ReferenceKind.BRANCH: "refs/heads/{}^{{commit}}",
+    None: f"{_DEFAULT_BRANCH}^{{{{commit}}}}",
 }
 
 
@@ -449,7 +461,8 @@ def _checkout(
     A repository is cloned once. Each commit that is asked for has a
     directory of its own, so that two projects can use different ones. A tag
     or a commit that the clone has is not looked for again, and a branch that
-    is not locked is fetched each time.
+    is not locked is fetched each time. So is the default branch, even for a
+    new clone: only the repository says which one it is.
 
     Args:
         dependency: The dependency.
@@ -475,9 +488,7 @@ def _checkout(
         )
 
     repository = entry / "repository"
-    asked = (
-        f"the {dependency.kind.value} {manifest_lib.show(dependency.reference)}"
-    )
+    asked = package_lib.show_reference(dependency.kind, dependency.reference)
     if locked is not None:
         asked = f"the commit {locked} of {lockfile_lib.NAME}"
         dependency = dataclasses.replace(
@@ -495,7 +506,7 @@ def _checkout(
             ),
         )
         commit = _commit(dependency, repository, environment)
-    elif dependency.kind != package_lib.ReferenceKind.BRANCH:
+    elif dependency.kind not in (None, package_lib.ReferenceKind.BRANCH):
         commit = _commit(dependency, repository, environment)
     if commit is None:
         refspecs = [
@@ -506,16 +517,17 @@ def _checkout(
             f"could not get {asked} from the repository",
             _git_dir(repository),
             # Without the collection of garbage, a commit that was used stays
-            # when its branch is gone.
-            *("fetch", "--prune", "--no-auto-gc"),
+            # when its branch is gone. A tag that nobody asked for could be in
+            # the way of one that the clone has.
+            *("fetch", "--prune", "--no-auto-gc", "--no-tags"),
             *(url, *refspecs),
         )
         commit = _commit(dependency, repository, environment)
     if commit is None and locked is not None:
         # A branch that was rewritten leaves a commit in no branch and no tag.
         # Many servers still give it to whoever names it.
-        refspec = f"{locked}:refs/sacrist/commits/{locked}"
-        fetch = ("fetch", "--no-auto-gc", url, refspec)
+        refspec = f"{locked}:{_COMMITS}/{locked}"
+        fetch = ("fetch", "--no-auto-gc", "--no-tags", url, refspec)
         process.output_of_failure(
             _git_command(_git_dir(repository), *fetch), environment, verbose
         )
@@ -542,6 +554,15 @@ def _checkout(
     def check_out(path: pathlib.Path) -> None:
         problem = f"could not check out {asked}"
         git(problem, "clone", "--no-checkout", "--", repository, path)
+        # From a shallow clone, git only takes what the branches and the tags
+        # have, and the commit may be in none.
+        reference = f"{_COMMITS}/{commit}"
+        git(problem, _git_dir(repository), "update-ref", reference, commit)
+        git(
+            problem,
+            *("-C", path, "fetch", "--no-tags", "--update-shallow"),
+            *(repository, reference),
+        )
         # A submodule may have a URL that is relative to this one.
         git(problem, "-C", path, "remote", "set-url", "origin", url)
         git(problem, "-C", path, "checkout", "--detach", commit)
