@@ -1011,6 +1011,25 @@ def test_a_bin_table_named_as_the_package_looks_for_main_too(
     assert ran.stdout == "I am in src/bin/\n"
 
 
+def test_a_bin_table_waits_for_a_right_name_of_the_package(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    manifest = package / "sacrist.toml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(
+        text.replace('name = "hello"', 'name = "he llo"') + _bin_table("hello"),
+        encoding="utf-8",
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    # With the name corrected, the table is that of src/main.cpp.
+    assert built.returncode == 1
+    assert "[package]" in built.stderr
+    assert "[[bin]]" not in built.stderr
+
+
 def test_a_bin_table_without_a_path_needs_the_exact_name(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1075,11 +1094,12 @@ def test_a_bin_table_without_a_path_and_with_several_sources_lists_them(
     assert [line.partition("sacrist.toml: ")[2] for line in lines] == [
         (
             '[[bin]] #1: name is "client", which is the name of 3 binaries: '
-            "src/bin/client.cc, src/bin/client.cpp and src/bin/client/main.cpp"
+            "src/bin/client.cc, src/bin/client.cpp and "
+            "src/bin/client/main.cpp. Rename all but one of them"
         ),
         (
             '[[bin]] #2: name is "hello", which is the name of 2 binaries: '
-            "src/bin/hello.cpp and src/main.cpp"
+            "src/bin/hello.cpp and src/main.cpp. Rename all but one of them"
         ),
     ]
     assert not (package / "build").exists()

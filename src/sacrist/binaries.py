@@ -315,7 +315,8 @@ def _source_by_name(
         mains = _listed(sorted(_shown(package, path) for path in free))
         declaration.table.report(
             "name",
-            f"is {shown}, which is the name of {len(free)} binaries: {mains}",
+            f"is {shown}, which is the name of {len(free)} binaries: {mains}. "
+            "Rename all but one of them",
         )
         return None
     for other in by_path.values():
@@ -328,6 +329,10 @@ def _source_by_name(
             f"the source for {shown}, {_shown(package, named[0])}, is the "
             f"path of {by_path[named[0]].table.where}"
         )
+    elif not package.name:
+        # That of the package is a mistake, which is reported already: with a
+        # right one, it may be the name of `src/main.cpp`.
+        return None
     else:
         problem = (
             f"there is no source for {shown}: sacrist looked for "
