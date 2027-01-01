@@ -357,11 +357,10 @@ def test_the_clones_and_the_builds_go_to_sacrist_home(
 def test_a_package_without_dependencies_leaves_the_home_alone(
     tmp_path: pathlib.Path,
 ) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    _set_dependencies(tmp_path / "hello", "")
+    package = helpers.hello_world(tmp_path)
+    _set_dependencies(package, "")
 
-    assert _run(tmp_path / "hello") == "Hello, world!\n"
+    assert _run(package) == "Hello, world!\n"
     assert not list(_home().iterdir())
 
 
@@ -371,9 +370,7 @@ def test_the_library_and_every_binary_are_linked_to_the_dependency(
     tmp_path: pathlib.Path, lib_type: str, preset: str
 ) -> None:
     greet = _greet(tmp_path)
-    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path, preset=preset)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as file:
         file.write(f'\n[lib]\ntype = "{lib_type}"\n')
     _set_dependencies(package, f'greet = {{ git = "{greet}", tag = "v1" }}')

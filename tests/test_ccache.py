@@ -148,8 +148,7 @@ def _new_package(parent: pathlib.Path, preset: str = "default") -> pathlib.Path:
         The root of the package.
     """
     parent.mkdir(parents=True, exist_ok=True)
-    helpers.sacrist("new", "--preset", preset, "hello", cwd=parent)
-    package = parent / "hello"
+    package = helpers.hello_world(parent, preset=preset)
     helpers.write_main(package, _MAIN_CPP)
     _write_greeting(package, "Hello")
     return package

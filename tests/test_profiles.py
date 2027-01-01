@@ -53,9 +53,7 @@ def _new_package(
         The root of the package.
     """
     tmp_path.mkdir(exist_ok=True)
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     _write_manifest(package, package_fields)
     helpers.write_main(package, _REPORT_CPP)
     return package

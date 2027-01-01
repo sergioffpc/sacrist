@@ -219,13 +219,18 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
 
 def without_ccache(tmp_path: pathlib.Path) -> dict[str, str]:
     """Returns an environment whose `PATH` has every program but ccache."""
+    return without(tmp_path, "ccache")
+
+
+def without(tmp_path: pathlib.Path, missing: str) -> dict[str, str]:
+    """Returns an environment whose `PATH` has every program but one."""
     programs = tmp_path / "programs"
     programs.mkdir()
     for directory in os.environ["PATH"].split(os.pathsep):
         if os.path.isdir(directory):
             for program in pathlib.Path(directory).iterdir():
                 link = programs / program.name
-                if program.name != "ccache" and not link.is_symlink():
+                if program.name != missing and not link.is_symlink():
                     link.symlink_to(program)
     return {**os.environ, "PATH": str(programs)}
 
@@ -318,6 +323,42 @@ def greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
     return repository
 
 
+def hello_world(
+    parent: pathlib.Path, name: str = "hello", preset: str = "default"
+) -> pathlib.Path:
+    """Writes a package with a `src/main.cpp`, which says hello, and no more.
+
+    It is for the tests that are not about `sacrist new`, which also writes a
+    library, a test and a benchmark of it, and a lockfile. There is no
+    `.gitignore` and no git repository either.
+
+    Args:
+        parent: The directory to write the package in.
+        name: The name of the package.
+        preset: The preset of its `[lints]`, the last table of the manifest.
+
+    Returns:
+        The root of the package.
+    """
+    package = parent / name
+    write(
+        package,
+        "sacrist.toml",
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2027"\n'
+        f'cxx = 23\n\n[lints]\npreset = "{preset}"\n',
+    )
+    write(
+        package,
+        "src/main.cpp",
+        "#include <iostream>\n\n"
+        "int main() {\n"
+        '  std::cout << "Hello, world!\\n";\n'
+        "  return 0;\n"
+        "}\n",
+    )
+    return package
+
+
 def check(tmp_path: pathlib.Path) -> pathlib.Path:
     """Creates the repository of the library for tests, tagged v1.
 
@@ -355,9 +396,7 @@ def new_package(
     Returns:
         The root of the package.
     """
-    created = sacrist("new", "--preset", preset, name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / name
+    package = hello_world(tmp_path, name, preset=preset)
     write_main(package, GREET_MAIN)
     set_dependencies(package, dependencies)
     return package

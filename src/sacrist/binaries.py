@@ -263,6 +263,7 @@ def has_cxx(binaries: Sequence[Binary]) -> bool:
 def cmake(
     package: package_lib.Package,
     binaries: list[Binary],
+    output_dir: pathlib.Path,
     cc: pathlib.Path | None,
 ) -> str:
     """Returns the CMake code that defines the binaries of a package.
@@ -274,6 +275,7 @@ def cmake(
     Args:
         package: The package.
         binaries: The binaries.
+        output_dir: The directory that they are written to, below the root.
         cc: The C compiler. It is only needed for binaries with C sources.
 
     Returns:
@@ -282,14 +284,24 @@ def cmake(
     Raises:
         ValueError: A binary has C sources and there is no C compiler.
     """
+    root = cmake_lib.quoted(package.root.as_posix())
     lines = enable_c(binaries, cc)
     for binary in binaries:
+        target = f"{package.name}.bin.{binary.name}"
+        # CMake gives Ninja a rule named as the output, and has others of its
+        # own with names that a binary may have, such as `all` and `clean`. With
+        # the directories in the name of the output, the two never meet.
+        output = (output_dir / binary.name).relative_to(package.root)
         lines += define(
             package,
             binary,
-            f"{package.name}.bin.{binary.name}",
-            binary.name,
+            target,
+            output.as_posix(),
             [package.root / "src"],
+        )
+        lines.append(
+            f"set_target_properties({target} PROPERTIES "
+            f"RUNTIME_OUTPUT_DIRECTORY {root})"
         )
     return "".join(f"{line}\n" for line in lines)
 
@@ -328,7 +340,8 @@ def define(
         package: The package.
         binary: The binary.
         target: The name of its CMake target.
-        output: The name of the file that it is built as.
+        output: The name of the file that it is built as, which may start with
+            directories.
         include: Its include directories, besides its own directory and those
             that it gets from the library.
         purpose: What the binary is for, if it is a test or a benchmark. It is

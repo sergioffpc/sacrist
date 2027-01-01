@@ -157,9 +157,7 @@ def _new_package(tmp_path: pathlib.Path, manifest: str = "") -> pathlib.Path:
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     helpers.write(
         package, "sacrist.toml", f'[package]\nname = "hello"\n{manifest}'
     )

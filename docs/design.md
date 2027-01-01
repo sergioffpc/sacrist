@@ -38,7 +38,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | lld | 22 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 4.2.3 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
-| git, for dependencies | 2.29 or later | `git` in `PATH` |
+| git, to clone dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
 - The check runs before `build`, `run`, `test` and `bench` generate anything.
@@ -57,7 +57,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   benchmarks and the dev-dependencies count in every command, also in those that
   do not build them: a C compiler that comes and goes from one command to the
   next would have each of them build the package from scratch.
-- git is only looked for when the package has a dependency or a dev-dependency.
+- git is only looked for when something may have to be cloned: a dependency that
+  the command needs, or one whose commit the lockfile lacks. So `run` works in a
+  new package without git, and `test` does not. A record that has git counts for
+  a command that does not need it, so the tools are not asked again each time
+  that the two kinds of command alternate.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
 - A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
@@ -193,6 +197,66 @@ my-project/
   tests are named as their targets, and a benchmark is built as `<name>.bench`.
   The name of a package, a binary, a test or a benchmark has no `.`, so none of
   these files collides with another, and a test may have the name of the package.
+- The target of a binary is `net.bin.server`, and its file has the name alone, in
+  `build/<profile>/`. CMake also gives Ninja a rule named as the file of each
+  target, and has some of its own: `all`, `clean`, `help`, `edit_cache` and
+  `rebuild_cache`, and with later [policies](#the-policies-of-cmake) `codegen`. A
+  binary may have any of these names: sacrist sets its `OUTPUT_NAME` to the path
+  from the root of the package, such as `build/debug/all`, and the rule gets that
+  name too. The files of the library, the tests and the benchmarks have a `.` in
+  the name, and need nothing of the kind.
+- CMake does not document an `OUTPUT_NAME` with directories. It was tried with
+  CMake 4.2.3. What is documented does not do it: the rule follows the name of the
+  file and not that of the target, `PREFIX` and `SUFFIX` are part of that name,
+  and `RUNTIME_OUTPUT_DIRECTORY` is not in the rule. To build the file under
+  another name and then rename it takes one more command for each binary,
+  and Ninja would not know the file that the user runs.
+
+### A new package
+
+`sacrist new` writes a package that shows how each part is done, and where it
+goes: a library with one function, a binary that calls it, a unit test and a
+benchmark of it, with GoogleTest and Google Benchmark in `[dev-dependencies]`.
+It has nothing else, because it is the first thing that a user reads.
+
+- The first `run` is quick, and needs neither the network nor git. `build` and
+  `run` do not build the dev-dependencies, but clone one whose commit is not in
+  [the lockfile](#the-lockfile). So `sacrist new` writes the lockfile too, with
+  the commits of the two tags, which are in `new.py` beside them. It is the file
+  that a build would write, and the next commands leave it as it is, with
+  `--locked` or without it.
+- It also means that every new package of one version of sacrist has the same
+  two libraries, even if a tag moves. Nothing of them comes with sacrist: the
+  first `test` and the first `bench` clone them, as any other dependency.
+- The header is public, in `include/<package>/`, because a benchmark only sees
+  those.
+- The sources are the same with each preset.
+- The files of the library and its namespace have the name of the package, by
+  decision of the maintainer on 2027-01-01: `include/hello/hello.h`,
+  `src/hello.cpp`, `src/hello_test.cpp`, `bench/hello_bench.cpp` and
+  `hello::Hello`. A `-` in the name is a `_`, and several in a row are one,
+  because C++ reserves a name with two together. The directory in `include/`
+  keeps them all, as in any package.
+- Some names cannot name all of that. The files and the namespace are then
+  `<name>_lib`, and the directory in `include/` and the binary stay as they
+  were. These are:
+  - `main`, whose source is that of the binary, and a name that ends in `_test`,
+    whose source would be a test;
+  - `gtest`, `gmock` and `benchmark`, whose header would hide
+    `<gtest/gtest.h>` and the like;
+  - the keywords of C++, and whatever the headers that the sources, GoogleTest
+    and Google Benchmark include declare in the global namespace or define as a
+    macro, such as `log`, `signal` and `errno`. In a source that has both, a
+    namespace of that name does not compile.
+- The last group has about 4000 names, listed by Clang with each standard
+  library, on x86-64 and on arm64. Two thirds of them have a few forms, such as
+  macros, with no lowercase letter, and types that end in `_t`. Those go by their
+  form, in `namespaces.py`, which takes some free names too: a package named `SDL`
+  has `SDL_lib`. The other names are in a list there, and
+  `tools/taken_names.py` writes it again.
+- No test of sacrist has the network, so none knows whether the commits are
+  those of the tags. CI does: it creates a package, deletes the lockfile, and
+  compares the one that `test` and `bench` write, with the real libraries.
 
 ### The repository of a new package
 
@@ -234,8 +298,9 @@ Every command, those of later versions included, follows the same rules.
   of those who did.
 - In a command that starts a program, what follows `--` is for the program. In
   `run`, so are the first argument that is not an option of sacrist and whatever
-  follows it. `bench` may start several programs, and refuses an argument before
-  the `--`.
+  follows it. `test` and `bench` may start several programs, and take their
+  arguments after the `--` alone. Before it, `test` takes one argument, the
+  filter, and `bench` takes none.
 - A mistake ends with status 2, and says on stderr what it is, the usage of the
   command, and where the help is. Without any command, sacrist shows its help.
 
@@ -965,6 +1030,32 @@ it, and says how many files went and the space that they took.
 - Each directory in `build/` loses its name before its files, as in the cache: a
   build would take a CMake directory that lacks files for one that is configured.
 - There is no lock in `build/`: a build that runs at the same time may fail.
+
+### A build directory that Ninja cannot read
+
+Ninja runs CMake again when the generated project changes, but only if it can
+read the `build.ninja` of the last time. It refuses a file where two rules have
+the same name, as an older sacrist left for a binary named `all`, and one that
+ends in the middle of a rule. One that ends between two rules is worse, as Ninja
+takes it for whole. For an empty one, it finds nothing to do and calls it a
+success.
+
+So each build first asks Ninja for two rules, with
+`ninja -t query build.ninja help`. That reads the file and builds nothing. The
+first rule is the one that runs CMake again, and the second is the last that
+CMake writes. If one is missing, or Ninja refuses the file, sacrist runs CMake as
+in a new directory. The objects stay, and nothing is compiled again because of
+it.
+
+- Only the line after the last rule can be lost unseen: `default all`. Without
+  it, Ninja builds every rule that no other needs, and `clean` is one. So sacrist
+  always names what to build, and that is `all` for the library and the binaries.
+- A cut is all that is looked for. A file with other damage that Ninja still
+  reads, with every rule in its place, is used as it is.
+- A mistake in the code does not make Ninja refuse the file. One in the CMake
+  code of the user or of a dependency may, such as two custom targets with the
+  same `BYPRODUCTS`. CMake then runs at each build, and Ninja reports the mistake,
+  until it is corrected.
 
 ### Timing reports
 
@@ -1747,8 +1838,9 @@ with each Clang, and the list of an edition does not.
   `warnings`, of `deny` or of the list now refuses is refused: the object
   that an earlier build left in the cache is never the answer.
 
-The `main.cpp` that `sacrist new` writes is the same with each preset, and
-builds without a warning under the list in every standard that `cxx` accepts.
+The sources that `sacrist new` writes are the same with each preset, and build
+without a warning under the list from C++17 on, which `std::string_view` and
+GoogleTest ask for.
 
 ### What is left out
 
@@ -1783,7 +1875,7 @@ before C++20 does not have.
 ## Tests and benchmarks
 
 - GoogleTest and Google Benchmark are ordinary `[dev-dependencies]`, written by
-  `sacrist new`. Nothing is bundled with the tool.
+  [`sacrist new`](#a-new-package). Nothing is bundled with the tool.
 - `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
   a dev-dependency to `test` or `bench`. Without it, it is for both.
 - The library and the binaries of the package are not linked to a
@@ -1818,11 +1910,26 @@ before C++20 does not have.
   the relative path of a failure is right. A test may crash, so sacrist does not
   hand over to the binary as `run` does: it waits, reports the status or the
   signal, and ends with status 1, as it does when a build fails.
-- `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
-  Whatever follows `--` is passed through untouched.
+- `sacrist test <filter>` runs the tests with the filter in their names. That
+  of GoogleTest has to match the whole name, so `Hello` becomes
+  `--gtest_filter=*Hello*`. A filter with a `*`, a `?`, a `:` or a `-` is in the
+  syntax of GoogleTest and is passed as it is. The name of a test has none of
+  these, but for a typed test whose types are named by the user's own code. One
+  that starts with `-` would look like an option, and is refused: it goes after
+  `--`.
+- Every binary that runs gets the filter, and nothing finds out first which ones
+  have a test for it. GoogleTest 1.17 warns when none of its tests matches, and
+  succeeds, so sacrist does too and adds nothing. A binary of another framework
+  gets the same argument, which it may refuse.
+- `--test` selects an integration test by its name, as `--bench` does a
+  benchmark, and only that one is built. An unknown name is an error that lists
+  them, before anything is built. The unit tests have no name, so nothing
+  selects them alone.
+- Whatever follows `--` is passed to each binary untouched, after the filter. Of
+  two `--gtest_filter`, GoogleTest takes the last one: that of the user.
 - Binaries run one by one, without CTest, and all of them run even if one fails:
-  the unit tests first, then those in `tests/` by name. If one does not compile,
-  none runs.
+  the unit tests first, then those in `tests/` by name. If one of those to run
+  does not compile, none runs.
 - Each binary that fails is an error, which has its status or its signal. If
   there was more than one to run, a last error names those that failed, where
   "unit tests" stands for the binary of these. Nothing is said when all pass:

@@ -85,11 +85,18 @@ Manifest Options:
 _TEST_HELP = """\
 Build the package and run its tests
 
-Usage: sacrist test [OPTIONS]
+Usage: sacrist test [OPTIONS] [FILTER] [-- [ARGS]...]
+
+Arguments:
+  [FILTER]   A part of the names of the tests to run, or a GoogleTest filter
+  [ARGS]...  The arguments of each test binary
 
 Options:
   -v, --verbose  Show the commands of the build and all that they print
   -h, --help     Print help
+
+Target Selection:
+      --test <NAME>  The only integration test to run
 
 Compilation Options:
   -r, --release  Build in the release profile, with optimizations
@@ -187,6 +194,21 @@ def test_the_help(
             ["run", "--relase", "one"],
             "unexpected argument '--relase' found",
             "sacrist run [OPTIONS] [ARGS]...",
+        ),
+        *(
+            (
+                ["test", *args],
+                f"unexpected argument '{args[-1]}' found",
+                "sacrist test [OPTIONS] [FILTER] [-- [ARGS]...]",
+            )
+            for args in (
+                ["one", "two"],
+                # A filter cannot start as an option does, whatever follows.
+                ["-Slow"],
+                ["-1"],
+                ["-Slow one"],
+                ["--gtest_filter=one"],
+            )
         ),
         (
             ["build", "--", "one"],

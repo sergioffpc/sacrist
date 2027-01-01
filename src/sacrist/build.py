@@ -1,5 +1,6 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
+from collections.abc import Mapping
 import dataclasses
 import hashlib
 import os
@@ -196,7 +197,7 @@ def build(
             )
             or bool(package.all_dependencies)
         ),
-        needs_git=bool(package.all_dependencies),
+        needs_git=dependencies.may_clone(package, purpose),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     # ccache does not work with the flag that has Clang write its times.
@@ -265,7 +266,9 @@ def build(
     )
     cmakelists += dependencies.cmake(package, packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
-    cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
+    cmakelists += binaries_lib.cmake(
+        package, binaries, output_dir, toolchain.cc
+    )
     for each, others in found.items():
         cmakelists += _scope(
             project_dir,
@@ -291,8 +294,10 @@ def build(
 
     # Ninja runs CMake again by itself when the generated project changes. With
     # dependencies, it does that before the build: a target that one of them
-    # lacks is an error of sacrist, and not of CMake.
-    is_configured = (build_dir / "build.ninja").is_file()
+    # lacks is an error of sacrist, and not of CMake. It cannot do that when it
+    # does not read its own file: CMake is then run as if for the first time,
+    # and what was compiled stays.
+    is_configured = _is_readable_by_ninja(build_dir, toolchain.environment)
     for others in found.values():
         packages = packages | others
     if packages or not is_configured:
@@ -327,9 +332,11 @@ def build(
 
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
+    # The default of Ninja is `all` too, unless the end of its file was lost: it
+    # is then every rule that no other needs, `clean` among them.
+    targets = goal.targets if goal else ("all",)
     command: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
-    if goal:
-        command += ["--target", *goal.targets]
+    command += ["--target", *targets]
     if verbose:
         command.append("--verbose")
         process.show(command)
@@ -662,6 +669,33 @@ def _configured_source_dir(build_dir: pathlib.Path) -> pathlib.Path | None:
         if line.startswith(prefix):
             return pathlib.Path(line.removeprefix(prefix))
     return None
+
+
+def _is_readable_by_ninja(
+    build_dir: pathlib.Path, environment: Mapping[str, str]
+) -> bool:
+    """Returns whether Ninja can read a build directory, and update it.
+
+    It cannot if CMake has not configured the directory yet, or if Ninja
+    refuses the file, as it does when two rules have the same name or when the
+    file ends in the middle of one. A file that ends between two rules is one
+    that Ninja reads, be it empty. So Ninja is asked for the rule that runs
+    CMake again, and for `help`, the last one that CMake writes. Only the
+    default, which comes after it, can be lost unseen. Asking builds nothing.
+
+    Args:
+        build_dir: The build directory.
+        environment: The environment to run Ninja in.
+    """
+    if not (build_dir / "build.ninja").is_file():
+        return False
+    asked = subprocess.run(
+        ["ninja", "-C", build_dir, "-t", "query", "build.ninja", "help"],
+        check=False,
+        env=environment,
+        capture_output=True,
+    )
+    return asked.returncode == 0
 
 
 def _hardening(

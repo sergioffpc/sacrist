@@ -1,15 +1,20 @@
 """`sacrist new`: create a package."""
 
+from collections.abc import Mapping
 import enum
 import os
 import pathlib
+import re
 import shutil
+import string
 import subprocess
 import sys
 
 from sacrist import editions
 from sacrist import errors
 from sacrist import git as git_lib
+from sacrist import lockfile
+from sacrist import namespaces
 from sacrist import package as package_lib
 
 _MANIFEST = """\
@@ -21,16 +26,108 @@ cxx = {cxx}
 
 [lints]
 preset = "{preset}"
+
+[dev-dependencies]
+googletest = {{ git = "https://github.com/google/googletest", \
+tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], \
+for = ["test"] }}
+benchmark = {{ git = "https://github.com/google/benchmark", \
+tag = "v1.9.5", targets = ["benchmark::benchmark_main"], \
+options = {{ BENCHMARK_ENABLE_TESTING = false }}, for = ["bench"] }}
 """
 
-_MAIN_CPP = """\
+# The commits of the tags above, for the lockfile. With them, a build that
+# needs neither library does not clone it to find its commit. `git ls-remote
+# --tags <url> '<tag>*'` shows them: for an annotated tag, the commit is the
+# hash of the line that ends in `^{}`.
+_COMMITS = {
+    "googletest": "52eb8108c5bdec04579160ae17225d66034bd723",
+    "benchmark": "192ef10025eb2c4cdd392bc502f0c852196baa48",
+}
+
+# The library of a package with its test and its benchmark, by their path from
+# the root. `$directory` is that of the public headers in `include/`, and
+# `$name` is the name of the files and of the namespace.
+_LIBRARY = {
+    "include/$directory/$name.h": """\
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace $name {
+
+// Returns the greeting for `name`, such as "Hello, world!".
+std::string Hello(std::string_view name);
+
+}  // namespace $name
+""",
+    "src/$name.cpp": """\
+#include "$directory/$name.h"
+
+#include <string>
+#include <string_view>
+
+namespace $name {
+
+std::string Hello(std::string_view name) {
+  return "Hello, " + std::string(name) + "!";
+}
+
+}  // namespace $name
+""",
+    "src/${name}_test.cpp": """\
+#include "$directory/$name.h"
+
+#include <gtest/gtest.h>
+
+namespace $name {
+namespace {
+
+TEST(HelloTest, GreetsByName) { EXPECT_EQ(Hello("world"), "Hello, world!"); }
+
+}  // namespace
+}  // namespace $name
+""",
+    "bench/${name}_bench.cpp": """\
+#include <benchmark/benchmark.h>
+
+#include "$directory/$name.h"
+
+namespace $name {
+namespace {
+
+void BM_Hello(benchmark::State& state) {
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(Hello("world"));
+  }
+}
+
+BENCHMARK(BM_Hello);
+
+}  // namespace
+}  // namespace $name
+""",
+}
+
+# The binary, as the library above.
+_MAIN = {
+    "src/main.cpp": """\
 #include <iostream>
 
+#include "$directory/$name.h"
+
 int main() {
-  std::cout << "Hello, world!\\n";
+  std::cout << $name::Hello("world") << "\\n";
   return 0;
 }
-"""
+""",
+}
+
+# The names that the files of a library cannot have, besides those that end as
+# the ones of the tests do: `src/main.cpp` is the binary, and the others would
+# hide `<gtest/gtest.h>` and the like behind the header of the package.
+_TAKEN_FILES = ("benchmark", "gmock", "gtest", "main")
 
 _GITIGNORE = """\
 /build/
@@ -49,12 +146,13 @@ class Vcs(enum.Enum):
 
 
 def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
-    """Creates a package with a binary in a new directory.
+    """Creates a package in a new directory.
 
-    The package has the newest edition, and its source passes each preset
-    without a warning. It gets a git repository too, unless it is already
-    inside one. If git cannot create it, the package is created all the same,
-    with a warning on stderr.
+    The package has a library with one function, a binary that calls it, a
+    unit test and a benchmark of it, and a lockfile. It has the newest
+    edition, and its sources pass each preset without a warning. It gets a git
+    repository too, unless it is already inside one. If git cannot create it,
+    the package is created all the same, with a warning on stderr.
 
     Args:
         path: The directory to create. Its last component names the package.
@@ -69,7 +167,7 @@ def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
     if os.path.lexists(path):
         raise errors.SacristError(f"{path} already exists")
     package_lib.check_name(path.name)
-    (path / "src").mkdir(parents=True)
+    path.mkdir(parents=True)
     (path / "sacrist.toml").write_text(
         _MANIFEST.format(
             name=path.name,
@@ -79,13 +177,55 @@ def new_package(path: pathlib.Path, vcs: Vcs, preset: str) -> None:
         ),
         encoding="utf-8",
     )
-    (path / "src" / "main.cpp").write_text(_MAIN_CPP, encoding="utf-8")
+    # With the class that writes it after a build, the file is the same.
+    package, _ = package_lib.read_package(path)
+    lockfile.Lockfile(path).update(package.all_dependencies, _COMMITS)
+    _write_sources(path, _LIBRARY | _MAIN)
     (path / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
     if vcs is Vcs.NONE:
         return
     problem = _create_repository(path)
     if problem is not None:
         print(f"warning: created no git repository: {problem}", file=sys.stderr)
+
+
+def _write_sources(path: pathlib.Path, sources: Mapping[str, str]) -> None:
+    """Writes sources of a new package.
+
+    Args:
+        path: The root of the package, whose last component names it.
+        sources: The text of each source by its path from the root, both with
+            the variables of `_LIBRARY`.
+    """
+    variables = {
+        "directory": path.name.replace("-", "_"),
+        "name": _library_name(path.name),
+    }
+    for source, text in sources.items():
+        file = path / string.Template(source).substitute(variables)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(
+            string.Template(text).substitute(variables), encoding="utf-8"
+        )
+
+
+def _library_name(package: str) -> str:
+    """Returns the name of the files and of the namespace of a library.
+
+    It is that of the package, unless it cannot name all of them.
+
+    Args:
+        package: The name of the package.
+    """
+    # Two `_` together are reserved for the compiler.
+    name = re.sub("[-_]+", "_", package)
+    if (
+        name in _TAKEN_FILES
+        or name.endswith("_test")
+        or namespaces.is_taken(name)
+    ):
+        return f"{name.rstrip('_')}_lib"
+    return name
 
 
 def _create_repository(path: pathlib.Path) -> str | None:
