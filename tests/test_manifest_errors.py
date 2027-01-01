@@ -121,8 +121,9 @@ def test_an_unknown_key_of_a_bin_table_says_which_table(
     assert errors == [
         "[[bin]] #2: unknown key paths: did you mean path?",
         (
-            "[[bin]] #2: path is missing: it must be the path of a source, "
-            "from the root of the package"
+            '[[bin]] #2: path is missing, and there is no source for "two": '
+            'sacrist looked for "src/bin/two.cpp", "src/bin/two.cc", '
+            '"src/bin/two.cxx", "src/bin/two.c" and "src/bin/two/main.cpp"'
         ),
     ]
 
@@ -269,10 +270,6 @@ def test_what_the_manifest_must_have_is_reported_when_missing(
         ],
         '[package]\nname = "hello"\n[[bin]]\n': [
             "[[bin]] #1: name is missing: it must be a string",
-            (
-                "[[bin]] #1: path is missing: it must be the path of a source, "
-                "from the root of the package"
-            ),
         ],
     }
     for manifest, errors in cases.items():
@@ -290,6 +287,7 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
         'type = "dynamic"\n'
         "\n[[bin]]\n"
         'name = "9lives"\n'
+        "path = 1\n"
         "\n[lints]\n"
         'warnings = ["-Wall", "error"]\n'
         "deny = 1\n"
@@ -302,7 +300,7 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
     assert errors[1].startswith("[package]: unknown key stdlibs")
     assert errors[2].startswith('[package]: name is "he llo"')
     assert errors[3].startswith('[lib]: type is "dynamic"')
-    assert errors[4].startswith("[[bin]] #1: path is missing")
+    assert errors[4].startswith("[[bin]] #1: path is 1")
     assert errors[5].startswith('[[bin]] #1: name is "9lives"')
     assert errors[6].startswith("[lints]: deny is 1")
     assert errors[7].startswith('[lints]: warnings has "-Wall"')

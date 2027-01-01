@@ -3,6 +3,7 @@
 Each test has a ccache directory of its own: see `conftest.py`.
 """
 
+import itertools
 import os
 import pathlib
 import shutil
@@ -38,7 +39,7 @@ _GOODBYE = "Goodbye\nsrc/main.cpp\nsrc/greeting.h\n"
 
 @pytest.fixture(scope="module")
 def path_without_ccache(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """A `PATH` with every program of the current one, except ccache."""
+    """Returns a `PATH` with the programs of the current one, except ccache."""
     programs = tmp_path_factory.mktemp("programs")
     for directory in os.environ["PATH"].split(os.pathsep):
         if not os.path.isdir(directory):
@@ -54,7 +55,7 @@ def path_without_ccache(tmp_path_factory: pytest.TempPathFactory) -> str:
 def path_with_ccache(
     tmp_path_factory: pytest.TempPathFactory, path_without_ccache: str
 ) -> str:
-    """A `PATH` with ccache in it."""
+    """Returns a `PATH` with ccache in it."""
     programs = tmp_path_factory.mktemp("ccache-program")
     (programs / "ccache").symlink_to(_real_ccache())
     return os.pathsep.join([str(programs), path_without_ccache])
@@ -845,8 +846,7 @@ def test_the_sources_of_every_target_are_compiled_through_ccache(
 
     compiled = {
         pathlib.Path(argument).relative_to(package).as_posix()
-        for call in _compilations(calls)
-        for argument in call
+        for argument in itertools.chain.from_iterable(_compilations(calls))
         if argument.startswith(f"{package}/src/")
     }
     assert compiled == {

@@ -19,7 +19,11 @@ install(EXPORT greet-config NAMESPACE greet:: DESTINATION lib/cmake/greet)
 
 
 def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates a package, and returns its root."""
+    """Creates a package.
+
+    Returns:
+        Its root.
+    """
     created = helpers.sacrist("new", "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     return tmp_path / "hello"
@@ -90,7 +94,11 @@ def test_the_option_builds_nothing_again(tmp_path: pathlib.Path) -> None:
 
 
 def _with_greet(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates a package that depends on the library, and returns its root."""
+    """Creates a package that depends on the library.
+
+    Returns:
+        Its root.
+    """
     package = _new_package(tmp_path)
     helpers.set_dependencies(
         package, 'greet = { git = "../greet", branch = "main" }'

@@ -31,7 +31,11 @@ _STEPS = ("configure", "compile", "install")
 
 
 def _build(package: pathlib.Path, *options: str) -> str:
-    """Builds a package, which must work, and returns what stderr got."""
+    """Builds a package, which must work.
+
+    Returns:
+        What stderr got.
+    """
     built = helpers.sacrist("build", *options, cwd=package)
     assert built.returncode == 0, built.stderr
     return built.stderr
@@ -477,6 +481,9 @@ def _slow_greet(tmp_path: pathlib.Path) -> _Steps:
     """Creates the library, whose build can stop at a step.
 
     The library does not build in a directory where it was built before.
+
+    Returns:
+        What makes the build stop and go on.
     """
     steps = _Steps(tmp_path / "steps")
     steps.directory.mkdir()
@@ -541,7 +548,11 @@ class _Process:
             time.sleep(0.02)
 
     def finish(self) -> str:
-        """Waits for the end, which must be good, and returns the output."""
+        """Waits for the end, which must be good.
+
+        Returns:
+            The output.
+        """
         assert self.process.wait(timeout=60) == 0, self.printed()
         return self.printed()
 
@@ -832,7 +843,11 @@ def test_an_entry_that_is_deleted_as_it_is_asked_for_is_made_again(
 
 
 def _greet_with_its_build_type(tmp_path: pathlib.Path) -> _Steps:
-    """Creates a library that writes a header into its own sources."""
+    """Creates a library that writes a header into its own sources.
+
+    Returns:
+        What makes its build stop and go on.
+    """
     steps = _slow_greet(tmp_path)
     greet = tmp_path / "greet"
     helpers.commit(

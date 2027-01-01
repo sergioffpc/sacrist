@@ -400,6 +400,19 @@ each to `<name>` in the directory of the profile, `build/debug/` or
   of the cases above, the table gives that binary another name, which is also
   how a file whose name cannot name a binary gets one. Two tables with the
   same `path` are an error.
+- A `[[bin]]` table with no `path` is the binary that one of the first three
+  cases gives that `name`, and changes nothing in it:
+
+  ```toml
+  [[bin]]
+  name = "client"
+  ```
+
+  This is `src/bin/client.cpp`, or `.cc`, `.cxx` or `.c`, or the directory
+  `src/bin/client/` with its `main.cpp`. With the name of the package, it may
+  be `src/main.cpp` too. The name has to be the same, with `-` and `_` as they
+  are. It is an error if there is none of them, if there is more than one, or
+  if the only one is the `path` of another table.
 
 The name of a binary follows the rules of the name of a package: letters,
 digits, `-` and `_`, starting with a letter. Two binaries with the same name
@@ -856,7 +869,7 @@ all the tables and keys that it takes:
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps what it refers to nothing of: every object of a static library and, with the strict preset, the shared library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
-| `[[bin]]` | `path` | string | required | The source of the binary, from the package root |
+| `[[bin]]` | `path` | string | the source in `src/main.cpp` or `src/bin/` that the `name` has | The source of the binary, from the package root |
 | `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib`, `exceptions` and `rtti` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |

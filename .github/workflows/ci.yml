@@ -57,6 +57,12 @@ jobs:
         run: uv run ruff check
       - name: Format
         run: uv run ruff format --check
+      - name: Style rules that ruff does not have
+        # The checkout belongs to another user than the one of the container,
+        # and git lists no files of a repository that it does not trust.
+        run: |
+          git config --global --add safe.directory "$PWD"
+          uv run python tools/check_style.py
       - name: Types
         run: uv run mypy
       - name: Tests

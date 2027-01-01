@@ -7,9 +7,11 @@ import os
 import pathlib
 import re
 
-from sacrist import editions, errors, profiles
+from sacrist import editions
+from sacrist import errors
 from sacrist import lints as lints_lib
 from sacrist import manifest as manifest_lib
+from sacrist import profiles
 
 MANIFEST_NAME = "sacrist.toml"
 
@@ -62,7 +64,6 @@ _BIN_KEYS = {
     "path": manifest_lib.Key(
         _PATH_OF_SOURCE,
         lambda value: isinstance(value, str) and value != "",
-        required=True,
     ),
 }
 
@@ -140,12 +141,13 @@ class DeclaredBinary:
 
     Attributes:
         name: The name of the binary.
-        path: The source with its `main`.
+        path: The source with its `main`, or None when the table has no
+            `path`: it is then found by the name.
         table: The table, which a mistake found later is reported to.
     """
 
     name: str
-    path: pathlib.Path
+    path: pathlib.Path | None
     table: manifest_lib.Table = dataclasses.field(compare=False, repr=False)
 
 
@@ -268,6 +270,8 @@ def read_package(
     bins = []
     for table in manifest.tables("bin", _BIN_KEYS):
         name = _name(table)
+        if name is not None and not table.has("path"):
+            bins.append(DeclaredBinary(name, None, table))
         path = table.get("path")
         if path is None:
             continue

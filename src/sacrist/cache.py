@@ -181,7 +181,11 @@ def _use(directory: pathlib.Path) -> None:
 
 
 def _open(lock: pathlib.Path) -> int:
-    """Opens the file of a lock, which is created if it is not there."""
+    """Opens the file of a lock, which is created if it is not there.
+
+    Returns:
+        Its descriptor.
+    """
     return os.open(lock, os.O_RDWR | os.O_CREAT, 0o666)
 
 

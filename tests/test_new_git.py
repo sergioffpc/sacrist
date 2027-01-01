@@ -9,7 +9,11 @@ import pytest
 
 
 def _git(*args: str, cwd: pathlib.Path) -> str:
-    """Runs git and returns what it prints. The test fails if git does."""
+    """Runs git. The test fails if git does.
+
+    Returns:
+        What it prints.
+    """
     return subprocess.run(
         [helpers.real("git"), *args],
         cwd=cwd,

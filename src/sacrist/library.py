@@ -3,7 +3,8 @@
 import pathlib
 
 from sacrist import cmake as cmake_lib
-from sacrist import dependencies, errors
+from sacrist import dependencies
+from sacrist import errors
 from sacrist import package as package_lib
 
 SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c")

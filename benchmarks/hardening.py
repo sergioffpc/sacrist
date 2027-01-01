@@ -62,7 +62,11 @@ def _build(
 
 
 def _times(program: pathlib.Path) -> dict[str, float]:
-    """Runs a program and returns the seconds that each part of it took."""
+    """Runs a program that times its parts.
+
+    Returns:
+        The seconds that each part took, by its name.
+    """
     ran = subprocess.run([program], check=True, capture_output=True, text=True)
     return {
         line.split()[0]: float(line.split()[1])

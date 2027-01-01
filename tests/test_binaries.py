@@ -73,7 +73,11 @@ int Port() { return 8080; }
 
 
 def _new_package(tmp_path: pathlib.Path, name: str = "hello") -> pathlib.Path:
-    """Creates a package with `sacrist new` and returns its root."""
+    """Creates a package with `sacrist new`.
+
+    Returns:
+        Its root.
+    """
     created = helpers.sacrist("new", name, cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     return tmp_path / name
@@ -105,7 +109,11 @@ def _add_to_manifest(package: pathlib.Path, text: str) -> None:
 
 
 def _output(binary: pathlib.Path) -> str:
-    """Runs a built binary and returns what it prints."""
+    """Runs a built binary.
+
+    Returns:
+        What it prints.
+    """
     return subprocess.run(
         [binary], check=True, capture_output=True, text=True
     ).stdout
@@ -400,7 +408,7 @@ def test_a_mistake_in_a_bin_table_is_refused(tmp_path: pathlib.Path) -> None:
     mistakes = {
         'bin = "tools/report.cpp"\n': "bin",
         '[[bin]]\npath = "tools/report.cpp"\n': "name",
-        '[[bin]]\nname = "report"\n': "path",
+        '[[bin]]\nname = "report"\n': "path is missing",
         '[[bin]]\nname = "my report"\npath = "tools/report.cpp"\n': "my report",
         '[[bin]]\nname = "report"\npath = "tools/missing.cpp"\n': (
             "tools/missing.cpp"
@@ -742,7 +750,11 @@ int main() {{
 
 
 def _build_package(tmp_path: pathlib.Path) -> pathlib.Path:
-    """Creates a package of four binaries that say how they were built."""
+    """Creates a package of four binaries that say how they were built.
+
+    Returns:
+        Its root.
+    """
     package = _new_package(tmp_path)
     helpers.write_main(package, _BUILD_MAIN.format(name="hello"))
     _write(package, "src/bin/client.cpp", _BUILD_MAIN.format(name="client"))
@@ -896,3 +908,289 @@ def test_a_removed_binary_leaves_the_profile_that_is_built_and_no_other(
     assert (release / "hello").is_file()
     assert (debug / "client").is_file()
     assert (debug / "hello").is_file()
+
+
+def _bin_table(name: str, path: str | None = None) -> str:
+    """Returns a `[[bin]]` table, without a `path` unless one is given."""
+    table = f'\n[[bin]]\nname = "{name}"\n'
+    return table if path is None else f'{table}path = "{path}"\n'
+
+
+def _error(result: subprocess.CompletedProcess[str]) -> str:
+    """Returns the only mistake of a manifest that a command reported."""
+    assert result.returncode == 1, result.stdout
+    assert "Traceback" not in result.stderr
+    lines = result.stderr.splitlines()
+    assert len(lines) == 1, result.stderr
+    assert lines[0].startswith("error: ")
+    return lines[0].partition("sacrist.toml: ")[2]
+
+
+def test_a_bin_table_without_a_path_is_the_binary_found_by_its_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/admin-tool.cc", _main("I am the admin tool"))
+    _write(package, "src/bin/third.cxx", _main("I am the third"))
+    _write(package, "src/bin/plain.c", "int main(void) { return 0; }\n")
+    _write(package, "src/bin/server/main.cpp", _SERVER_MAIN)
+    _write(package, "src/bin/server/port.h", _SERVER_PORT_H)
+    _write(package, "src/bin/server/port.cpp", _SERVER_PORT_CC)
+    names = ("server", "plain", "client", "admin-tool", "third", "hello")
+    _add_to_manifest(package, "".join(map(_bin_table, names)))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    debug = package / "build" / "debug"
+    assert _output(debug / "client") == "I am the client\n"
+    assert _output(debug / "admin-tool") == "I am the admin tool\n"
+    assert _output(debug / "third") == "I am the third\n"
+    assert _output(debug / "plain") == ""
+    # The binary of a directory has its other sources and its headers.
+    assert _output(debug / "server") == "server on port 8080\n"
+    assert _output(debug / "hello") == "Hello, world!\n"
+
+
+def test_a_bin_table_without_a_path_changes_nothing_in_the_package(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "src/bin/server/main.cpp", _main("I am the server"))
+    assert helpers.sacrist("build", cwd=package).returncode == 0
+    debug = package / "build" / "debug"
+    before = {path.name: path.stat().st_mtime_ns for path in debug.iterdir()}
+    _add_to_manifest(
+        package,
+        _bin_table("client") + _bin_table("server") + _bin_table("hello"),
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    # Nothing was linked again, and there is nothing new.
+    after = {path.name: path.stat().st_mtime_ns for path in debug.iterdir()}
+    for name in ("client", "server", "hello"):
+        assert after[name] == before[name], name
+    assert after.keys() == before.keys()
+    assert "(available: client, hello, server)" in ran.stderr
+
+
+def test_a_bin_table_without_a_path_and_with_no_source_lists_where_it_looked(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    # None of these is a binary with the name.
+    _write(package, "src/bin/client/client.cpp", _main("No main.cpp"))
+    _write(package, "src/bin/client/main.cc", _main("No main.cpp"))
+    _write(package, "src/bin/.client.cpp", _main("Hidden"))
+    _write(package, "src/bin/client.h", "#pragma once\n")
+    _write(package, "src/client.cpp", "")
+    _add_to_manifest(package, _bin_table("client"))
+
+    error = _error(helpers.sacrist("build", cwd=package))
+
+    assert error == (
+        '[[bin]] #1: path is missing, and there is no source for "client": '
+        'sacrist looked for "src/bin/client.cpp", "src/bin/client.cc", '
+        '"src/bin/client.cxx", "src/bin/client.c" and '
+        '"src/bin/client/main.cpp"'
+    )
+    assert not (package / "build").exists()
+
+
+def test_a_bin_table_named_as_the_package_looks_for_main_too(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    (package / "src" / "main.cpp").unlink()
+    _add_to_manifest(package, _bin_table("hello"))
+
+    missing = _error(helpers.sacrist("build", cwd=package))
+    _write(package, "src/bin/hello.cpp", _main("I am in src/bin/"))
+    ran = helpers.sacrist("run", cwd=package)
+
+    assert missing == (
+        '[[bin]] #1: path is missing, and there is no source for "hello": '
+        'sacrist looked for "src/main.cpp", "src/bin/hello.cpp", '
+        '"src/bin/hello.cc", "src/bin/hello.cxx", "src/bin/hello.c" and '
+        '"src/bin/hello/main.cpp"'
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am in src/bin/\n"
+
+
+def test_a_bin_table_waits_for_a_right_name_of_the_package(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    manifest = package / "sacrist.toml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(
+        text.replace('name = "hello"', 'name = "he llo"') + _bin_table("hello"),
+        encoding="utf-8",
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    # With the name corrected, the table is that of src/main.cpp.
+    assert built.returncode == 1
+    assert "[package]" in built.stderr
+    assert "[[bin]]" not in built.stderr
+
+
+def test_a_bin_table_without_a_path_needs_the_exact_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/admin_tool.cpp", _main("I am the admin tool"))
+    _add_to_manifest(package, _bin_table("admin-tool"))
+
+    error = _error(helpers.sacrist("build", cwd=package))
+
+    assert 'there is no source for "admin-tool"' in error
+
+
+def test_a_bin_table_without_a_path_does_not_take_a_test(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client_test.cpp", _main("I am a test"))
+    _add_to_manifest(package, _bin_table("client_test"))
+
+    error = _error(helpers.sacrist("build", cwd=package))
+
+    # The file is there, so the error does not say that it is not.
+    assert error == (
+        "[[bin]] #1: path is missing, and there is no source for "
+        '"client_test": sacrist looked for "src/bin/client_test/main.cpp", '
+        "and a file whose name ends in _test is a test"
+    )
+
+
+def test_a_package_named_as_a_test_has_main_as_its_binary(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path, "my_test")
+    _add_to_manifest(package, _bin_table("my_test"))
+
+    ran = helpers.sacrist("run", cwd=package)
+    (package / "src" / "main.cpp").unlink()
+    error = _error(helpers.sacrist("build", cwd=package))
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "Hello, world!\n"
+    assert error.endswith(
+        'sacrist looked for "src/main.cpp" and "src/bin/my_test/main.cpp", '
+        "and a file whose name ends in _test is a test"
+    )
+
+
+def test_a_bin_table_without_a_path_and_with_several_sources_lists_them(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the file"))
+    _write(package, "src/bin/client.cc", _main("I am the other file"))
+    _write(package, "src/bin/client/main.cpp", _main("I am the directory"))
+    _write(package, "src/bin/hello.cpp", _main("I am another hello"))
+    _add_to_manifest(package, _bin_table("client") + _bin_table("hello"))
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 1
+    lines = built.stderr.splitlines()
+    assert [line.partition("sacrist.toml: ")[2] for line in lines] == [
+        (
+            '[[bin]] #1: name is "client", which is the name of 3 binaries: '
+            "src/bin/client.cc, src/bin/client.cpp and "
+            "src/bin/client/main.cpp. Rename all but one of them"
+        ),
+        (
+            '[[bin]] #2: name is "hello", which is the name of 2 binaries: '
+            "src/bin/hello.cpp and src/main.cpp. Rename all but one of them"
+        ),
+    ]
+    assert not (package / "build").exists()
+
+
+def test_a_bin_table_without_a_path_does_not_take_the_source_of_another(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    manifest = package / "sacrist.toml"
+    text = manifest.read_text(encoding="utf-8")
+    named = _bin_table("client")
+    renamed = _bin_table("viewer", "src/bin/client.cpp")
+
+    # The order of the tables does not matter.
+    for tables, mistaken, other in (
+        (named + renamed, 1, 2),
+        (renamed + named, 2, 1),
+    ):
+        manifest.write_text(text + tables, encoding="utf-8")
+
+        error = _error(helpers.sacrist("build", cwd=package))
+
+        assert error == (
+            f"[[bin]] #{mistaken}: path is missing, and the source for "
+            '"client", src/bin/client.cpp, is the path of '
+            f"[[bin]] #{other}"
+        )
+
+
+def test_a_bin_table_without_a_path_gets_the_source_that_another_leaves(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the file"))
+    _write(package, "src/bin/client/main.cpp", _main("I am the directory"))
+    _add_to_manifest(
+        package,
+        _bin_table("client") + _bin_table("viewer", "src/bin/client/main.cpp"),
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    debug = package / "build" / "debug"
+    assert _output(debug / "client") == "I am the file\n"
+    assert _output(debug / "viewer") == "I am the directory\n"
+
+
+def test_two_bin_tables_without_a_path_and_with_one_name_are_an_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+    _write(package, "tools/client.cpp", _main("I am the other client"))
+    manifest = package / "sacrist.toml"
+    text = manifest.read_text(encoding="utf-8")
+
+    for path in (None, "src/bin/client.cpp", "tools/client.cpp"):
+        manifest.write_text(
+            text + _bin_table("client", path) + _bin_table("client"),
+            encoding="utf-8",
+        )
+
+        error = _error(helpers.sacrist("build", cwd=package))
+
+        assert error == (
+            '[[bin]] #2: name is "client", which is the name of [[bin]] #1 too'
+        ), path
+
+
+def test_a_bin_table_without_a_path_does_not_name_a_file_with_a_bad_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/my tool.cpp", _main("I am the tool"))
+    _add_to_manifest(package, _bin_table("my-tool"))
+
+    error = _error(helpers.sacrist("build", cwd=package))
+
+    assert 'there is no source for "my-tool"' in error
