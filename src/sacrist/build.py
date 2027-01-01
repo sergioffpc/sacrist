@@ -11,6 +11,7 @@ import sys
 from sacrist import binaries as binaries_lib
 from sacrist import cmake
 from sacrist import dependencies
+from sacrist import disk
 from sacrist import errors
 from sacrist import hardening
 from sacrist import library
@@ -233,6 +234,52 @@ def build(
     if compile_and_link.returncode:
         raise errors.SacristError("the build failed")
     return outputs
+
+
+def clean(package: package_lib.Package) -> disk.Removal:
+    """Deletes the build directory of a package.
+
+    `compile_commands.json` stays in the package root, as a link to nothing:
+    the next build needs the same link.
+
+    Args:
+        package: The package.
+
+    Returns:
+        What was removed.
+
+    Raises:
+        errors.SacristError: What is there is not a directory, or a link took
+            its place during the deletion.
+        OSError: Something cannot be deleted.
+    """
+    build_dir = package.root / _BUILD_DIR
+    removal = disk.Removal()
+    if build_dir.is_symlink():
+        target = build_dir.parent / os.readlink(build_dir)
+        disk.remove(build_dir, removal)
+        print(
+            f"warning: {build_dir} was a link, and what is in {target} was "
+            "left alone",
+            file=sys.stderr,
+        )
+        return removal
+    if not build_dir.exists():
+        return removal
+    if not build_dir.is_dir():
+        raise errors.SacristError(f"{build_dir} is not a directory")
+    size = disk.allocated(build_dir.stat())
+    # One by one, so that an interruption leaves nothing outside of it.
+    for path in sorted(build_dir.iterdir()):
+        if build_dir.is_symlink():
+            raise errors.SacristError(
+                f"a link took the place of {build_dir}: what is left was not "
+                "deleted"
+            )
+        disk.remove(path, removal)
+    build_dir.rmdir()
+    removal.add(0, size)
+    return removal
 
 
 def _remove_stale_outputs(output_dir: pathlib.Path, produced: set[str]) -> None:

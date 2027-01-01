@@ -254,3 +254,56 @@ def errors(package: pathlib.Path) -> list[str]:
         for line in built.stderr.splitlines()
         if line.startswith("error: ")
     ]
+
+
+def deletion_that(
+    tmp_path: pathlib.Path, action: str, name: str = "stuck"
+) -> dict[str, str]:
+    """Changes what the deletion of a file or a directory does.
+
+    Permissions would stop nobody when the tests run as root.
+
+    Args:
+        tmp_path: The directory to write the code in.
+        action: What is done in place of it, in C.
+        name: The name of the file or the directory, wherever it is.
+
+    Returns:
+        The environment to run sacrist in.
+    """
+    source, library = tmp_path / "deletion.c", tmp_path / "deletion.so"
+    code = """\
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int is_stuck(const char* path) {
+  const char* slash = strrchr(path, '/');
+  return strcmp(slash ? slash + 1 : path, "NAME") == 0;
+}
+
+int unlinkat(int directory, const char* path, int flags) {
+  if (is_stuck(path)) { ACTION }
+  int (*real)(int, const char*, int) =
+      (int (*)(int, const char*, int))dlsym(RTLD_NEXT, "unlinkat");
+  return real(directory, path, flags);
+}
+
+int unlink(const char* path) { return unlinkat(AT_FDCWD, path, 0); }
+
+int rmdir(const char* path) { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
+"""
+    source.write_text(
+        code.replace("NAME", name).replace("ACTION", action),
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [real("clang"), "-shared", "-fPIC", source, "-o", library, "-ldl"],
+        check=True,
+    )
+    return os.environ | {"LD_PRELOAD": str(library)}

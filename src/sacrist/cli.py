@@ -3,15 +3,24 @@
 import argparse
 import os
 import pathlib
+import re
 import sys
 
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
+from sacrist import dependencies
+from sacrist import disk
 from sacrist import errors
+from sacrist import housekeeping
 from sacrist import manifest as manifest_lib
 from sacrist import new
+from sacrist import package as package_lib
 from sacrist import profiles
 from sacrist import usage
+
+# The seconds of each unit of an age. Minutes are of no use here, and `m` could
+# be months.
+_UNITS = {"h": 60 * 60, "d": 24 * 60 * 60, "w": 7 * 24 * 60 * 60}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,6 +80,18 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
             sys.stderr.flush()
             os.execv(binary, [str(binary), *program_args])
+        elif args.command == "clean":
+            package, manifest = package_lib.read_package(pathlib.Path.cwd())
+            manifest.check()
+            removal = build_lib.clean(package)
+            files = "file" if removal.files == 1 else "files"
+            disk.say_removed(f"{removal.files} {files}", removal)
+        elif args.command == "cache":
+            home = dependencies.home()
+            if args.prune is None:
+                housekeeping.show(home)
+            else:
+                housekeeping.prune(home, args.prune)
     except manifest_lib.ManifestError as error:
         for problem in error.problems:
             print(f"error: {problem}", file=sys.stderr)
@@ -148,7 +169,41 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
     )
     program_args.required = False
     _add_options(run_parser, has_bin=True)
+
+    clean_parser = command(
+        "clean", "[OPTIONS]", "Delete the build directory of the package"
+    )
+    _add_help(clean_parser.add_argument_group("Options"))
+
+    cache_parser = command(
+        "cache",
+        "[OPTIONS]",
+        "Show the space that cloned and built dependencies take",
+    )
+    options = cache_parser.add_argument_group("Options")
+    options.add_argument(
+        "--prune",
+        metavar="<AGE>",
+        type=_age,
+        help="Delete what was not used for this long, such as 12h, 30d or 4w",
+    )
+    _add_help(options)
     return parser, dict(subparsers.choices)
+
+
+def _age(text: str) -> int:
+    """Returns the seconds of an age that the user gives, such as `30d`.
+
+    Raises:
+        argparse.ArgumentTypeError: It is not an age.
+    """
+    age = re.fullmatch(rf"([0-9]{{1,9}})([{''.join(_UNITS)}])", text)
+    if age is None:
+        raise argparse.ArgumentTypeError(
+            f"'{text}' is not a whole number of hours, days or weeks, such as "
+            "12h, 30d or 4w"
+        )
+    return int(age[1]) * _UNITS[age[2]]
 
 
 def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:

@@ -557,7 +557,8 @@ warning.
   is nothing to say.
 - Entries contain absolute paths and cannot be moved.
 - `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
-  what is unused. `sacrist clean` only cleans the project's `build/`.
+  what is unused: see [Pruning](#pruning). `sacrist clean` only cleans the
+  project's `build/`.
 
 #### The key
 
@@ -679,6 +680,73 @@ A process may have opened `lock` before it was deleted. So, once it has the
 lock, it checks that the file in the entry is still the one it locked, and
 starts over if not: two processes never hold locks on two files for the same
 entry.
+
+#### Pruning
+
+`sacrist cache --prune <age>` deletes each entry that was last used that long
+ago or more, in the order above.
+
+- An age is a whole number with a unit: `h`, `d` or `w`. There are no minutes,
+  which are of no use here, because `m` could be months. `0d` is everything that
+  is not in use.
+- An entry is deleted whole or not at all. The commits of a clone have no age of
+  their own.
+- An entry from before the locks has no `lock`. It counts as used when something
+  in it was last written, which is the least that is known. If it stays, it gets
+  no lock, which would make it a new one. If it goes, its new lock first gets the
+  old time, for when the deletion is interrupted.
+- A build without `complete` has a lock, and goes at its age like any other.
+- What has a name that starts with a dot, in an entry that stays, is the leftover
+  of a clone or of a deletion that was interrupted. It goes when nothing in it
+  was written for that long, with `change.lock`, and with `lock` shared. That does
+  not count as a use.
+- A use that is still to come, by another clock, counts as now.
+- `SACRIST_HOME` may name a directory that has a `build/` of something else. So
+  a directory is only counted or deleted if it has the name of an entry,
+  `<name>-<hash>`, is not a link, and has something that only an entry has:
+  - the file `lock`;
+  - in `git/`, from before the locks, the bare repository in `repository/`, or
+    the `.repository.*` of a clone that was not finished;
+  - in `build/`, from before the locks, `build/.cmake/api/v1/query/codemodel-v2`,
+    which sacrist writes before CMake runs.
+- An empty directory is therefore no entry, and one is left when a deletion is
+  interrupted at its last step. The next build of that library uses it.
+- A directory of a library may be read-only. It gets the permission to write
+  before it is deleted.
+- An entry that cannot be deleted is a warning, the others are deleted, and the
+  command fails at the end. What was freed of it until then counts.
+- A build starts by deleting what such an entry still has, in the same way. What
+  still cannot be deleted only loses its name, and is in the way of nothing.
+
+Sizes are those of the blocks on the disk, directories included, as du counts
+them. The history in `source/` of a build is hard links to the files of the
+clone, and so is that of the sources of each commit:
+
+- `sacrist cache` counts a file once, with the clones if it is in both, so that
+  the lines add up to the total.
+- What was freed has only the files whose last name was deleted. Pruning a clone
+  whose builds stay therefore frees less than its line shows.
+
+A home that does not exist is an empty cache, and the command does not create it.
+Anything else in the place of the home, of `git/` or of `build/`, such as a file
+or a link to nothing, is an error, before anything is deleted.
+
+#### `sacrist clean`
+
+It deletes `build/` in the root of the package, found as `sacrist build` finds
+it, and says how many files went and the space that they took.
+
+- It reads the manifest as a build does, and a mistake there is an error before
+  anything is deleted.
+- `compile_commands.json` stays, as a link to nothing. The next build needs the
+  same link, and there is nothing for clangd to read until then.
+- No link is followed. If `build` is a link, only the link goes, with a warning.
+  If it is a file, sacrist did not make it, and it is an error. If a link takes
+  the place of `build/` during the deletion, which is checked before each thing
+  in it is deleted, the command stops with an error.
+- Each directory in `build/` loses its name before its files, as in the cache: a
+  build would take a CMake directory that lacks files for one that is configured.
+- There is no lock in `build/`: a build that runs at the same time may fail.
 
 ### Compiler cache
 
