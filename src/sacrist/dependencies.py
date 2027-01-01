@@ -1,0 +1,561 @@
+"""The dependencies of a package: their clones and their isolated builds.
+
+Everything is kept in the directory that `home` returns:
+
+    git/<name>-<hash>/repository    the clone of a repository
+    git/<name>-<hash>/<commit>      the sources of one of its commits
+    build/<name>-<hash>/build       the CMake build directory of a library
+    build/<name>-<hash>/install     what the library installs
+"""
+
+from collections.abc import Callable
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+from sacrist import cmake as cmake_lib
+from sacrist import errors, profiles
+from sacrist import manifest as manifest_lib
+from sacrist import package as package_lib
+from sacrist import toolchain as toolchain_lib
+
+# CMake's name for the build type of each profile. A library may choose one
+# by itself when there is none, and with it the flags that CMake gives it.
+_BUILD_TYPES = {
+    profiles.Profile.DEV: "Debug",
+    profiles.Profile.RELEASE: "Release",
+}
+
+# Where CMake describes a build directory to other programs, in it, as
+# cmake-file-api(7) says.
+_DESCRIPTIONS = pathlib.Path(".cmake", "api", "v1")
+
+# The variables that tie git to a repository, as `git rev-parse
+# --local-env-vars` lists them, less those that hold configuration. A hook of
+# git has them set to the repository that it runs for.
+_REPOSITORY_VARIABLES = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+)
+
+# What git fetches for each kind of reference that a clone does not have. A
+# branch moves, and a tag must not.
+_REFSPECS = {
+    "tag": "refs/tags/{}:refs/tags/{}",
+    "rev": "+refs/heads/*:refs/heads/*",
+    "branch": "+refs/heads/{}:refs/heads/{}",
+}
+
+# How git is asked for the commit of each kind of reference.
+_REVISIONS = {
+    "tag": "refs/tags/{}^{{commit}}",
+    "rev": "{}^{{commit}}",
+    "branch": "refs/heads/{}^{{commit}}",
+}
+
+
+def home() -> pathlib.Path:
+    """Returns the directory that holds the clones and the builds.
+
+    It is the one that `SACRIST_HOME` names, from the current directory if
+    it is relative, and `~/.sacrist` without the variable.
+
+    Raises:
+        errors.SacristError: There is no home directory to put it in.
+    """
+    chosen = os.environ.get("SACRIST_HOME")
+    path = os.path.abspath(chosen) if chosen else os.path.expanduser("~")
+    if not os.path.isabs(path):
+        raise errors.SacristError(
+            "could not find the home directory: set SACRIST_HOME to the "
+            "directory for the dependencies"
+        )
+    return pathlib.Path(path) if chosen else pathlib.Path(path) / ".sacrist"
+
+
+def build(
+    package: package_lib.Package,
+    profile: profiles.Profile,
+    toolchain: toolchain_lib.Toolchain,
+    profile_flags: str,
+    cxx_flags: tuple[str, ...],
+) -> dict[str, pathlib.Path]:
+    """Clones and builds the dependencies of a package.
+
+    Each library is built by itself, as a static one, and installed beside
+    its build. What git, CMake and the compiler say is only shown when they
+    fail.
+
+    Args:
+        package: The package.
+        profile: The profile to build in.
+        toolchain: The tools to build with. They include a C compiler if
+            there is any dependency.
+        profile_flags: The compiler flags of the profile, for C++ and C.
+        cxx_flags: The compiler flags that the whole graph must share, for
+            C++ alone.
+
+    Returns:
+        The directory of the CMake package of each dependency, by the name
+        of the dependency.
+
+    Raises:
+        errors.SacristError: A dependency cannot be cloned or built, or
+            installs no CMake package. The message names it.
+    """
+    if not package.dependencies:
+        return {}
+    directory = home()
+    environment = {
+        variable: value
+        for variable, value in toolchain.environment.items()
+        # DESTDIR would move what a library installs.
+        if variable not in (*_REPOSITORY_VARIABLES, "DESTDIR")
+    }
+    arguments = _configure_arguments(
+        package, profile, toolchain, profile_flags, cxx_flags
+    )
+    return {
+        dependency.name: _build(
+            dependency,
+            _checkout(dependency, package.root, directory / "git", environment),
+            directory / "build",
+            arguments,
+            _compilers(toolchain),
+            environment,
+        )
+        for dependency in package.dependencies
+    }
+
+
+def cmake(packages: dict[str, pathlib.Path]) -> str:
+    """Returns the CMake code that finds the dependencies of a package.
+
+    Args:
+        packages: The directory of the CMake package of each dependency, as
+            `build` returns them.
+
+    Returns:
+        The CMake code.
+    """
+    lines = []
+    for name, directory in packages.items():
+        lines += [
+            "",
+            # CMake remembers where a package was, and looks nowhere else.
+            f"unset({name}_DIR CACHE)",
+            f"find_package({name} CONFIG REQUIRED",
+            f"  PATHS {cmake_lib.quoted(directory.as_posix())}",
+            "  NO_DEFAULT_PATH)",
+        ]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _checkout(
+    dependency: package_lib.Dependency,
+    root: pathlib.Path,
+    clones: pathlib.Path,
+    environment: dict[str, str],
+) -> pathlib.Path:
+    """Gets the sources of a dependency, with their submodules.
+
+    A repository is cloned once. Each commit that is asked for has a
+    directory of its own, so that two projects can use different ones. A tag
+    or a commit that the clone has is not looked for again, and a branch is
+    fetched each time.
+
+    Args:
+        dependency: The dependency.
+        root: The root of the package, which a relative path starts from.
+        clones: The directory of the clones.
+        environment: The environment to run git in.
+
+    Returns:
+        The directory of the sources.
+
+    Raises:
+        errors.SacristError: git failed, or the repository does not have
+            what the manifest asks for.
+    """
+
+    def git(problem: str, *arguments: str | pathlib.Path) -> None:
+        _run(["git", *arguments], dependency, problem, environment)
+
+    url = dependency.git
+    if _is_path(url):
+        url = os.path.normpath(root / url)
+    entry = clones / f"{dependency.name}-{_digest(url)}"
+    repository = entry / "repository"
+    asked = f"the {dependency.kind} {manifest_lib.show(dependency.reference)}"
+
+    commit = None
+    if not repository.is_dir():
+        _say(f"cloning {dependency.name}")
+        _create(
+            repository,
+            lambda path: git(
+                "could not clone the repository",
+                *("clone", "--bare", "--", url, path),
+            ),
+        )
+        commit = _commit(dependency, repository, environment)
+    elif dependency.kind != "branch":
+        commit = _commit(dependency, repository, environment)
+    if commit is None:
+        refspec = _REFSPECS[dependency.kind].replace("{}", dependency.reference)
+        git(
+            f"could not get {asked} from the repository",
+            *("-C", repository, "fetch", url, refspec),
+        )
+        commit = _commit(dependency, repository, environment)
+    if commit is None:
+        raise _error(dependency, f"the repository does not have {asked}")
+
+    def check_out(path: pathlib.Path) -> None:
+        problem = f"could not check out {asked}"
+        git(problem, "clone", "--no-checkout", "--", repository, path)
+        # A submodule may have a URL that is relative to this one.
+        git(problem, "-C", path, "remote", "set-url", "origin", url)
+        git(problem, "-C", path, "checkout", "--detach", commit)
+        git(
+            "could not clone the submodules",
+            *("-C", path, "submodule", "update", "--init", "--recursive"),
+        )
+
+    sources = entry / commit
+    if not sources.is_dir():
+        _create(sources, check_out)
+    return sources
+
+
+def _commit(
+    dependency: package_lib.Dependency,
+    repository: pathlib.Path,
+    environment: dict[str, str],
+) -> str | None:
+    """Returns the commit that a dependency asks for.
+
+    Args:
+        dependency: The dependency.
+        repository: The clone of its repository.
+        environment: The environment to run git in.
+
+    Returns:
+        The whole hash of the commit, or None if the clone does not have it.
+    """
+    revision = _REVISIONS[dependency.kind].format(dependency.reference)
+    finished = subprocess.run(
+        ["git", "-C", repository, "rev-parse", "--verify", "--quiet", revision],
+        check=False,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    return None if finished.returncode else finished.stdout.strip()
+
+
+def _build(
+    dependency: package_lib.Dependency,
+    sources: pathlib.Path,
+    builds: pathlib.Path,
+    arguments: list[str],
+    compilers: str,
+    environment: dict[str, str],
+) -> pathlib.Path:
+    """Builds a library and installs it beside its build.
+
+    Only the targets that the library installs are built, and what they need:
+    its tests and examples may not even compile here. What is up to date is
+    not compiled again: Ninja decides that, as it does for the package.
+
+    Args:
+        dependency: The dependency.
+        sources: The directory of its sources.
+        builds: The directory of the isolated builds.
+        arguments: What CMake gets to configure any dependency.
+        compilers: What identifies the compilers.
+        environment: The environment to run CMake in.
+
+    Returns:
+        The directory of the CMake package that the library installs.
+
+    Raises:
+        errors.SacristError: CMake or the compiler failed, or the library
+            installs no CMake package with the name of the dependency.
+    """
+    if not (sources / "CMakeLists.txt").is_file():
+        raise _needs_recipe(dependency, "the library has no CMakeLists.txt")
+    # Whatever the build depends on is in the name of its directory.
+    key = json.dumps([str(sources), arguments, compilers])
+    entry = builds / f"{dependency.name}-{_digest(key)}"
+    build_dir, prefix = entry / "build", entry / "install"
+    if not prefix.is_dir():
+        _say(f"building {dependency.name}")
+    # CMake describes the targets last: without that, it did not finish.
+    if not _has_description(build_dir):
+        query = build_dir / _DESCRIPTIONS / "query" / "codemodel-v2"
+        query.parent.mkdir(parents=True, exist_ok=True)
+        query.touch()
+        _run(
+            [
+                *("cmake", "-S", sources, "-B", build_dir, "-G", "Ninja"),
+                f"-DCMAKE_INSTALL_PREFIX={prefix}",
+                *arguments,
+            ],
+            dependency,
+            "CMake could not configure the library",
+            environment,
+        )
+    compile_all: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
+    install: list[str | pathlib.Path] = ["cmake", "--install", build_dir]
+    failed = "the build of the library failed"
+    if targets := _installed_targets(build_dir):
+        _run(
+            [*compile_all, "--target", *targets],
+            dependency,
+            failed,
+            environment,
+        )
+    if _output_of_failure(install, environment) is not None:
+        # A file that no installed target needs, such as a generated header,
+        # is only there once everything is built.
+        _run(compile_all, dependency, failed, environment)
+        _run(
+            install,
+            dependency,
+            "the library could not be installed",
+            environment,
+        )
+    # The names that find_package looks for.
+    names = (
+        f"{dependency.name}Config.cmake",
+        f"{dependency.name.lower()}-config.cmake",
+    )
+    for file in sorted(prefix.rglob("*.cmake")):
+        if file.name in names:
+            return file.parent
+    raise _needs_recipe(
+        dependency,
+        f"the library installs no CMake package named {dependency.name}",
+    )
+
+
+def _has_description(build_dir: pathlib.Path) -> bool:
+    """Returns whether CMake described the targets of a build directory."""
+    return any((build_dir / _DESCRIPTIONS / "reply").glob("index-*.json"))
+
+
+def _installed_targets(build_dir: pathlib.Path) -> list[str]:
+    """Returns the targets of a library that it installs.
+
+    Args:
+        build_dir: The CMake build directory, which `_has_description`.
+
+    Returns:
+        The names of the targets that are built and have an install rule.
+        Empty for a library that only installs headers.
+    """
+    reply = build_dir / _DESCRIPTIONS / "reply"
+
+    def read(name: str) -> Any:
+        return json.loads((reply / name).read_text(encoding="utf-8"))
+
+    # The last one in the order of the names is the current one.
+    index = read(max(path.name for path in reply.glob("index-*.json")))
+    model = read(index["reply"]["codemodel-v2"]["jsonFile"])
+    (configuration,) = model["configurations"]
+    return [
+        target["name"]
+        for target in configuration["targets"]
+        if "install" in read(target["jsonFile"])
+    ]
+
+
+def _configure_arguments(
+    package: package_lib.Package,
+    profile: profiles.Profile,
+    toolchain: toolchain_lib.Toolchain,
+    profile_flags: str,
+    cxx_flags: tuple[str, ...],
+) -> list[str]:
+    """Returns what CMake gets to configure the build of any dependency.
+
+    Args:
+        package: The package that the dependencies are for.
+        profile: The profile to build in.
+        toolchain: The tools to build with.
+        profile_flags: The compiler flags of the profile, for C++ and C.
+        cxx_flags: The compiler flags for C++ alone.
+
+    Returns:
+        The arguments.
+
+    Raises:
+        ValueError: There is no C compiler.
+    """
+    if toolchain.cc is None:
+        raise ValueError("a dependency needs a C compiler")
+    build_type = _BUILD_TYPES[profile]
+    variables = {
+        "CMAKE_C_COMPILER": toolchain.cc,
+        "CMAKE_CXX_COMPILER": toolchain.cxx,
+        "CMAKE_BUILD_TYPE": build_type,
+        "CMAKE_C_FLAGS": "",
+        "CMAKE_CXX_FLAGS": " ".join(cxx_flags),
+        # In place of the flags that CMake has for the build type.
+        f"CMAKE_C_FLAGS_{build_type.upper()}": profile_flags,
+        f"CMAKE_CXX_FLAGS_{build_type.upper()}": profile_flags,
+        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fuse-ld=lld",
+        "CMAKE_MODULE_LINKER_FLAGS": "-fuse-ld=lld",
+        "CMAKE_CXX_STANDARD": package.cxx,
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "CMAKE_CXX_EXTENSIONS": "OFF",
+        # The library of the package may be a shared one.
+        "CMAKE_POSITION_INDEPENDENT_CODE": "ON",
+        "BUILD_SHARED_LIBS": "OFF",
+        # The tests of a library are for its authors.
+        "BUILD_TESTING": "OFF",
+    }
+    return [f"-D{name}={value}" for name, value in variables.items()]
+
+
+def _compilers(toolchain: toolchain_lib.Toolchain) -> str:
+    """Returns text that changes when a compiler is replaced."""
+    return json.dumps(
+        [
+            toolchain_lib.identity(compiler)
+            for compiler in (toolchain.cc, toolchain.cxx)
+        ]
+    )
+
+
+def _run(
+    command: list[str | pathlib.Path],
+    dependency: package_lib.Dependency,
+    problem: str,
+    environment: dict[str, str],
+) -> None:
+    """Runs a command for a dependency, and shows its output if it fails.
+
+    Args:
+        command: The command.
+        dependency: The dependency.
+        problem: What a failure means, for the user.
+        environment: The environment to run the command in.
+
+    Raises:
+        errors.SacristError: The command failed.
+    """
+    output = _output_of_failure(command, environment)
+    if output is not None:
+        sys.stderr.write(output)
+        raise _error(dependency, problem)
+
+
+def _output_of_failure(
+    command: list[str | pathlib.Path], environment: dict[str, str]
+) -> str | None:
+    """Runs a command.
+
+    Args:
+        command: The command.
+        environment: The environment to run the command in.
+
+    Returns:
+        What the command printed if it failed, and None if it did not.
+    """
+    finished = subprocess.run(
+        command,
+        check=False,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    )
+    return finished.stdout if finished.returncode else None
+
+
+def _create(path: pathlib.Path, fill: Callable[[pathlib.Path], None]) -> None:
+    """Creates a directory that is only there once it is complete.
+
+    Args:
+        path: The directory.
+        fill: Fills an empty directory, which then takes the place of
+            `path`.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = pathlib.Path(
+        tempfile.mkdtemp(prefix=f".{path.name}.", dir=path.parent)
+    )
+    try:
+        fill(temporary)
+        try:
+            temporary.rename(path)
+        except OSError:
+            # Another sacrist may have been faster.
+            if not path.is_dir():
+                raise
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def _is_path(url: str) -> bool:
+    """Returns whether git takes a URL for a path of this machine.
+
+    That is one with no `:` before its first `/`, as in `host:path`.
+    """
+    return ":" not in url.split("/", maxsplit=1)[0]
+
+
+def _digest(text: str) -> str:
+    """Returns the hash of a text, as the name of a directory has it."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _say(message: str) -> None:
+    """Tells the user what takes long, on stderr."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def _error(
+    dependency: package_lib.Dependency, problem: str
+) -> errors.SacristError:
+    """Returns an error that names the dependency it is about."""
+    return errors.SacristError(f"dependency {dependency.name}: {problem}")
+
+
+def _needs_recipe(
+    dependency: package_lib.Dependency, reason: str
+) -> errors.SacristError:
+    """Returns the error of a library that cannot be used as it is.
+
+    Args:
+        dependency: The dependency.
+        reason: What the library lacks.
+
+    Returns:
+        The error, which asks for a recipe.
+    """
+    return _error(
+        dependency,
+        f"{reason}, so it needs a recipe, cmake/{dependency.name}.cmake, "
+        "which sacrist does not support yet",
+    )

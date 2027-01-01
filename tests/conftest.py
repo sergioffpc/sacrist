@@ -1,4 +1,4 @@
-"""Keeps the tests away from the ccache of whoever runs them."""
+"""Keeps the tests away from the caches of whoever runs them."""
 
 import os
 import pathlib
@@ -21,3 +21,16 @@ def _own_ccache(
     home: pathlib.Path = tmp_path_factory.mktemp("ccache")
     monkeypatch.setenv("CCACHE_DIR", str(home / "cache"))
     monkeypatch.setenv("CCACHE_CONFIGPATH", str(home / "ccache.conf"))
+
+
+@pytest.fixture(autouse=True)
+def _own_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gives each test an empty directory for the dependencies.
+
+    Without this, a build under test would clone and build them in the
+    `~/.sacrist` of the user.
+    """
+    home: pathlib.Path = tmp_path_factory.mktemp("sacrist-home")
+    monkeypatch.setenv("SACRIST_HOME", str(home))

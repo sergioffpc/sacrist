@@ -19,7 +19,6 @@ from sacrist import errors
 
 # The tables that the design plans for later versions.
 _PLANNED_TABLES = (
-    "dependencies",
     "dev-dependencies",
     "override",
     "workspace",
@@ -216,6 +215,7 @@ class Table:
         self._problems = problems
         self._where = where
         self._keys = keys
+        self._given = frozenset(values or ())
         self._values: dict[str, Any] = {}
         for key, value in (values or {}).items():
             if key in keys:
@@ -260,6 +260,10 @@ class Table:
         if key not in self._keys:
             raise KeyError(key)
         return self._values.get(key, default)
+
+    def has(self, key: str) -> bool:
+        """Returns whether the table has a key, with a valid value or not."""
+        return key in self._given
 
     def report(self, key: str, message: str) -> None:
         """Reports a mistake in a key of the table, once.
@@ -403,6 +407,52 @@ class Manifest:
             )
             for child, child_keys in keys.items()
         }
+
+    def chosen_tables(
+        self,
+        name: str,
+        keys: Mapping[str, Key],
+        is_name: Callable[[str], bool],
+        rule: str,
+    ) -> dict[str, Table]:
+        """Returns the tables of a table whose names the manifest chooses.
+
+        Args:
+            name: The name of the table that holds them, such as
+                `dependencies`.
+            keys: The keys that each of them takes.
+            is_name: Returns whether a name is one that a table may have.
+            rule: What a name must do, as it follows "must" in an error.
+
+        Returns:
+            Each table, by its name, in the order of the manifest. One with
+            a name that breaks the rule, or that is not a table, is
+            reported and left out.
+        """
+        where = self._tables[name] = f"[{name}]"
+        values = self._values.get(name, {})
+        if not isinstance(values, dict):
+            self._problems.append(
+                f"{name} is {show(values)}, but must be a table, as in {where}"
+            )
+            return {}
+        tables = {}
+        for child, value in values.items():
+            shown = show_name(child)
+            if not is_name(child):
+                self._problems.append(
+                    f"{where}: {shown} is not a valid name: it must {rule}"
+                )
+            elif not isinstance(value, dict):
+                self._problems.append(
+                    f"{where}: {shown} is {show(value)}, but must be a "
+                    f"table, as in [{name}.{shown}]"
+                )
+            else:
+                tables[child] = Table(
+                    self._problems, f"[{name}.{shown}]", keys, value
+                )
+        return tables
 
     def check(self) -> None:
         """Reports every mistake found, once all the tables were read.
