@@ -190,6 +190,33 @@ my-project/
 - `.gitignore` is written in every case: it is useful if the user creates the
   repository later.
 
+## The command line
+
+Every command, those of later versions included, follows the same rules.
+
+- The help has, in this order: what the command does, `Usage:`, `Arguments:`,
+  `Options:` and then the options of each subject under a heading of their own:
+  `Package Selection:`, `Target Selection:`, `Compilation Options:` and
+  `Manifest Options:`. That of sacrist ends with `Commands:`. An empty heading is
+  left out.
+- Each argument has one line, with a description that starts with a capital and
+  has no full stop. The name of a value is in capitals, as in `--bin <NAME>`.
+  What is optional is in `[ ]`, and `...` is for what can be repeated. The
+  default and the accepted values come last: `[default: git] [possible values:
+  git, none]`.
+- An option has the same name and the same meaning in every command that takes
+  it, and a short name only if it is used often: `-v, --verbose`,
+  `-r, --release`, `-p, --package <SPEC>`, `-h, --help`.
+- `--verbose` and `--locked` are accepted before the command too.
+- The name of an option cannot be cut, or a new option would break the commands
+  of those who did.
+- In a command that starts a program, the first argument that is not an option of
+  sacrist and whatever follows it are for the program. So is what follows `--`.
+- A mistake ends with status 2, and says on stderr what it is, the usage of the
+  command, and where the help is. Without any command, sacrist shows its help.
+
+`usage.py` has the form of the help, and `cli.py` the options.
+
 ## Manifest
 
 The example shows the fields that are decided. The README specifies the tables
@@ -416,8 +443,9 @@ and installs it in the cache. The generated project gets its CMake package with
   left there. The generated project does not search them either.
 - After a configure step that failed, the next one starts from an empty build
   directory: what CMake had found out may have changed.
-- The output of git, CMake and the compiler is only shown when they fail. The
-  error names the dependency.
+- The output of git, CMake and the compiler is only shown when they fail, or
+  with `--verbose`, which also shows their commands. The error names the
+  dependency.
 - Ninja decides what is out of date in the build of a dependency, at every
   build, as it does for the package.
 
