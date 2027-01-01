@@ -1,6 +1,7 @@
 """The binaries of a package: where they are, and their CMake targets."""
 
 import collections
+from collections.abc import Mapping
 import dataclasses
 import os
 import pathlib
@@ -62,12 +63,14 @@ def find(package: package_lib.Package) -> list[Binary]:
     `src/bin/`, each directory there with a `main.cpp`, and those that the
     manifest declares. A binary in a directory is made of every source in
     it and below. A declaration with the path of a binary that is found by
-    convention gives that binary its name. Hidden files and directories,
+    convention gives that binary its name, and one with no path is the
+    binary found by convention with its name. Hidden files and directories,
     and the tests, which end in `_test`, are left out.
 
     A declaration that cannot be built is reported to its table of the
     manifest, and left out: a path that is not a source or that is the
-    path of another, and a name that another binary has.
+    path of another, a name that another binary has, and one with no path
+    whose name no binary found by convention has, or several have.
 
     Args:
         package: The package.
@@ -105,13 +108,22 @@ def find(package: package_lib.Package) -> list[Binary]:
     # name, so the names found are only checked for those that keep them.
     by_path: dict[pathlib.Path, package_lib.DeclaredBinary] = {}
     for declaration in package.bins:
-        first = by_path.get(declaration.path)
+        path = declaration.path
+        if path is None:
+            continue
+        first = by_path.get(path)
         if first:
             _report_path(
                 declaration, f"which is the path of {first.table.where} too"
             )
-        elif _is_declared_source(package, declaration):
-            by_path[declaration.path] = declaration
+        elif _is_declared_source(package, declaration, path):
+            by_path[path] = declaration
+    # Those without a path come last: they get what the others leave.
+    for declaration in package.bins:
+        if declaration.path is None:
+            path = _source_by_name(package, declaration, found, by_path)
+            if path:
+                by_path[path] = declaration
     conventions = {path: found[path] for path in found if path not in by_path}
     for binary in conventions.values():
         try:
@@ -137,11 +149,7 @@ def find(package: package_lib.Package) -> list[Binary]:
         name = declaration.name
         if name in tables or name in by_name:
             other = tables.get(name) or f"the binary in {by_name[name][0]}"
-            declaration.table.report(
-                "name",
-                f"is {manifest_lib.show(name)}, which is the name of "
-                f"{other} too",
-            )
+            _report_name(declaration, other)
             continue
         tables[name] = declaration.table.where
         convention = found.get(path)
@@ -277,8 +285,81 @@ def _is_source(path: pathlib.Path, bin_dir: pathlib.Path) -> bool:
     )
 
 
+def _source_by_name(
+    package: package_lib.Package,
+    declaration: package_lib.DeclaredBinary,
+    found: Mapping[pathlib.Path, Binary],
+    by_path: Mapping[pathlib.Path, package_lib.DeclaredBinary],
+) -> pathlib.Path | None:
+    """Finds the source of a declared binary that has no path.
+
+    Args:
+        package: The package.
+        declaration: The `[[bin]]` table. A name that none of the binaries
+            left has, or that several have, is reported to it.
+        found: The binaries found by convention, by the path of their
+            `main`.
+        by_path: The tables that have a source already, by its path.
+
+    Returns:
+        The path of the `main` of the only binary found with that name that
+        no other table has, or None when there is no such binary.
+    """
+    name = declaration.name
+    shown = manifest_lib.show(name)
+    named = [path for path, binary in found.items() if binary.name == name]
+    free = [path for path in named if path not in by_path]
+    if len(free) == 1:
+        return free[0]
+    if free:
+        mains = _listed(sorted(_shown(package, path) for path in free))
+        declaration.table.report(
+            "name",
+            f"is {shown}, which is the name of {len(free)} binaries: {mains}",
+        )
+        return None
+    for other in by_path.values():
+        # A path would not solve this: the name is taken.
+        if other.name == name:
+            _report_name(declaration, other.table.where)
+            return None
+    if named:
+        problem = (
+            f"the source for {shown}, {_shown(package, named[0])}, is the "
+            f"path of {by_path[named[0]].table.where}"
+        )
+    else:
+        problem = (
+            f"there is no source for {shown}: sacrist looked for "
+            + _places(package, name)
+        )
+    declaration.table.report("path", f"is missing, and {problem}")
+    return None
+
+
+def _places(package: package_lib.Package, name: str) -> str:
+    """Returns where `find` looks for a binary by its name, as text."""
+    places = [_shown(package, package.main)] if name == package.name else []
+    is_test = name.endswith("_test")
+    if not is_test:
+        places += [f"src/bin/{name}{end}" for end in library.SOURCE_SUFFIXES]
+    places.append(f"src/bin/{name}/main.cpp")
+    text = _listed([manifest_lib.show(place) for place in places])
+    if is_test:
+        text += ", and a file whose name ends in _test is a test"
+    return text
+
+
+def _listed(items: list[str]) -> str:
+    """Returns one or more items as a list in a sentence."""
+    *others, last = items
+    return f"{', '.join(others)} and {last}" if others else last
+
+
 def _is_declared_source(
-    package: package_lib.Package, declaration: package_lib.DeclaredBinary
+    package: package_lib.Package,
+    declaration: package_lib.DeclaredBinary,
+    path: pathlib.Path,
 ) -> bool:
     """Checks that the path of a declared binary is a source to build.
 
@@ -288,11 +369,11 @@ def _is_declared_source(
             to build is reported to: one that does not exist, is a
             directory, does not have the extension of a source or cannot
             be carried by CMake and Ninja.
+        path: The path of the declaration.
 
     Returns:
         Whether the path is a source to build.
     """
-    path = declaration.path
     suffixes = (
         "must be a "
         + ", ".join(library.SOURCE_SUFFIXES[:-1])
@@ -311,6 +392,19 @@ def _is_declared_source(
         return True
     _report_path(declaration, problem)
     return False
+
+
+def _report_name(declaration: package_lib.DeclaredBinary, other: str) -> None:
+    """Reports to the table of a declared binary that its name is taken.
+
+    Args:
+        declaration: The `[[bin]]` table.
+        other: What has the name, as an error shows it.
+    """
+    name = manifest_lib.show(declaration.name)
+    declaration.table.report(
+        "name", f"is {name}, which is the name of {other} too"
+    )
 
 
 def _report_path(declaration: package_lib.DeclaredBinary, problem: str) -> None:

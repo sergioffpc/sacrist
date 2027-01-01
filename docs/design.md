@@ -238,7 +238,11 @@ fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2" }
 ```
 
 A `[[bin]]` table with `name` and `path` declares binaries outside the
-convention. The core ignores `[package.metadata]`, which belongs to plugins.
+convention. Without `path`, it is the binary that the convention gives that
+name: `src/bin/<name>` with the extension of a source, `src/bin/<name>/` with a
+`main.cpp` or, with the name of the package, `src/main.cpp`. None of them, or
+more than one, is an error. The core ignores `[package.metadata]`, which belongs
+to plugins.
 
 A mistake in the manifest is an error before CMake runs:
 
