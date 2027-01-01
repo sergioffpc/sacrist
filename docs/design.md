@@ -52,8 +52,11 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
 - The C compiler is only looked for when the package has a `.c` source or a
-  dependency to build, which may have one, or `CC` is set. A wrong `CC` is an
-  error even when nothing is compiled as C.
+  dependency, which may have one, or `CC` is set. A wrong `CC` is an error even
+  when nothing is compiled as C. A dev-dependency and a `.c` source in `bench/`
+  count in every command, also in those that do not build them: otherwise
+  `build --release` and `bench` would each find another record, and build the
+  package from scratch.
 - git is only looked for when the package has a dependency or a dev-dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
@@ -159,7 +162,7 @@ my-project/
 │   ├── main.cpp           # binary
 │   └── bin/               # more binaries
 ├── tests/                 # integration tests
-├── bench/
+├── bench/                 # benchmarks
 ├── cmake/                 # recipes: <dependency>.cmake and <dependency>/
 └── build/                 # generated, not in git
 ```
@@ -211,8 +214,10 @@ Every command, those of later versions included, follows the same rules.
 - `--verbose` and `--locked` are accepted before the command too.
 - The name of an option cannot be cut, or a new option would break the commands
   of those who did.
-- In a command that starts a program, the first argument that is not an option of
-  sacrist and whatever follows it are for the program. So is what follows `--`.
+- In a command that starts a program, what follows `--` is for the program. In
+  `run`, so are the first argument that is not an option of sacrist and whatever
+  follows it. `bench` may start several programs, and refuses an argument before
+  the `--`.
 - A mistake ends with status 2, and says on stderr what it is, the usage of the
   command, and where the help is. Without any command, sacrist shows its help.
 
@@ -423,7 +428,8 @@ recipe in the whole graph.
   `EXPORT_NO_SYSTEM`.
 - The library of the package and each of its binaries are linked to all of
   `[dependencies]`. A library with no sources is not: whatever uses its headers
-  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks).
+  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks): only
+  the tests and the benchmarks are.
 
 ### Isolated builds
 
@@ -805,6 +811,49 @@ it, and says how many files went and the space that they took.
   build would take a CMake directory that lacks files for one that is configured.
 - There is no lock in `build/`: a build that runs at the same time may fail.
 
+### Timing reports
+
+`sacrist build --timings` writes `build/timings/sacrist-timing-<time>.html`, and
+a copy of it as `sacrist-timing.html`. `timings.py` makes the report from:
+
+- what sacrist measures by itself: the sources and the build of each dependency,
+  and CMake;
+- `.ninja_log`, which has the start and the end of each command;
+- what Clang writes beside each object with `-ftime-trace`: the front end, the
+  back end, and each header and template that took more than half a millisecond;
+- `ninja -t deps`, for the number of sources of each header. The trace would
+  miss the sources where the header took less than that. Without the limit, the
+  trace of a source with `<regex>` grows from 0.4 to 58 MB.
+
+The build is one from nothing, in `build/timings/.build/`, which is deleted
+before and after it:
+
+- ccache does not support `-ftime-trace`, and compiles without the cache. In the
+  usual directory, the flag would have every source compiled again, and once
+  more in the next build without it.
+- From nothing, two reports can be compared, and no time is that of an older
+  build.
+- `compile_commands.json` stays a link to the usual build.
+- The dependencies are built as always, without the flag, or their keys would
+  change. The report has the time to get the sources of each one and the time to
+  build it, and nothing of its files.
+
+The time of a header or of a template includes that of what it brings. It is the
+most that could be gained without it: another header may bring the same. So the
+times of a table overlap, and do not add up to the total.
+
+The report is written for a build that fails too, if a source or a dependency
+was compiled. What failed is not in it: Ninja does not record it. A build that
+is interrupted has no report.
+
+The page loads nothing from the network, and the names of files and templates
+are escaped.
+
+As for any build, there is no lock: two reports at the same time of the same
+package get in the way of each other. A profile of the manifest cannot be named
+`timings`, once there are [named profiles](#profiles-and-warnings): the
+directory is taken.
+
 ### Compiler cache
 
 [ccache](https://ccache.dev) speeds up the builds of the sacrist packages. It
@@ -1012,6 +1061,10 @@ writes it, so the package is strict from its first build.
   compiler, and it has no experimental warnings. A warning that only a newer
   Clang has comes with a new edition.
 - `deny` and `warnings` are as [with each preset](#presets).
+- The sources in `bench/` get `-Wno-global-constructors` after everything else,
+  unless `warnings` names `global-constructors`: `BENCHMARK` registers a
+  benchmark in a global variable. It was the only warning of the list that the
+  macros and the loop of Google Benchmark 1.9.5 gave with Clang 22.1.2.
 - An unknown edition is an error that lists the ones there are.
 - The preset is for the sacrist packages of the project, and only its hardening
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
@@ -1573,9 +1626,10 @@ before C++20 does not have.
 - `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
   a dev-dependency to `test` or `bench`. Without it, it is for both.
 - The library and the binaries of the package are not linked to a
-  dev-dependency, and `build` and `run` do not build it. Both do lock it, and
-  clone it if the lockfile does not have its commit: the lockfile is then the
-  same whatever command wrote it, and `--locked` has one meaning.
+  dev-dependency, and `build` and `run` do not build it. Every command that
+  builds locks all of them, and clones one that it does not need if the lockfile
+  does not have its commit: the lockfile is then the same whatever command wrote
+  it, and `--locked` has one meaning.
 - Tests and benchmarks are linked to `[dependencies]` too. So a library that is
   in both tables is an error: it has one revision, and the second entry could
   only differ in `targets`.
@@ -1584,7 +1638,39 @@ before C++20 does not have.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
 - Binaries run one by one, without CTest, and all of them run even if one fails.
-- Benchmarks are always built in release.
+- Benchmarks are always built in release, so `bench` takes no `--release`.
+  `--bench` selects one. An unknown name is an error that lists them, before
+  anything is built. A package with none is not an error.
+- The benchmarks follow the rules of `src/bin/` for what is one and for its
+  name, and only see `include/`, as the tests in `tests/` do. They run in the
+  root of the package, so that the path of a file of data does not depend on
+  where `bench` is called from.
+- A failure is an exit code that is not zero or a signal. sacrist names each
+  benchmark that failed, and ends with status 1. One that does not compile fails
+  the build, and then none runs.
+- Ctrl-C reaches the benchmark and sacrist, which waits for it with no limit, as
+  a benchmark may handle the signal to print what it has. sacrist then ends by
+  the signal, and runs no other benchmark.
+- A benchmark is built as `build/release/<name>.bench`. No binary has a `.` in
+  its name, so the two cannot collide.
+- `bench` generates the same project as `build --release`, in the same build
+  directory, with the dev-dependencies and the benchmarks added to it, and only
+  builds the benchmarks and what they need. The library is compiled once for
+  both, and going from one command to the other compiles nothing again: CMake
+  leaves the objects of a target that is gone, and Ninja remembers them. Only
+  the link of the benchmarks is repeated, because `build` removes their files.
+- The `find_package` of those dev-dependencies and the targets of the benchmarks
+  are in a directory of their own in the generated project, `bench/`, which
+  `add_subdirectory` adds last. A CMake package may call `add_compile_options`,
+  `add_compile_definitions` or `include_directories`, or change
+  `CMAKE_CXX_FLAGS`: in the directory of the library, that would change how the
+  library is compiled, whatever the order. From `bench/`, the targets of
+  `[dependencies]` can still be seen, and a dev-dependency may need one.
+- Google Benchmark 1.9.5 needs a recipe, which is in the README. Its tests are
+  on by default, and without GoogleTest beside them its configure step fails.
+  `BUILD_TESTING` does not turn them off: `BENCHMARK_ENABLE_TESTING` does.
+  Version 1.9.4 does not compile with Clang 22, which refuses the `__COUNTER__`
+  in its header under the flags that the library sets for itself.
 
 ## Plugins
 
@@ -1656,7 +1742,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `debug`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
-| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
+| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench`, `build --timings` | The project created by `new` comes with a test and a benchmark that run |
 | 0.4 Transitive | provider, `deps`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |

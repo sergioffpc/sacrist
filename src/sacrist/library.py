@@ -49,11 +49,7 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
             continue
         if not path.is_file():
             continue
-        if path.suffix == ".cppm":
-            raise errors.SacristError(
-                f"{path.relative_to(package.root).as_posix()}: "
-                "C++ modules are not supported"
-            )
+        refuse_module(package, path)
         if (
             path.suffix in SOURCE_SUFFIXES
             and path != package.main
@@ -64,6 +60,23 @@ def find_sources(package: package_lib.Package) -> list[pathlib.Path]:
             check_path(path.relative_to(package.root).as_posix())
             sources.append(path)
     return sources
+
+
+def refuse_module(package: package_lib.Package, path: pathlib.Path) -> None:
+    """Checks that a file of a package is not a C++ module.
+
+    Args:
+        package: The package.
+        path: The path of the file.
+
+    Raises:
+        errors.SacristError: The file is a C++ module.
+    """
+    if path.suffix == ".cppm":
+        raise errors.SacristError(
+            f"{path.relative_to(package.root).as_posix()}: "
+            "C++ modules are not supported"
+        )
 
 
 def has_c(sources: list[pathlib.Path]) -> bool:
