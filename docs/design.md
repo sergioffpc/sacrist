@@ -201,13 +201,30 @@ It has nothing else, because it is the first thing that a user reads.
   first `test` and the first `bench` clone them, as any other dependency.
 - The header is public, in `include/<package>/`, because a benchmark only sees
   those.
-- The sources are the same with each preset. Of the name of the package, they
-  only have the directory in `include/`. The namespace is `greeting`, and not
-  that name, which may be a keyword, such as `class`, or something that the C
-  library declares, such as `log`.
-- The benchmark is `bench/hello.cpp`, and not `bench/greeting.cpp`: clang-format
-  would take `greeting.h` for the header of a file with its name, and put it
-  before that of Google Benchmark.
+- The sources are the same with each preset.
+- The files of the library and its namespace have the name of the package, by
+  decision of the maintainer on 2027-01-01: `include/hello/hello.h`,
+  `src/hello.cpp`, `src/hello_test.cpp`, `bench/hello_bench.cpp` and
+  `hello::Hello`. A `-` in the name is a `_`, and several in a row are one,
+  because C++ reserves a name with two together. The directory in `include/`
+  keeps them all, as in any package.
+- Some names cannot name all of that. The files and the namespace are then
+  `<name>_lib`, and the directory in `include/` and the binary stay as they
+  were. These are:
+  - `main`, whose source is that of the binary, and a name that ends in `_test`,
+    whose source would be a test;
+  - `gtest`, `gmock` and `benchmark`, whose header would hide
+    `<gtest/gtest.h>` and the like;
+  - the keywords of C++, and whatever the headers that the sources, GoogleTest
+    and Google Benchmark include declare in the global namespace or define as a
+    macro, such as `log`, `signal` and `errno`. In a source that has both, a
+    namespace of that name does not compile.
+- The last group has about 4000 names, listed by Clang with each standard
+  library, on x86-64 and on arm64. Two thirds of them have a few forms, such as
+  macros, with no lowercase letter, and types that end in `_t`. Those go by their
+  form, in `namespaces.py`, which takes some free names too: a package named `SDL`
+  has `SDL_lib`. The other names are in a list there, and
+  `tools/taken_names.py` writes it again.
 - No test of sacrist has the network, so none knows whether the commits are
   those of the tags. CI does: it creates a package, deletes the lockfile, and
   compares the one that `test` and `bench` write, with the real libraries.

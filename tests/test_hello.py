@@ -28,12 +28,12 @@ def test_new_creates_these_files_and_no_other(
     }
     assert created == {
         "hello/.gitignore",
-        "hello/bench/hello.cpp",
-        "hello/include/hello/greeting.h",
+        "hello/bench/hello_bench.cpp",
+        "hello/include/hello/hello.h",
         "hello/sacrist.lock",
         "hello/sacrist.toml",
-        "hello/src/greeting.cpp",
-        "hello/src/greeting_test.cpp",
+        "hello/src/hello.cpp",
+        "hello/src/hello_test.cpp",
         "hello/src/main.cpp",
     }
     assert 'name = "hello"' in (tmp_path / "hello" / "sacrist.toml").read_text()

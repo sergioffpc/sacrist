@@ -196,14 +196,19 @@ hello/
 ├── sacrist.toml           # the manifest
 ├── sacrist.lock           # the commits of the dependencies
 ├── include/hello/
-│   └── greeting.h
+│   └── hello.h
 ├── src/
-│   ├── greeting.cpp       # the library
-│   ├── greeting_test.cpp  # a unit test of the library
+│   ├── hello.cpp          # the library
+│   ├── hello_test.cpp     # a unit test of the library
 │   └── main.cpp           # the binary
 └── bench/
-    └── hello.cpp          # a benchmark of the library
+    └── hello_bench.cpp    # a benchmark of the library
 ```
+
+The files of the library and its namespace have the name of the package, with a
+`-` as a `_`: the function is `hello::Hello`. If a keyword, a macro, a function of
+the C library or another file has that name, they are called `<name>_lib`. In a
+package named `log`, the function is `log_lib::Hello`.
 
 - `sacrist run` builds the library and the binary, `build/debug/hello`, and runs
   it: it prints `Hello, world!`.
@@ -397,9 +402,9 @@ flags as the build. `sacrist new` lists the link in `.gitignore`. A
 ```
 hello/
 ├── sacrist.toml
-├── include/hello/    # public headers: #include "hello/greeting.h"
+├── include/hello/    # public headers: #include "hello/hello.h"
 └── src/
-    ├── greeting.cpp  # the library, with its private headers
+    ├── hello.cpp     # the library, with its private headers
     └── main.cpp      # the binary, linked to the library
 ```
 
@@ -514,21 +519,21 @@ together: `sacrist run --release --bin client`.
 ### Unit tests
 
 The sources in `src/` and its subdirectories whose name ends in `_test`, such as
-`greeting_test.cpp`, are the unit tests of the package. `sacrist test` builds all
-of them as one binary and runs it. The one that `sacrist new` writes is this:
+`hello_test.cpp`, are the unit tests of the package. `sacrist test` builds all of
+them as one binary and runs it. The one that `sacrist new` writes is this:
 
 ```cpp
-#include "hello/greeting.h"
+#include "hello/hello.h"
 
 #include <gtest/gtest.h>
 
+namespace hello {
 namespace {
 
-TEST(HelloTest, GreetsByName) {
-  EXPECT_EQ(greeting::Hello("world"), "Hello, world!");
-}
+TEST(HelloTest, GreetsByName) { EXPECT_EQ(Hello("world"), "Hello, world!"); }
 
 }  // namespace
+}  // namespace hello
 ```
 
 The framework is a library like any other, which the package names in
@@ -638,8 +643,8 @@ hello/
 ├── include/hello/
 ├── src/
 └── bench/
-    ├── hello.cpp     # the benchmark hello
-    └── sort/         # the benchmark sort, made of every source here
+    ├── hello_bench.cpp  # the benchmark hello_bench
+    └── sort/            # the benchmark sort, made of every source here
         ├── main.cpp
         └── data.cpp
 ```
@@ -677,19 +682,21 @@ The one that `sacrist new` writes uses Google Benchmark, which has the `main`:
 ```cpp
 #include <benchmark/benchmark.h>
 
-#include "hello/greeting.h"
+#include "hello/hello.h"
 
+namespace hello {
 namespace {
 
 void BM_Hello(benchmark::State& state) {
   for (auto _ : state) {
-    benchmark::DoNotOptimize(greeting::Hello("world"));
+    benchmark::DoNotOptimize(Hello("world"));
   }
 }
 
 BENCHMARK(BM_Hello);
 
 }  // namespace
+}  // namespace hello
 ```
 
 `sacrist bench -- --benchmark_filter=Hello` runs the benchmarks with a name that

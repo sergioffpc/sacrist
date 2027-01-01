@@ -10,12 +10,12 @@ import pytest
 # What `sacrist new` writes, with a repository or without it.
 _FILES = {
     ".gitignore",
-    "bench/hello.cpp",
-    "include/hello/greeting.h",
+    "bench/hello_bench.cpp",
+    "include/hello/hello.h",
     "sacrist.lock",
     "sacrist.toml",
-    "src/greeting.cpp",
-    "src/greeting_test.cpp",
+    "src/hello.cpp",
+    "src/hello_test.cpp",
     "src/main.cpp",
 }
 

@@ -34,8 +34,16 @@ install(EXPORT targets
   DESTINATION lib/cmake/@package@)
 """
 
+# As the real one does, it brings names of the C library, and its header is read
+# after that of the package.
 _GTEST_H = """\
 #pragma once
+
+#include <math.h>
+#include <signal.h>
+#include <time.h>
+
+#include <ostream>
 
 namespace testing {
 
@@ -320,8 +328,8 @@ def test_the_test_and_the_benchmark_of_a_new_package_run(
     package = _new(tmp_path, preset)
     _lock_to(package, libraries)
     helpers.git(package, "add", "--all")
-    library = {"src/greeting.cpp", "src/main.cpp"}
-    test, benchmark = "src/greeting_test.cpp", "bench/hello.cpp"
+    library = {"src/hello.cpp", "src/main.cpp"}
+    test, benchmark = "src/hello_test.cpp", "bench/hello_bench.cpp"
 
     assert _output(package, "run") == "Hello, world!\n"
     assert _seen_by_clangd(package) == library
@@ -373,17 +381,15 @@ def test_the_test_of_a_new_package_fails_if_the_greeting_changes(
 ) -> None:
     package = _new(tmp_path, "default")
     _lock_to(package, libraries)
-    source = (package / "src" / "greeting.cpp").read_text(encoding="utf-8")
+    source = (package / "src" / "hello.cpp").read_text(encoding="utf-8")
     helpers.write(
-        package, "src/greeting.cpp", source.replace("Hello, ", "Goodbye, ")
+        package, "src/hello.cpp", source.replace("Hello, ", "Goodbye, ")
     )
 
     tested = helpers.sacrist("test", cwd=package)
 
     assert tested.returncode == 1, tested.stderr
-    assert 'expected greeting::Hello("world") == "Hello, world!"' in (
-        tested.stdout
-    )
+    assert 'expected Hello("world") == "Hello, world!"' in tested.stdout
 
 
 def test_the_lockfile_of_a_new_package_is_the_one_that_a_build_writes(
@@ -424,17 +430,64 @@ def test_a_new_package_takes_the_commits_it_is_locked_to_and_not_the_tags(
     ) in refused.stderr
 
 
-# Names of the two libraries, of what CMake, C++ or the C library has, and one
-# that would be a reserved identifier.
 @pytest.mark.parametrize(
-    "name", ["test", "main", "benchmark", "gtest", "class", "log", "a--b"]
+    ("name", "directory", "library"),
+    [
+        # Those that can name a file and a namespace, with a `-` as a `_`.
+        ("Hello", "Hello", "Hello"),
+        ("test", "test", "test"),
+        ("a-b", "a_b", "a_b"),
+        # Two `_` together are reserved for the compiler.
+        ("a--b", "a__b", "a_b"),
+        # The file of the binary, and one that would be a test.
+        ("main", "main", "main_lib"),
+        ("foo-test", "foo_test", "foo_test_lib"),
+        # Their header would hide that of a library.
+        ("gtest", "gtest", "gtest_lib"),
+        ("benchmark", "benchmark", "benchmark_lib"),
+        # A keyword, another token, and namespaces of others.
+        ("class", "class", "class_lib"),
+        ("and", "and", "and_lib"),
+        ("std", "std", "std_lib"),
+        ("testing", "testing", "testing_lib"),
+        # Functions and types of the C library, the last one by its form.
+        ("log", "log", "log_lib"),
+        ("signal", "signal", "signal_lib"),
+        ("tm", "tm", "tm_lib"),
+        ("time-t", "time_t", "time_t_lib"),
+        # What a header of libstdc++ cannot be read with.
+        ("flush", "flush", "flush_lib"),
+        # Macros.
+        ("linux", "linux", "linux_lib"),
+        ("errno", "errno", "errno_lib"),
+        ("EOF", "EOF", "EOF_lib"),
+    ],
 )
-def test_the_sources_of_a_new_package_do_not_collide_with_its_name(
-    tmp_path: pathlib.Path, libraries: dict[str, str], name: str
+def test_the_library_has_the_name_of_the_package_if_it_can(
+    tmp_path: pathlib.Path,
+    libraries: dict[str, str],
+    name: str,
+    directory: str,
+    library: str,
 ) -> None:
-    package = _new(tmp_path, "strict", name)
+    # It has libstdc++, and the strict preset has libc++ and more warnings.
+    package = _new(tmp_path, "default" if name == "flush" else "strict", name)
     _lock_to(package, libraries)
 
+    sources = {
+        path.relative_to(package).as_posix(): path.read_text(encoding="utf-8")
+        for path in package.rglob("*")
+        if path.suffix in (".cpp", ".h")
+    }
+    assert set(sources) == {
+        f"include/{directory}/{library}.h",
+        f"src/{library}.cpp",
+        f"src/{library}_test.cpp",
+        "src/main.cpp",
+        f"bench/{library}_bench.cpp",
+    }
+    assert f'{library}::Hello("world")' in sources["src/main.cpp"]
     assert _output(package, "run") == "Hello, world!\n"
+    assert (package / "build" / "debug" / name).is_file()
     assert _output(package, "test") == "HelloTest.GreetsByName ran\n"
     assert _output(package, "bench") == "BM_Hello measured\n"
