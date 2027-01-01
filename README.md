@@ -212,6 +212,7 @@ the package is created without a repository, and a warning says why.
 | `sacrist run --release` | Builds in release, then runs the binary |
 | `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
+| `sacrist build --timings` | Builds from nothing, and reports [where the time goes](#where-the-time-of-a-build-goes) |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist clean` | Deletes the `build/` directory of the package |
 | `sacrist cache` | Shows the space that the [clones and the builds](#the-cache) of dependencies take |
@@ -245,6 +246,36 @@ look for it in `compile_commands.json`.
 
 All of it goes to stderr, so with `sacrist run -v` stdout still has only what the
 program prints. The option changes nothing in what is built.
+
+#### Where the time of a build goes
+
+`sacrist build --timings` builds the package and writes a report of what took
+how long, a page to open in a browser:
+
+```
+timing report saved to /home/me/hello/build/timings/sacrist-timing-20270101T173850Z.html
+```
+
+The last report is also in `build/timings/sacrist-timing.html`. It has:
+
+- a timeline, with what ran at the same time;
+- the dependencies, and which ones came from [the cache](#the-cache);
+- each source and each link, with the time that Clang took to read the source
+  and to optimize it;
+- the headers and the templates that took the longest in all the sources
+  together, and in how many sources each one is.
+
+The report is one file that loads nothing, so it can be sent to somebody else.
+
+To measure a whole build, the option compiles every source of the package again,
+without [ccache](#compiler-cache), in a directory of its own that it then
+deletes. The usual build, its binaries and `compile_commands.json` stay as they
+were. The dependencies are the exception: they come from the cache, or are built
+and stay there for the next build. `--release` measures a build in release.
+
+If the build fails, the report has what was done until then, without what
+failed. There is none if nothing was compiled before that, or if the build was
+interrupted. `sacrist clean` deletes the reports with the rest of `build/`.
 
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
