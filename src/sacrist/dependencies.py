@@ -26,6 +26,7 @@ from sacrist import git as git_lib
 from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
+from sacrist import process
 from sacrist import profiles
 from sacrist import toolchain as toolchain_lib
 
@@ -136,12 +137,13 @@ def build(
     profile_flags: str,
     cxx_flags: tuple[str, ...],
     locked: bool,
+    verbose: bool,
 ) -> dict[str, pathlib.Path]:
     """Clones and builds the dependencies of a package.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
-    fail.
+    fail, or with `verbose`.
 
     The commits come from the lockfile of the package, which is written if
     the manifest asks for something else by now. That is done once every
@@ -156,6 +158,7 @@ def build(
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
         locked: Whether to fail if the lockfile needs to change.
+        verbose: Whether to show the commands and their output.
 
     Returns:
         The directory of the CMake package of each dependency, by the name
@@ -193,6 +196,7 @@ def build(
             package.root,
             directory / "git",
             environment,
+            verbose,
         )
         for dependency in package.dependencies
     }
@@ -209,6 +213,7 @@ def build(
             arguments,
             _compilers(toolchain),
             environment,
+            verbose,
         )
         for dependency in package.dependencies
     }
@@ -308,12 +313,13 @@ def missing_targets(
     # is from. So it runs again, and writes down its commands with the file
     # that each one is in.
     trace = build_dir / "trace.json"
-    _output_of_failure(
+    process.output_of_failure(
         [
             *("cmake", build_dir, "--trace-expand", "--trace-format=json-v1"),
             f"--trace-redirect={trace}",
         ],
         environment,
+        verbose=False,
     )
     name, *missing = report.read_text(encoding="utf-8").split(";")
     builds = home() / "build"
@@ -378,6 +384,7 @@ def _checkout(
     root: pathlib.Path,
     clones: pathlib.Path,
     environment: dict[str, str],
+    verbose: bool,
 ) -> pathlib.Path:
     """Gets the sources of a dependency, with their submodules.
 
@@ -393,6 +400,7 @@ def _checkout(
         root: The root of the package, which a relative path starts from.
         clones: The directory of the clones.
         environment: The environment to run git in.
+        verbose: Whether to show the commands and their output.
 
     Returns:
         The directory of the sources, named after the whole hash of their
@@ -404,7 +412,9 @@ def _checkout(
     """
 
     def git(problem: str, *arguments: str | pathlib.Path) -> None:
-        _run(_git_command(*arguments), dependency, problem, environment)
+        _run(
+            _git_command(*arguments), dependency, problem, environment, verbose
+        )
 
     url = dependency.git
     if _is_path(url):
@@ -454,8 +464,8 @@ def _checkout(
         # Many servers still give it to whoever names it.
         refspec = f"{locked}:refs/sacrist/commits/{locked}"
         fetch = ("fetch", "--no-auto-gc", url, refspec)
-        _output_of_failure(
-            _git_command(_git_dir(repository), *fetch), environment
+        process.output_of_failure(
+            _git_command(_git_dir(repository), *fetch), environment, verbose
         )
         commit = _commit(dependency, repository, environment)
     # A tag has a hash too, which is not that of its commit.
@@ -548,6 +558,7 @@ def _build(
     arguments: list[str],
     compilers: str,
     environment: dict[str, str],
+    verbose: bool,
 ) -> pathlib.Path:
     """Builds a library and installs it beside its build.
 
@@ -562,6 +573,7 @@ def _build(
         arguments: What CMake gets to configure any dependency.
         compilers: What identifies the compilers.
         environment: The environment to run CMake in.
+        verbose: Whether to show the commands and their output.
 
     Returns:
         The directory of the CMake package that the library installs.
@@ -595,8 +607,11 @@ def _build(
             dependency,
             "CMake could not configure the library",
             environment,
+            verbose,
         )
     compile_all: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
+    if verbose:
+        compile_all.append("--verbose")
     install: list[str | pathlib.Path] = ["cmake", "--install", build_dir]
     failed = "the build of the library failed"
     if targets := _installed_targets(build_dir):
@@ -605,16 +620,18 @@ def _build(
             dependency,
             failed,
             environment,
+            verbose,
         )
-    if _output_of_failure(install, environment) is not None:
+    if process.output_of_failure(install, environment, verbose) is not None:
         # A file that no installed target needs, such as a generated header,
         # is only there once everything is built.
-        _run(compile_all, dependency, failed, environment)
+        _run(compile_all, dependency, failed, environment, verbose)
         _run(
             install,
             dependency,
             "the library could not be installed",
             environment,
+            verbose,
         )
     # The names that find_package looks for.
     names = (
@@ -730,6 +747,7 @@ def _run(
     dependency: package_lib.Dependency,
     problem: str,
     environment: dict[str, str],
+    verbose: bool,
 ) -> None:
     """Runs a command for a dependency, and shows its output if it fails.
 
@@ -738,38 +756,15 @@ def _run(
         dependency: The dependency.
         problem: What a failure means, for the user.
         environment: The environment to run the command in.
+        verbose: Whether to show the command, and its output as it runs.
 
     Raises:
         errors.SacristError: The command failed.
     """
-    output = _output_of_failure(command, environment)
+    output = process.output_of_failure(command, environment, verbose)
     if output is not None:
         sys.stderr.write(output)
         raise _error(dependency, problem)
-
-
-def _output_of_failure(
-    command: list[str | pathlib.Path], environment: dict[str, str]
-) -> str | None:
-    """Runs a command.
-
-    Args:
-        command: The command.
-        environment: The environment to run the command in.
-
-    Returns:
-        What the command printed if it failed, and None if it did not.
-    """
-    finished = subprocess.run(
-        command,
-        check=False,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-    )
-    return finished.stdout if finished.returncode else None
 
 
 def _create(path: pathlib.Path, fill: Callable[[pathlib.Path], None]) -> None:

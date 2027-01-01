@@ -195,7 +195,7 @@ def test_an_unknown_vcs_is_an_error_that_lists_the_known_ones(
     created = helpers.sacrist("new", "--vcs", "svn", "hello", cwd=tmp_path)
 
     assert created.returncode != 0
-    error = created.stderr.splitlines()[-1]
+    error = created.stderr.splitlines()[0]
     assert "svn" in error
     assert "git" in error
     assert "none" in error
