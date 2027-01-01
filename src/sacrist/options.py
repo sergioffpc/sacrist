@@ -67,7 +67,7 @@ _RELATIVE_PATH = re.compile(r"(?!/)(?!(.*/)?\.\.(/|$))[A-Za-z0-9 _.+/-]*")
 _CONFIGURED = "-- Configuring done"
 
 # What it prints after that of the variables of its command line that nothing
-# used. CMake has no translations, and the text is the same from 3.25 to 4.2.
+# used. CMake has no translations.
 _UNUSED = re.compile(
     r"^  Manually-specified variables were not used by the project:\n\n"
     r"((?:    .+\n)+)",

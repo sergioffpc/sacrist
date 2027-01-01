@@ -11,6 +11,7 @@ import subprocess
 import sys
 from typing import Any
 
+from sacrist import cmake
 from sacrist import errors
 
 _Version = tuple[int, ...]
@@ -103,7 +104,7 @@ _CMAKE = _Tool(
     name="CMake",
     program="cmake",
     version=re.compile(r"cmake version (\d+(?:\.\d+)*)"),
-    minimum=(3, 25),
+    minimum=cmake.MINIMUM,
     where="as `cmake` in PATH",
 )
 _NINJA = _Tool(
@@ -659,5 +660,5 @@ def _recorded_path(
 
 
 def _dotted(version: _Version) -> str:
-    """Returns a version as text, such as "3.25"."""
+    """Returns a version as text, such as "4.2.3"."""
     return ".".join(str(part) for part in version)

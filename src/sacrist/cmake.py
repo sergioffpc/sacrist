@@ -2,6 +2,17 @@
 
 import pathlib
 
+# The oldest version that sacrist accepts. `docs/design.md` says why.
+MINIMUM = (4, 2, 3)
+
+# How each project that sacrist generates starts.
+PREAMBLE = f"""\
+cmake_minimum_required(VERSION {".".join(map(str, MINIMUM))})
+# The policies that recipes, and the config files of libraries, have always met
+# here. They do not follow the minimum.
+cmake_policy(VERSION 3.25)
+"""
+
 
 def quoted(text: str) -> str:
     """Returns the text as a quoted argument of a CMake command."""
