@@ -258,21 +258,76 @@ A mistake in the manifest is an error before CMake runs:
 
 - The sources are `git` (with `tag`, `rev` or `branch`), `path` and `system`.
 - A `git` dependency has exactly one of `tag`, `rev` and `branch`. `rev` is the
-  hash of a commit, which may be cut to 7 digits.
+  hash of a commit, which may be cut to 7 digits. The hash of an annotated tag
+  is an error that gives the hash of its commit, and so is the name of a branch
+  or a tag that could be a hash.
 - A `git` that is a path may be relative to the root of the package.
 - A tag or a commit that the clone has is not looked for again. A tag in the
   clone is never moved. For a commit that the clone does not have, the branches
   and the tags of the repository are fetched, and these tags are kept apart. A
-  branch is fetched at every build.
-- There is no semver. The lockfile keeps the exact commit, and only the root's
-  lockfile counts.
+  branch that is not locked is fetched.
+- There is no semver. [The lockfile](#the-lockfile) keeps the exact commit, and
+  only the root's lockfile counts.
 - `sacrist update [name]` resolves again what the manifest says. A tag that has
   moved is only accepted when the name is given explicitly.
 - `sacrist update --list` shows the latest tags, without choosing one.
-- `--locked` fails if the lockfile needs to change.
+- `--locked`, on the commands that build, fails if the lockfile needs to change.
 - A sacrist package inside a workspace fetched from git is found by name.
   Packages of the same repository come from the same commit.
 - A `path` that leaves the repository of a package fetched from git is an error.
+
+### The lockfile
+
+`sacrist.lock` is beside the root manifest and is to be committed: the
+`.gitignore` of `sacrist new` does not list it. It is TOML:
+
+```toml
+version = 1
+
+[[package]]
+name = "fmt"
+source = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
+```
+
+- `version` is the version of the format, an integer. Any change to the format
+  raises it, a new key included. A sacrist that reads a version it does not
+  know refuses the file, before it looks at the rest.
+- There is one `[[package]]` for each dependency, sorted by name, with these
+  three keys and no other:
+  - `name` is the name of the dependency. No two entries have the same.
+  - `source` is a table with `git` and one of `tag`, `rev` and `branch`, just as
+    the manifest has them. A relative path stays relative, so the file does not
+    depend on the machine.
+  - `commit` is the whole hash of the commit, in lowercase: 40 digits, or 64 in
+    a repository with SHA-256. With a `rev`, it starts with the digits of the
+    `rev`.
+- A file that breaks these rules is an error, and sacrist does not repair it: it
+  may be half of a merge. The error says to restore it or to delete it.
+
+How a build uses it:
+
+- An entry counts while its `source` is that of the manifest. The build then
+  uses `commit` and does not look at the tag or the branch. What has no such
+  entry is resolved, and only that entry changes. An entry that is no longer in
+  the manifest is removed.
+- A locked commit that is in the clone needs no access to the repository. For
+  one that is not, the branches and the tags are fetched, and then the commit by
+  its hash: when a branch is rewritten, its old commits are in no branch, and
+  many servers still have them. A commit that is not found is an error, and
+  never replaced by another.
+- The file is written once every dependency is resolved and checked out, and
+  before any is built: a library that does not build is locked too. It is
+  written under another name and then renamed, so that an interrupted build
+  leaves the old one or the new one. If it is a symbolic link, that is done to
+  the file that it points to, and the link stays.
+- It is only written if an entry changes. Its comments, the order of its entries
+  and the ends of its lines are no reason to write it, and are lost when it is
+  written.
+- A package with no dependencies gets no lockfile. When the last dependency is
+  removed, the file stays, with the `version` alone.
+- `--locked` compares the file with the manifest, before anything is cloned, and
+  the error lists each entry that would be added, changed or removed.
 
 ### One configuration
 
@@ -1125,7 +1180,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 
 1. The minimum version of Ninja is untested. See
    [Toolchain check](#toolchain-check).
-2. The exact specification of `sacrist.toml` and `sacrist.lock`.
+2. The exact specification of `sacrist.toml`.
 3. Which project to migrate in 0.8.
 4. Which version `sacrist install` belongs to.
 5. ccache 4.11 is the minimum according to its release notes, but only 4.12.3
