@@ -74,7 +74,7 @@ def _needed_libraries(binary: pathlib.Path) -> str:
     ).stdout
 
 
-@pytest.mark.parametrize("profile", ["dev", "release"])
+@pytest.mark.parametrize("profile", ["debug", "release"])
 def test_a_strict_package_is_built_and_linked_with_libcxx(
     tmp_path: pathlib.Path, profile: str
 ) -> None:
@@ -102,7 +102,7 @@ def test_an_explicit_stdlib_wins_over_the_preset(
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout == f"{stdlib}\n"
-    needed = _needed_libraries(package / "build" / "dev" / "hello")
+    needed = _needed_libraries(package / "build" / "debug" / "hello")
     for library in ("libstdc++", "libc++"):
         assert (f"[{library}.so" in needed) == (library == stdlib)
 
@@ -416,7 +416,7 @@ def test_the_shared_library_of_a_strict_package_is_built_the_same_way(
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout == "shared\n"
     assert "warning:" not in ran.stderr
-    needed = _needed_libraries(package / "build" / "dev" / "libhello.so")
+    needed = _needed_libraries(package / "build" / "debug" / "libhello.so")
     assert "[libc++.so" in needed
     assert "[libstdc++.so" not in needed
 
@@ -455,7 +455,7 @@ def test_the_program_of_the_readme_reports_an_error_with_expected(
     assert "warning:" not in ran.stderr
 
 
-@pytest.mark.parametrize("profile", ["dev", "release"])
+@pytest.mark.parametrize("profile", ["debug", "release"])
 def test_the_package_that_new_writes_runs_with_libcxx_and_without_both(
     tmp_path: pathlib.Path, profile: str
 ) -> None:

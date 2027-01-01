@@ -218,7 +218,7 @@ def test_the_library_is_shared_when_the_manifest_says_so(
     assert len(_built(package, "libhello.so")) == 1
     assert _built(package, "libhello.a") == []
     needed = subprocess.run(
-        ["readelf", "--dynamic", package / "build" / "dev" / "hello"],
+        ["readelf", "--dynamic", package / "build" / "debug" / "hello"],
         check=True,
         capture_output=True,
         text=True,
@@ -591,7 +591,7 @@ def test_whole_archive_changes_nothing_in_a_shared_library(
 def _outputs(package: pathlib.Path) -> set[str]:
     """Returns the names of the files in the output directory of a package."""
     return {
-        p.name for p in (package / "build" / "dev").iterdir() if p.is_file()
+        p.name for p in (package / "build" / "debug").iterdir() if p.is_file()
     }
 
 

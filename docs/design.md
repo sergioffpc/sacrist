@@ -196,11 +196,11 @@ googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", pr
 hardening = "extensive"
 
 [profile.asan]
-inherits = "dev"
+inherits = "debug"
 cxxflags = ["-fsanitize=address", "-fno-omit-frame-pointer"]
 ldflags = ["-fsanitize=address"]
 
-[profile.dev.package."*"]
+[profile.debug.package."*"]
 opt-level = 2
 
 [lints]
@@ -368,7 +368,7 @@ helps when objects are gone or out of date: after a change of branch, after
   [toolchain check](#toolchain-check). One that did not pass is left out, as
   if it were not installed.
 - It is the launcher of the C++ compiler and of the C compiler, in every
-  profile. A profile has flags of its own, so `dev` and `release` never get
+  profile. A profile has flags of its own, so `debug` and `release` never get
   each other's objects.
 - It does not cover the isolated builds of third-party libraries, which
   `~/.sacrist/build` already shares.
@@ -419,7 +419,7 @@ one `..` for each directory of `<build>`:
 
 The prototype had its build directory in `<root>/build`, so `<build>` was
 `build` and `<up>` was `..`. sacrist has it in `<root>/build/<profile>/.cmake/build`:
-in the `dev` profile, `<build>` is `build/dev/.cmake/build` and `<up>` is
+in the `debug` profile, `<build>` is `build/debug/.cmake/build` and `<up>` is
 `../../../..`. With these values, an object is byte for byte the same in two
 checkouts, with and without ccache as the launcher.
 
@@ -428,7 +428,7 @@ the object too, for their messages, and no prefix map applies to it.
 `-fsanitize-undefined-strip-path-components` cuts what comes before the root:
 as many components as `<up>` has when ccache is the launcher, and as many as
 the root has when it is not. With `CCACHE_DISABLE=1`, ccache stays the launcher
-and gives the compiler the absolute path. A message of the `dev` profile then
+and gives the compiler the absolute path. A message of the `debug` profile then
 shows some of the path of the root before that of the source, or less than the
 path of the source, and the objects of two checkouts may differ.
 
@@ -469,11 +469,12 @@ built when a selected package needs them.
 
 ### Profiles and warnings
 
-- `dev` and `release` are built in. Others are declared in the root and selected
-  with `--profile`. `--config` defines or changes a profile on the command line.
+- `debug` and `release` are built in. Others are declared in the root and
+  selected with `--profile`. `--config` defines or changes a profile on the
+  command line.
 - A profile applies to the whole graph. Only `opt-level` can differ per
   dependency.
-- `[profile.dev]` and `[profile.release]` take `hardening`, the hardening mode
+- `[profile.debug]` and `[profile.release]` take `hardening`, the hardening mode
   of the standard library. It belongs to the profile because it applies to the
   whole graph. So far it is the only key, and these are the only profiles. See
   [Hardening](#hardening).
@@ -593,7 +594,7 @@ The preset is an approximation, and these are the limits of it:
 - **Exceptions of the standard library** still happen where it would throw, as
   in `std::vector::at`. A package without exceptions cannot catch them, and
   the program ends.
-- **Integer overflow** is not found by the compiler. In `dev` it stops the
+- **Integer overflow** is not found by the compiler. In `debug` it stops the
   program, and in `release` it wraps around.
 - **A read of an uninitialized local** that no warning finds is not stopped.
   The [hardening](#hardening) fills the variable, so the value is always the
@@ -626,12 +627,12 @@ corrupt state. `preset = "strict"` turns this on, in both profiles, for the
 C++ and the `.c` sources of the package. A package without the preset is built
 as before.
 
-| Rust behaviour | `dev` | `release` |
+| Rust behaviour | `debug` profile | `release` profile |
 | --- | --- | --- |
 | Bounds and precondition checks in the standard library | `hardening = "debug"` | `hardening = "extensive"` |
 | Overflow and invalid operations panic in debug | `-fsanitize=undefined,integer,implicit-conversion,nullability,local-bounds,float-divide-by-zero`, `-fno-sanitize-recover=all` | Nothing: `-fno-strict-overflow` makes a signed overflow wrap around |
 | No uninitialized variables | `-ftrivial-auto-var-init=pattern` | `-ftrivial-auto-var-init=zero` |
-| No undefined behaviour that the optimizer turns into something else | Nothing: `dev` does not optimize | `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` |
+| No undefined behaviour that the optimizer turns into something else | Nothing: `debug` does not optimize | `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` |
 | Bounds in the functions of C | Nothing: the sanitizers and `_FORTIFY_SOURCE` do not work together, and it needs optimization | `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` |
 
 These are the same in both profiles:
@@ -663,9 +664,10 @@ What the hardening costs was not measured on arm64.
 
 #### The standard library
 
-`hardening` in `[profile.dev]` and `[profile.release]` sets the mode. The four
-values are the hardening modes of libc++. libstdc++ has two levels, and the
-nearest one stands for each value:
+`hardening` in `[profile.debug]` and `[profile.release]` sets the mode. The four
+values are the hardening modes of libc++, and `"debug"` is one of them: it has
+nothing to do with the name of the `debug` profile, and any profile can have it.
+libstdc++ has two levels, and the nearest one stands for each value:
 
 | `hardening` | libc++ | libstdc++ |
 | --- | --- | --- |
@@ -686,7 +688,7 @@ nearest one stands for each value:
   and nothing else. A profile without the key, in a package without the
   preset, is left to the default of the library.
 
-#### The sanitizers of `dev`
+#### The sanitizers of the `debug` profile
 
 - They leave the headers of the standard library alone. Unsigned numbers wrap
   around there on purpose: with libstdc++, `std::mt19937_64` stops in
@@ -741,7 +743,7 @@ without it: the median of 11 rounds, and the middle half of them in brackets.
 The columns are values of `hardening`, and the default of the profile is in
 bold. `"none"` shows what everything but the standard library costs.
 
-In `dev`:
+In the `debug` profile:
 
 | Part | libc++, `"none"` | libc++, **`"debug"`** | libstdc++, `"none"` | libstdc++, **`"debug"`** |
 | --- | --- | --- | --- | --- |
@@ -793,9 +795,9 @@ build:
   times as long as without the preset.
 - `"debug"` is not for `release`: with libstdc++, sorting takes 38 times as
   long.
-- In `dev`, sorting with libc++ costs next to nothing because the function is
-  already compiled, in the library. A build that is not optimized varies with
-  the layout of the code, which is why some cells are below 1.
+- In the `debug` profile, sorting with libc++ costs next to nothing because the
+  function is already compiled, in the library. A build that is not optimized
+  varies with the layout of the code, which is why some cells are below 1.
 
 How it was measured:
 
@@ -824,9 +826,9 @@ How it was measured:
   the opposite of what the preset is for.
 - **`-fhardened`** is an option of GCC. Clang refuses it.
 - **Reads of uninitialized variables.** No flag here stops one. Filling the
-  variable makes the value recognizable in `dev` and harmless in `release`.
+  variable makes the value recognizable in `debug` and harmless in `release`.
 - **The whole of a sanitizer in `release`.** The checks of integers are for
-  `dev`, as in Rust.
+  `debug`, as in Rust.
 
 #### The OpenSSF guide
 
@@ -837,28 +839,28 @@ recommends or discourages. "Preset" is a package with `preset = "strict"`:
 
 | Option of the guide | In sacrist |
 | --- | --- |
-| `-O2` | `-O3` in `release`, with or without the preset. `dev` does not optimize |
+| `-O2` | `-O3` in `release`, with or without the preset. `debug` does not optimize |
 | `-Wall`, `-Wextra` | Preset, and the default without one |
 | `-Wformat`, `-Wformat=2`, `-Wconversion`, `-Wsign-conversion`, `-Wimplicit-fallthrough` | Preset: they are in the list of warnings |
 | `-Werror=format-security`, `-Werror=implicit`, `-Werror=incompatible-pointer-types`, `-Werror=int-conversion` | Preset: the warnings are in the list, and `deny` makes all of them errors |
 | `-Werror` | Preset, unless `deny` is false. The guide wants it for development and not for source that is distributed: `[lints]` applies to the packages of the project and never to a dependency |
 | `-Wtrampolines`, `-Wbidi-chars=any`, `-fzero-init-padding-bits=all`, `-fhardened` | Not applied: they are options of GCC that Clang does not have |
-| `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` | Preset, in `release`. The guide advises against it with sanitizers, which `dev` has |
-| `-D_GLIBCXX_ASSERTIONS` | Preset, in both profiles, with `_GLIBCXX_DEBUG` too in `dev`. `hardening` changes it |
-| `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` | Preset, with more: `EXTENSIVE` in `release` and `DEBUG` in `dev`. `hardening` changes it |
+| `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` | Preset, in `release`. The guide advises against it with sanitizers, which the `debug` profile has |
+| `-D_GLIBCXX_ASSERTIONS` | Preset, in both profiles, with `_GLIBCXX_DEBUG` too in the `debug` profile. `hardening` changes it |
+| `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` | Preset, with more: `EXTENSIVE` in `release` and `DEBUG` in the `debug` profile. `hardening` changes it |
 | `-fstrict-flex-arrays=3`, `-fstack-clash-protection`, `-fstack-protector-strong` | Preset, in both profiles |
 | `-fcf-protection=full` | Preset, in both profiles, on x86-64 |
 | `-mbranch-protection=standard` | Preset, in both profiles, on arm64 |
 | `-fzero-call-used-regs=used-gpr` | Preset, in both profiles, on x86-64 and arm64 |
-| `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` | Preset, in `release`, which is what the guide calls production code. `dev` does not optimize on what they switch off |
-| `-ftrivial-auto-var-init=zero` | Preset, in `release`. In `dev` it is `pattern`, so that the value stands out |
+| `-fno-delete-null-pointer-checks`, `-fno-strict-overflow`, `-fno-strict-aliasing` | Preset, in `release`, which is what the guide calls production code. `debug` does not optimize on what they switch off |
+| `-ftrivial-auto-var-init=zero` | Preset, in `release`. In `debug` it is `pattern`, so that the value stands out |
 | `-Wl,-z,nodlopen` | Preset, for binaries. Not for a shared library, which may be there to be loaded with `dlopen` |
 | `-Wl,-z,noexecstack`, `-Wl,-z,relro`, `-Wl,-z,now`, `-Wl,--as-needed` | Preset, in both profiles, for binaries and shared libraries |
 | `-Wl,--no-copy-dt-needed-entries` | Preset, as the line above. lld takes the option and ignores it: it never links to what only another library asked for |
 | `-fPIE -pie` | Preset, for binaries |
 | `-fPIC -shared` | Every library is built with `-fPIC`, with or without the preset, and a shared one with `-shared` |
 | `-fexceptions`, for C with threads | Not applied. It is for C code that `pthread_cancel` may unwind |
-| `-fsanitize=undefined` | Preset, in `dev`, with more checks than the group has |
+| `-fsanitize=undefined` | Preset, in `debug`, with more checks than the group has |
 | `-fsanitize=address`, `-fsanitize=thread`, `-fsanitize=leak` | Not applied: each needs a build of its own, which is for profiles of their own |
 | `-Wl,-rpath`, which the guide discourages | A binary has the directory of the shared library of its package as its run path, so that it runs from `build/`. CMake adds it, with or without the preset. A binary that is not linked to a shared library of the package has none |
 | Debug information in a file of its own | Nothing to separate: `release` has no debug information |
@@ -1009,7 +1011,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Version | Scope | Done when |
 | --- | --- | --- |
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
-| 0.1 Base | Manifest, lib, bin, `dev`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
+| 0.1 Base | Manifest, lib, bin, `debug`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
 | 0.3 Tests | `[dev-dependencies]`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
 | 0.4 Transitive | provider, `deps`, `provides`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |

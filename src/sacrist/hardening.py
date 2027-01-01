@@ -7,7 +7,7 @@ they all cost, and what was left out.
 from sacrist import cmake as cmake_lib
 from sacrist import profiles
 
-# The checks of the dev profile. Those that are about C++ do nothing in C.
+# The checks of the debug profile. Those that are about C++ do nothing in C.
 _SANITIZERS = (
     "-fsanitize=undefined,integer,implicit-conversion,nullability,"
     "local-bounds,float-divide-by-zero"
@@ -37,7 +37,7 @@ _COMPILE_FOR = {
 
 # Those of each profile.
 _COMPILE_IN = {
-    profiles.Profile.DEV: (
+    profiles.Profile.DEBUG: (
         "-ftrivial-auto-var-init=pattern",
         _SANITIZERS,
         "-fno-sanitize-recover=all",
@@ -66,7 +66,7 @@ _LINK_BINARY = ("-pie", "-Wl,-z,nodlopen")
 
 # The hardening mode of the standard library in a profile that sets none.
 _DEFAULT_MODES = {
-    profiles.Profile.DEV: "debug",
+    profiles.Profile.DEBUG: "debug",
     profiles.Profile.RELEASE: "extensive",
 }
 

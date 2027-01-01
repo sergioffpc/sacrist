@@ -22,7 +22,7 @@ _MODES = ("none", "fast", "extensive", "debug")
 
 # Those measured in each profile, against a build without the preset, which
 # goes by None in place of a mode.
-_VARIANTS = {"dev": ("none", "debug"), "release": _MODES}
+_VARIANTS = {"debug": ("none", "debug"), "release": _MODES}
 
 
 def _build(
