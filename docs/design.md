@@ -810,6 +810,49 @@ it, and says how many files went and the space that they took.
   build would take a CMake directory that lacks files for one that is configured.
 - There is no lock in `build/`: a build that runs at the same time may fail.
 
+### Timing reports
+
+`sacrist build --timings` writes `build/timings/sacrist-timing-<time>.html`, and
+a copy of it as `sacrist-timing.html`. `timings.py` makes the report from:
+
+- what sacrist measures by itself: the sources and the build of each dependency,
+  and CMake;
+- `.ninja_log`, which has the start and the end of each command;
+- what Clang writes beside each object with `-ftime-trace`: the front end, the
+  back end, and each header and template that took more than half a millisecond;
+- `ninja -t deps`, for the number of sources of each header. The trace would
+  miss the sources where the header took less than that. Without the limit, the
+  trace of a source with `<regex>` grows from 0.4 to 58 MB.
+
+The build is one from nothing, in `build/timings/.build/`, which is deleted
+before and after it:
+
+- ccache does not support `-ftime-trace`, and compiles without the cache. In the
+  usual directory, the flag would have every source compiled again, and once
+  more in the next build without it.
+- From nothing, two reports can be compared, and no time is that of an older
+  build.
+- `compile_commands.json` stays a link to the usual build.
+- The dependencies are built as always, without the flag, or their keys would
+  change. The report has the time to get the sources of each one and the time to
+  build it, and nothing of its files.
+
+The time of a header or of a template includes that of what it brings. It is the
+most that could be gained without it: another header may bring the same. So the
+times of a table overlap, and do not add up to the total.
+
+The report is written for a build that fails too, if a source or a dependency
+was compiled. What failed is not in it: Ninja does not record it. A build that
+is interrupted has no report.
+
+The page loads nothing from the network, and the names of files and templates
+are escaped.
+
+As for any build, there is no lock: two reports at the same time of the same
+package get in the way of each other. A profile of the manifest cannot be named
+`timings`, once there are [named profiles](#profiles-and-warnings): the
+directory is taken.
+
 ### Compiler cache
 
 [ccache](https://ccache.dev) speeds up the builds of the sacrist packages. It
@@ -1663,7 +1706,7 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `debug`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
-| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
+| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench`, `build --timings` | The project created by `new` comes with a test and a benchmark that run |
 | 0.4 Transitive | provider, `deps`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |

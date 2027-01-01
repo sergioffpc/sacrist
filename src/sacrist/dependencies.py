@@ -38,6 +38,7 @@ from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import recipes
+from sacrist import timings
 from sacrist import toolchain as toolchain_lib
 
 # CMake's name for the build type of each profile. A library may choose one
@@ -165,6 +166,7 @@ def build(
     project: pathlib.Path,
     locked: bool,
     verbose: bool,
+    recording: timings.Recording,
     purpose: package_lib.Purpose | None = None,
 ) -> Packages:
     """Clones and builds the dependencies of a package.
@@ -192,6 +194,7 @@ def build(
             left it. The user is not told again of the builds that it uses.
         locked: Whether to fail if the lockfile needs to change.
         verbose: Whether to show the commands and their output.
+        recording: What took how long is added to it.
         purpose: What is built besides the library and the binaries, if
             anything.
 
@@ -215,14 +218,15 @@ def build(
     git_environment = git_lib.without_repository(toolchain.environment)
 
     def find_sources(dependency: package_lib.Dependency) -> pathlib.Path:
-        return _sources(
-            dependency,
-            lockfile.commit(dependency),
-            package.root,
-            directory / "git",
-            git_environment,
-            verbose,
-        )
+        with recording.sources(dependency.name):
+            return _sources(
+                dependency,
+                lockfile.commit(dependency),
+                package.root,
+                directory / "git",
+                git_environment,
+                verbose,
+            )
 
     needed = package.dependencies_for(purpose)
     sources = {each.name: find_sources(each) for each in needed}
@@ -254,6 +258,7 @@ def build(
     )
     packages = {}
     for dependency in needed:
+        start = recording.now()
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
@@ -265,6 +270,7 @@ def build(
             environment,
             verbose,
         )
+        recording.add_dependency(dependency.name, start, reused)
         if reused and not all(
             _paths(path) in used for path in packages[dependency.name].values()
         ):

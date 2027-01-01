@@ -51,6 +51,7 @@ Options:
 
 Compilation Options:
   -r, --release  Build in the release profile, with optimizations
+      --timings  Output a build timing report at the end of the build
 
 Manifest Options:
       --locked  Assert that `sacrist.lock` will remain unchanged
