@@ -52,9 +52,9 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
 - The C compiler is only looked for when the package has a `.c` source or a
-  dependency, which may have one, or `CC` is set. A wrong `CC` is an error even
-  when nothing is compiled as C.
-- git is only looked for when the package has a dependency.
+  dependency to build, which may have one, or `CC` is set. A wrong `CC` is an
+  error even when nothing is compiled as C.
+- git is only looked for when the package has a dependency or a dev-dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
 - A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
@@ -74,7 +74,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   for ccache to report at each build, in its own words, and is not remembered
   as a ccache that cannot be used.
 - libc++ is checked for a package with the strict preset that has C++, or a
-  dependency, to compile with it. Clang has to compile and link a program that
+  dependency to build, to compile with it. Clang has to compile and link a program that
   includes `<version>`, which takes the headers, `libc++` and `libc++abi`.
   Without the preset nothing is checked, even with `stdlib = "libc++"`: what is
   missing is left for the compiler to report. The error of the check quotes the
@@ -341,6 +341,8 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
   - `commit` is the whole hash of the commit, in lowercase: 40 digits, or 64 in
     a repository with SHA-256. With a `rev`, it starts with the digits of the
     `rev`.
+- The dev-dependencies are there too, and nothing says which ones they are: to
+  move one to the other table of the manifest does not change the file.
 - A file that breaks these rules is an error, and sacrist does not repair it: it
   may be half of a merge. The error says to restore it or to delete it.
 
@@ -357,11 +359,11 @@ How a build uses it:
   then the commit by its hash: when a branch is rewritten, its old commits are
   in no branch, and many servers still have them. A commit that is not found is
   an error, and never replaced by another.
-- The file is written once every dependency is resolved and checked out, and
-  before any is built: a library that does not build is locked too. It is
-  written under another name and then renamed, so that an interrupted build
-  leaves the old one or the new one. If it is a symbolic link, that is done to
-  the file that it points to, and the link stays.
+- The file is written once every dependency is resolved and those to build are
+  checked out, and before any is built: a library that does not build is locked
+  too. It is written under another name and then renamed, so that an interrupted
+  build leaves the old one or the new one. If it is a symbolic link, that is
+  done to the file that it points to, and the link stays.
 - It is only written if an entry changes. Its comments, the order of its entries
   and the ends of its lines are no reason to write it, and are lost when it is
   written.
@@ -386,6 +388,13 @@ recipe in the whole graph.
 
 ### Linking
 
+- `find_package` looks for the name of the dependency, or for each of the names
+  in `provides`: a list with at least one and none repeated. The library has to
+  install all of them, and the error lists those that it does install.
+- No two dependencies provide the same name, and none provides the name of
+  another. `provides` does not change the default target.
+- A library with a [recipe](#recipes) takes no `provides`: sacrist makes its
+  CMake package, with the name of the dependency.
 - By default, `<name>::<name>` is linked. `targets` replaces that rule: it is a
   list of names, with at least one and none repeated. A name has only the
   characters that CMake takes in the name of a target, and does not start with
@@ -411,8 +420,9 @@ recipe in the whole graph.
   every target that it finds: a CMake package may define one that is not
   imported, also through `add_subdirectory`, or one exported with
   `EXPORT_NO_SYSTEM`.
-- The library of the package and each of its binaries are linked to every
-  dependency. A library with no sources is not: whatever uses its headers is.
+- The library of the package and each of its binaries are linked to all of
+  `[dependencies]`. A library with no sources is not: whatever uses its headers
+  is. None of them is linked to a [dev-dependency](#tests-and-benchmarks).
 
 ### Isolated builds
 
@@ -1506,7 +1516,15 @@ before C++20 does not have.
 
 - GoogleTest and Google Benchmark are ordinary `[dev-dependencies]`, written by
   `sacrist new`. Nothing is bundled with the tool.
-- `for` limits a dev-dependency to `test` or `bench`.
+- `[dev-dependencies]` has the keys of `[dependencies]`, and `for`, which limits
+  a dev-dependency to `test` or `bench`. Without it, it is for both.
+- The library and the binaries of the package are not linked to a
+  dev-dependency, and `build` and `run` do not build it. Both do lock it, and
+  clone it if the lockfile does not have its commit: the lockfile is then the
+  same whatever command wrote it, and `--locked` has one meaning.
+- Tests and benchmarks are linked to `[dependencies]` too. So a library that is
+  in both tables is an error: it has one revision, and the second entry could
+  only differ in `targets`.
 - All `src/**/*_test.cpp` form one binary per package, with access to the private
   headers. The tests in `tests/` only see `include/`.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
@@ -1584,8 +1602,8 @@ binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache
 | Prototype | Hand-written CMake: abseil, re2, googletest and fuzztest in isolated builds, with a provider. Thrown away afterwards | A target in fuzzing mode finds a planted bug |
 | 0.1 Base | Manifest, lib, bin, `debug`, `release`, `[lints]`, `new`, `build`, `run` | `sacrist new hello` and `sacrist run` work |
 | 0.2 Dependencies | git, lockfile, cache, ccache, recipes, `targets` | A project with fmt and stb builds, and a second one reuses the cache. A second worktree gets ccache hits |
-| 0.3 Tests | `[dev-dependencies]`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
-| 0.4 Transitive | provider, `deps`, `provides`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
+| 0.3 Tests | `[dev-dependencies]`, `provides`, `test`, `bench` | The project created by `new` comes with a test and a benchmark that run |
+| 0.4 Transitive | provider, `deps`, `options`, `system`, `add`, `remove` | spdlog uses the project's fmt and curl uses the system's OpenSSL |
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
 | 0.7 Fuzz | `sacrist-fuzz` | A target finds a planted bug |
