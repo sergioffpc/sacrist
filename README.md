@@ -213,6 +213,9 @@ the package is created without a repository, and a warning says why.
 | `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
+| `sacrist clean` | Deletes the `build/` directory of the package |
+| `sacrist cache` | Shows the space that the [clones and the builds](#the-cache) of dependencies take |
+| `sacrist cache --prune 30d` | Deletes those that were not used for 30 days |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
 The options of sacrist come before the first argument of the program, and
@@ -220,9 +223,16 @@ whatever comes after it is for the program. `--verbose` and `--locked` may come
 before the command too, as in `sacrist -v build`. The name of an option cannot
 be cut: `--rel` is an error.
 
-`build` and `run` work from the package root and from any directory below it.
+`build`, `run` and `clean` work from the package root and from any directory
+below it.
 `run` returns the exit code of the program. A command that fails prints lines
 that start with `error:` and returns a status that is not zero.
+
+`sacrist clean` deletes `build/` and nothing else: the dependencies stay in
+[the cache](#the-cache), and the `compile_commands.json` link stays for the next
+build, which fills `build/` again. It follows no link, so if `build` itself is
+one, the link goes and what it points to stays. As for a build, a mistake in
+`sacrist.toml` is an error.
 
 #### The commands of a build
 
@@ -429,7 +439,7 @@ together: `sacrist run --release --bin client`.
 
 The `[dependencies]` table of `sacrist.toml` names the libraries that the
 package uses. Each one comes from a git repository, and `tag`, `rev` or
-`branch` says which commit:
+`branch` may say which commit:
 
 ```toml
 [dependencies]
@@ -448,17 +458,22 @@ library and the binaries of the package.
 
 - `git` is whatever `git clone` takes, with the credentials that git has. A
   path of the machine may be relative to the package root.
-- One of these is needed, and only one:
+- With `git` alone, the dependency is the default branch of the repository,
+  whatever its name is. In a repository of the machine, that is what is checked
+  out there. The first build uses its last commit, and the builds after it that
+  same one: see [the lockfile](#the-lockfile).
+- To choose something else, set one of these, and only one:
   - `tag` is the name of a tag.
   - `rev` is the hash of a commit, whole or cut to at least 7 digits. The commit
     has to be in the history of a branch or of a tag. The hash of an annotated
     tag is not that of its commit, and is an error.
   - `branch` is the name of a branch. The first build uses its last commit, and
-    the builds after it that same one: see [the lockfile](#the-lockfile).
+    the builds after it that same one, as with the default branch.
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
   target `fmt::fmt`. A library that installs no CMake package with that name
-  needs a recipe, which sacrist does not support yet: for now it is an error.
+  needs a recipe: see
+  [Libraries without a CMake package](#libraries-without-a-cmake-package).
 - `targets` names the CMake targets to link, in place of that one. See
   [Choosing the targets](#choosing-the-targets).
 - The headers of a dependency are system headers: they give no warnings,
@@ -492,6 +507,89 @@ A target that the CMake package of the library brings from elsewhere, such as
 a target of a dependency that comes before this one in the manifest, but not
 of one that comes after it.
 
+#### Libraries without a CMake package
+
+Some libraries, such as [stb](https://github.com/nothings/stb), do not use
+CMake, and others install no CMake package. For one of them, write a recipe:
+the file `cmake/<name>.cmake` in the package, with the name of the dependency,
+which defines the targets of the library in CMake. It needs no `install()`.
+
+```toml
+[dependencies]
+stb = { git = "https://github.com/nothings/stb", rev = "21866938dc8288aec83f31bb02e655a0d3847cd7" }
+```
+
+```cmake
+# cmake/stb.cmake
+add_library(stb ${CMAKE_CURRENT_LIST_DIR}/stb/stb.c)
+target_include_directories(stb PUBLIC ${stb_SOURCE_DIR})
+```
+
+```c
+/* cmake/stb/stb.c */
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+```
+
+The package can then include `stb_image.h`. Without a recipe, the error says
+which file to write:
+
+```
+error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: write the CMake code that defines its targets in cmake/stb.cmake
+```
+
+- `<name>_SOURCE_DIR` is the directory with the sources of the library.
+- Any other file that the recipe needs goes in `cmake/<name>/`, which is
+  `${CMAKE_CURRENT_LIST_DIR}/<name>` in the recipe. sacrist builds from a copy
+  of the recipe and of that directory: a recipe cannot use other files of the
+  package, and the messages of CMake and of the compiler name the copy. Hidden
+  files and directories, names that end with `~` and `__pycache__` are left
+  out: a recipe cannot use them, and a change in them builds nothing again.
+- Each library that the recipe defines is a target `<name>::<target>` for the
+  package, such as `stb::stb`, and [`targets`](#choosing-the-targets) chooses
+  among them. Only these libraries are built, with what they need. Plugins,
+  which are `MODULE` libraries, and programs are left out.
+- A header that a custom target generates needs an `add_dependencies` from the
+  library to that target, or it is not generated.
+- To give a target another name for the package, set its `EXPORT_NAME`. An
+  `ALIAS` is not exported, and cannot do that.
+  `sacrist_list_targets(<variable>)` sets a variable to the list of the
+  libraries defined so far. With it, a recipe takes the prefix off the targets
+  of a library that has a `CMakeLists.txt`:
+
+  ```cmake
+  # cmake/shapes.cmake: shapes_circle becomes shapes::circle
+  add_subdirectory(${shapes_SOURCE_DIR} upstream)
+  sacrist_list_targets(targets)
+  foreach(target IN LISTS targets)
+    string(REGEX REPLACE "^shapes_(.*)" "\\1" name ${target})
+    set_target_properties(${target} PROPERTIES EXPORT_NAME ${name})
+  endforeach()
+  ```
+
+- A library with a recipe is used through it, even if the library installs a
+  CMake package.
+- sacrist writes the CMake package. A recipe can write its config file instead,
+  `<name>-config.cmake` in the directory `<name>_PACKAGE_DIR`, where the targets
+  are in `<name>-targets.cmake`. It has to do so when a target links to one that
+  `find_package` brought, which the package has to find too:
+
+  ```cmake
+  # cmake/sqlite3.cmake
+  find_package(Threads REQUIRED)
+  add_library(sqlite3 ${sqlite3_SOURCE_DIR}/sqlite3.c)
+  target_include_directories(sqlite3 PUBLIC ${sqlite3_SOURCE_DIR})
+  target_link_libraries(sqlite3 PRIVATE Threads::Threads)
+  file(WRITE ${sqlite3_PACKAGE_DIR}/sqlite3-config.cmake [[
+  include(CMakeFindDependencyMacro)
+  find_dependency(Threads)
+  include(${CMAKE_CURRENT_LIST_DIR}/sqlite3-targets.cmake)
+  ]])
+  ```
+
+After a change to the recipe, or to a file in `cmake/<name>/`, the next build
+builds the library again. Two projects with the same recipe share the build.
+
 #### How a library is built
 
 Each library is built by itself, apart from the package, with CMake and Ninja.
@@ -500,7 +598,9 @@ of [the profile](#profiles) from the package, and the C++ standard too, unless
 it sets its own. It does not get the warnings of `[lints]`, and it may use
 exceptions and RTTI. It is a static library, with position-independent code.
 Only what the library installs is built, so its tests and examples are not. The
-output of its build is only shown when it fails.
+output of its build is only shown when it fails. A library with a
+[recipe](#libraries-without-a-cmake-package) is built in the same way, except
+that nothing is installed.
 
 The libraries of a package with the [strict preset](#strict-preset) are hardened
 as the package is. In the `debug` profile, a library that does something that
@@ -525,7 +625,7 @@ The clones and the builds are kept in `~/.sacrist`, outside the package:
 | Directory | What it holds |
 | --- | --- |
 | `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
-| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library. A package with the strict preset and one without it do not share a build |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library. A package with the strict preset and one without it do not share a build |
 
 `SACRIST_HOME` names another directory in its place. It may be relative to the
 directory sacrist is started in. Its file system needs to have locks, which
@@ -537,6 +637,35 @@ A library that was built is not looked at again. If it used something that it
 found on the machine and that has changed since, delete its directory in
 `~/.sacrist/build`, while no sacrist is running, to have it built again.
 
+#### The cache
+
+`~/.sacrist` only grows by itself. `sacrist cache` shows the space that it takes
+on the disk, from any directory:
+
+```
+/home/me/.sacrist:
+  2 clones  41.3MiB
+  5 builds  118.0MiB
+  total     159.3MiB
+```
+
+A build shares the files of the history of the library with its clone. They
+count once, with the clones.
+
+`sacrist cache --prune 30d` deletes each clone and each build that no build of a
+package used in the last 30 days, and says how much space the disk got back. The
+age is a whole number of hours, days or weeks, as in `12h`, `30d` or `4w`. With
+`0d`, everything goes. What a running sacrist uses is left alone, whatever its
+age, so the command is safe at any moment. What is missing later is cloned and
+built again.
+
+- What an interrupted clone left behind goes too, once nothing was written to it
+  for that long.
+- A clone or a build from a version of sacrist that did not record its use counts
+  as used when something in it was last written.
+- Neither `sacrist cache` nor `sacrist clean` touches the cache of
+  [ccache](#compiler-cache).
+
 #### The lockfile
 
 The first build writes `sacrist.lock`, beside `sacrist.toml`, with the exact
@@ -546,12 +675,13 @@ has moved. A build that changes nothing in the file does not write it, and a
 commit that is already in `~/.sacrist` is used without reaching its repository.
 
 - After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
-  `sacrist.toml`, the next build finds the commit of that dependency again and
-  leaves the others as they are. A dependency that is added or removed is added
-  to the file or removed from it.
+  `sacrist.toml`, or after one of them is added or taken out, the next build
+  finds the commit of that dependency again and leaves the others as they are. A
+  dependency that is added or removed is added to the file or removed from it.
 - To move a dependency to the last commit of its branch, delete its
   `[[package]]` from `sacrist.lock` and build. Delete the file to do it for all
-  of them. A tag that was cloned on this machine stays where it was.
+  of them. With `git` alone, that is the branch that is the default one by then.
+  A tag that was cloned on this machine stays where it was.
 - With `--locked`, `sacrist build` and `sacrist run` fail if the file needs to
   change, before anything is cloned, and say what would change. Use it in
   continuous integration, where nobody commits the new file:
@@ -577,7 +707,7 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
 | `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
 | `[[package]]` | array of tables | One for each dependency, sorted by name |
 | `name` | string | The name of the dependency |
-| `source` | table | `git` and one of `tag`, `rev` and `branch`, as `sacrist.toml` has them |
+| `source` | table | `git` and, if there is one, the `tag`, `rev` or `branch`, as `sacrist.toml` has them |
 | `commit` | string | The whole hash of the commit, in lowercase |
 
 A file with anything else in it, such as the marks of a merge conflict, is an
@@ -881,7 +1011,7 @@ all the tables and keys that it takes:
 | `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
-| `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | one is required | The tag, the hash of the commit or the branch to build |
+| `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |
 | `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
 
 `[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:

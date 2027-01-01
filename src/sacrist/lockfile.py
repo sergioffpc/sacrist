@@ -11,7 +11,8 @@
 
 There is one `[[package]]` for each dependency, sorted by name. `source` is
 what the manifest asked for, as it is there: an entry whose source is no
-longer that of the manifest does not count.
+longer that of the manifest does not count. It has `git` alone for the default
+branch of the repository.
 """
 
 from collections.abc import Mapping, Sequence
@@ -80,20 +81,19 @@ class _Source:
 
     Attributes:
         git: The URL or the path of the repository, as the manifest has it.
-        kind: What `reference` is.
+        kind: What `reference` is, or None for the default branch.
         reference: The tag, the hash or the branch, as the manifest has it.
+            Empty for the default branch.
     """
 
     git: str
-    kind: package_lib.ReferenceKind
+    kind: package_lib.ReferenceKind | None
     reference: str
 
     def __str__(self) -> str:
         """Returns the source as a message shows it."""
-        return (
-            f"the {self.kind.value} {manifest_lib.show(self.reference)} of "
-            f"{manifest_lib.show(self.git)}"
-        )
+        reference = package_lib.show_reference(self.kind, self.reference)
+        return f"{reference} of {manifest_lib.show(self.git)}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -269,17 +269,18 @@ def _entries(values: dict[str, Any], problems: list[str]) -> dict[str, _Entry]:
             for kind in package_lib.ReferenceKind
             if (reference := source.get(kind.value)) is not None
         ]
-        if len(given) != 1:
+        kind, reference = given[0] if given else (None, "")
+        if len(given) > 1:
             problems.append(
-                f"{source.where}: it must have one of tag, rev and branch"
+                f"{source.where}: only one of tag, rev and branch may be set"
             )
         elif name in entries:
             table.report(
                 "name", f"is {manifest_lib.show(name)}, which another one has"
             )
         elif None not in (name, commit, git):
-            entry = _Entry(_Source(git, *given[0]), commit)
-            if not package_lib.is_commit_of(*given[0], commit):
+            entry = _Entry(_Source(git, kind, reference), commit)
+            if not package_lib.is_commit_of(kind, reference, commit):
                 table.report(
                     "commit",
                     f"is {manifest_lib.show(commit)}, which is not the rev of "
@@ -316,13 +317,14 @@ def _toml(entries: Mapping[str, _Entry]) -> str:
     lines = [f"version = {_VERSION}"]
     for name, entry in sorted(entries.items()):
         source = entry.source
-        git = f"git = {_quoted(source.git)}"
-        reference = f"{source.kind.value} = {_quoted(source.reference)}"
+        keys = [f"git = {_quoted(source.git)}"]
+        if source.kind is not None:
+            keys.append(f"{source.kind.value} = {_quoted(source.reference)}")
         lines += [
             "",
             "[[package]]",
             f"name = {_quoted(name)}",
-            f"source = {{ {git}, {reference} }}",
+            f"source = {{ {', '.join(keys)} }}",
             f"commit = {_quoted(entry.commit)}",
         ]
     return "".join(f"{line}\n" for line in lines)

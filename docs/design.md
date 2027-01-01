@@ -159,7 +159,7 @@ my-project/
 │   └── bin/               # more binaries
 ├── tests/                 # integration tests
 ├── bench/
-├── cmake/                 # recipes: <dependency>.cmake
+├── cmake/                 # recipes: <dependency>.cmake and <dependency>/
 └── build/                 # generated, not in git
 ```
 
@@ -287,16 +287,23 @@ A mistake in the manifest is an error before CMake runs:
 
 ### Sources and versions
 
-- The sources are `git` (with `tag`, `rev` or `branch`), `path` and `system`.
-- A `git` dependency has exactly one of `tag`, `rev` and `branch`. `rev` is the
+- The sources are `git` (alone, or with `tag`, `rev` or `branch`), `path` and
+  `system`.
+- A `git` dependency has at most one of `tag`, `rev` and `branch`. `rev` is the
   hash of a commit, which may be cut to 7 digits. The hash of an annotated tag
   is an error that gives the hash of its commit, and so is the name of a branch
   or a tag that could be a hash.
+- With none of them, it is the default branch of the repository: the one that
+  the `HEAD` of the repository points to. It is asked of the repository each
+  time that the dependency is resolved, and never of the clone, so that a
+  repository can choose another one. A detached `HEAD`, which a local repository
+  may have, is used as it is, as `git clone` does. A `HEAD` that points to no
+  commit, as in an empty repository, is an error.
 - A `git` that is a path may be relative to the root of the package.
 - A tag or a commit that the clone has is not looked for again. A tag in the
   clone is never moved. For a commit that the clone does not have, the branches
   and the tags of the repository are fetched, and these tags are kept apart. A
-  branch that is not locked is fetched.
+  branch that is not locked is fetched, the default one included.
 - There is no semver. [The lockfile](#the-lockfile) keeps the exact commit, and
   only the root's lockfile counts.
 - `sacrist update [name]` resolves again what the manifest says. A tag that has
@@ -327,9 +334,10 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
 - There is one `[[package]]` for each dependency, sorted by name, with these
   three keys and no other:
   - `name` is the name of the dependency. No two entries have the same.
-  - `source` is a table with `git` and one of `tag`, `rev` and `branch`, just as
-    the manifest has them. A relative path stays relative, so the file does not
-    depend on the machine.
+  - `source` is a table with `git` and, if the manifest has one of them, `tag`,
+    `rev` or `branch`, just as they are there. `git` alone is the default
+    branch, whose name is not kept. A relative path stays relative, so the file
+    does not depend on the machine.
   - `commit` is the whole hash of the commit, in lowercase: 40 digits, or 64 in
     a repository with SHA-256. With a `rev`, it starts with the digits of the
     `rev`.
@@ -411,7 +419,8 @@ recipe in the whole graph.
 CMake configures each third-party library as a project of its own, builds it
 and installs it in the [cache](#cache), once for every project. The generated
 project gets its CMake package with `find_package`, from the directory where it
-was installed and nowhere else.
+was installed and nowhere else. A library with a [recipe](#recipes) is not
+installed: its CMake package is in its build directory.
 
 - The library gets what the whole graph has to share: the compilers, `cxx`,
   `-stdlib`, the flags of the profile and the macros of
@@ -473,7 +482,8 @@ Every configure step runs with a sacrist dependency provider:
   false `<name>_FOUND` from a provider and searches the machine, so the provider
   writes a config file that says "not found" in
   `CMAKE_FIND_PACKAGE_REDIRECTS_DIR`, and removes it before the next request.
-- `Threads` is always allowed and does not have to be declared. It is part of the
+- `Threads` is always allowed and does not have to be declared in `deps`. A
+  [recipe](#recipes) still has to ask CMake for it, for now. It is part of the
   toolchain, and without it GoogleTest builds without thread support, with only a
   CMake warning, while its headers still claim to have it. Every other CMake
   module, such as `OpenSSL`, has to be declared.
@@ -509,21 +519,52 @@ add_library(stb::stb ALIAS stb)
    the build directory in the cache.
 2. Without a recipe, if the library installs a CMake package, that installation
    is used.
-3. With neither, it is an error that asks for a recipe.
+3. With neither, it is an error that asks for a recipe and names the file to
+   write.
 
 sacrist generates a CMake project around the recipe:
 
 - Its name is not the package's, because `project(<name>)` would replace
-  `<name>_SOURCE_DIR`, which the recipe uses.
+  `<name>_SOURCE_DIR`, which the recipe uses. That variable is the copy of the
+  sources of this build, which the recipe may write to.
+- It is configured as any [isolated build](#isolated-builds) is, with the same
+  flags and the same environment.
+- It has a copy of the recipe and of `cmake/<name>/`, at the same paths from its
+  root. The build is shared, so it cannot depend on the files of one project:
+  they may change or go away.
+- What an editor or Python leaves in `cmake/<name>/` is neither in the copy nor
+  in the key: names that start with a dot, names that end with `~` and
+  `__pycache__`. Anything else that is not a regular file, such as a named
+  pipe, is an error.
 - It calls `find_package` for each of the library's `deps` before it includes the
   recipe, and the `<name>-config.cmake` it writes calls `find_dependency` for the
   same ones. Both use the CMake name of the package, as given in `provides`.
-- It gives the recipe a function that lists the targets defined so far. A recipe
+- It gives the recipe a function, `sacrist_list_targets(<variable>)`, that lists
+  the targets defined so far, also in the directories that were added. A recipe
   whose targets already have a prefix, such as `fuzztest_domain`, uses it to set
   their `EXPORT_NAME`. sacrist does not guess prefixes.
 
+The targets that it lists and exports are the libraries, but for the `MODULE`
+ones, which cannot be linked. Only they are built, with what they need: with
+`add_subdirectory`, a recipe may bring the tests of the library too. Two targets
+that would be exported with the same name are an error when the recipe is
+configured.
+
 A recipe may write `<name>-config.cmake` itself, for example for libraries
-without CMake. Auxiliary files go in `cmake/<name>/`.
+without CMake. It goes in the directory `<name>_PACKAGE_DIR`, and can include
+`<name>-targets.cmake`, which sacrist writes there. The name may also be
+`<name>Config.cmake` or have `<name>` in lowercase: those are the ones that
+`find_package` looks for. The directory is `sacrist-package/` in the build
+directory, and sacrist looks nowhere else: a library may write a CMake package
+of its own in `CMAKE_BINARY_DIR`, and would win over the recipe there.
+Auxiliary files go in `cmake/<name>/`.
+
+Today a recipe has to ask by itself for what its targets link to, `Threads`
+included: with `find_package` in the recipe, and with `find_dependency` in a
+config file that it writes. How that becomes automatic is decided with
+[`deps`](#transitive-dependencies).
+
+A recipe that has no library to export and writes no config file is an error.
 
 The root's recipe wins. Without one, the recipe of the packages that declare the
 dependency is used, and recipes that differ are an error. Workspace members have
@@ -541,15 +582,17 @@ warning.
 - A clone and the sources of a commit are made in a temporary directory beside
   their place and then renamed, so what is there is complete.
 - `build/<name>-<hash>/` has the copy of the sources in `source/`, the CMake
-  build directory in `build/` and what the library installs in `install/`. For a
-  strict package, `hardening/` has the files that
-  [harden it](#the-dependencies-of-a-strict-package). The hash is that of the
-  [key](#the-key).
+  build directory in `build/` and what the library installs in `install/`. With
+  a [recipe](#recipes), the generated project is in `recipe/`, and there is no
+  `install/`: the library is used from `build/`, and its CMake package is in
+  `build/sacrist-package/`. For a strict package, `hardening/` has the files that
+  [harden the library](#the-dependencies-of-a-strict-package). The hash is that
+  of the [key](#the-key).
 - A build is only valid once its final marker, the empty file `complete`, is
-  written, and while `install/` is there. What is found without them is
-  deleted, and the library is built from nothing. The marker covers a process
-  that stops halfway, not a machine that loses power: nothing is flushed to the
-  disk before it.
+  written, and while `install/`, or `build/sacrist-package/` with a recipe, is
+  there. What is found without them is deleted, and the library is built from
+  nothing. The marker covers a process that stops halfway, not a machine that
+  loses power: nothing is flushed to the disk before it.
 - sacrist says `building <name>` when it builds a library, and `reusing the
   build of <name>` when a project gets a build that it did not have: that of
   another project, or its own after its `build/` was deleted. The generated
@@ -557,7 +600,8 @@ warning.
   is nothing to say.
 - Entries contain absolute paths and cannot be moved.
 - `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
-  what is unused. `sacrist clean` only cleans the project's `build/`.
+  what is unused: see [Pruning](#pruning). `sacrist clean` only cleans the
+  project's `build/`.
 
 #### The key
 
@@ -566,6 +610,7 @@ warning.
 | What | How |
 | --- | --- |
 | Commit | The directory of the sources, whose path has the hash of the URL and that of the commit. The same commit from another URL is another build |
+| Recipe | The content of each file of the generated project, and whether it can be run, by its path in it: that is `cmake/<name>.cmake`, what `cmake/<name>/` has, but for what an editor leaves there, and the code that sacrist puts around them. Where the package is does not count, so two projects with the same recipe share the build |
 | Profile, standard, `stdlib`, `hardening` | What CMake is given to configure the library |
 | [Hardening of the strict preset](#the-dependencies-of-a-strict-package) | The content of the files in `hardening/`: the flags, and the list of what the sanitizers ignore. No path is in them, so strict projects share their builds |
 | Clang, for C++ and for C | The path, size and modification time of its file, what `--version` prints, with the version and the target, and the content of each configuration file that it names there. The file alone is not enough: it may be a script, and a configuration file may give any flag |
@@ -573,8 +618,8 @@ warning.
 | Version of the standard library | The macros that Clang has after `#include <version>`. It can be updated without the compiler |
 | Environment | The variables below |
 
-The recipe, the options and the keys of the dependencies of a dependency join
-the key when they exist. The compilers are asked at every build of a package
+The options and the keys of the dependencies of a dependency join the key when
+they exist. The compilers are asked at every build of a package
 with dependencies, which takes some 20 ms.
 
 The key does not cover:
@@ -681,6 +726,73 @@ A process may have opened `lock` before it was deleted. So, once it has the
 lock, it checks that the file in the entry is still the one it locked, and
 starts over if not: two processes never hold locks on two files for the same
 entry.
+
+#### Pruning
+
+`sacrist cache --prune <age>` deletes each entry that was last used that long
+ago or more, in the order above.
+
+- An age is a whole number with a unit: `h`, `d` or `w`. There are no minutes,
+  which are of no use here, because `m` could be months. `0d` is everything that
+  is not in use.
+- An entry is deleted whole or not at all. The commits of a clone have no age of
+  their own.
+- An entry from before the locks has no `lock`. It counts as used when something
+  in it was last written, which is the least that is known. If it stays, it gets
+  no lock, which would make it a new one. If it goes, its new lock first gets the
+  old time, for when the deletion is interrupted.
+- A build without `complete` has a lock, and goes at its age like any other.
+- What has a name that starts with a dot, in an entry that stays, is the leftover
+  of a clone or of a deletion that was interrupted. It goes when nothing in it
+  was written for that long, with `change.lock`, and with `lock` shared. That does
+  not count as a use.
+- A use that is still to come, by another clock, counts as now.
+- `SACRIST_HOME` may name a directory that has a `build/` of something else. So
+  a directory is only counted or deleted if it has the name of an entry,
+  `<name>-<hash>`, is not a link, and has something that only an entry has:
+  - the file `lock`;
+  - in `git/`, from before the locks, the bare repository in `repository/`, or
+    the `.repository.*` of a clone that was not finished;
+  - in `build/`, from before the locks, `build/.cmake/api/v1/query/codemodel-v2`,
+    which sacrist writes before CMake runs.
+- An empty directory is therefore no entry, and one is left when a deletion is
+  interrupted at its last step. The next build of that library uses it.
+- A directory of a library may be read-only. It gets the permission to write
+  before it is deleted.
+- An entry that cannot be deleted is a warning, the others are deleted, and the
+  command fails at the end. What was freed of it until then counts.
+- A build starts by deleting what such an entry still has, in the same way. What
+  still cannot be deleted only loses its name, and is in the way of nothing.
+
+Sizes are those of the blocks on the disk, directories included, as du counts
+them. The history in `source/` of a build is hard links to the files of the
+clone, and so is that of the sources of each commit:
+
+- `sacrist cache` counts a file once, with the clones if it is in both, so that
+  the lines add up to the total.
+- What was freed has only the files whose last name was deleted. Pruning a clone
+  whose builds stay therefore frees less than its line shows.
+
+A home that does not exist is an empty cache, and the command does not create it.
+Anything else in the place of the home, of `git/` or of `build/`, such as a file
+or a link to nothing, is an error, before anything is deleted.
+
+#### `sacrist clean`
+
+It deletes `build/` in the root of the package, found as `sacrist build` finds
+it, and says how many files went and the space that they took.
+
+- It reads the manifest as a build does, and a mistake there is an error before
+  anything is deleted.
+- `compile_commands.json` stays, as a link to nothing. The next build needs the
+  same link, and there is nothing for clangd to read until then.
+- No link is followed. If `build` is a link, only the link goes, with a warning.
+  If it is a file, sacrist did not make it, and it is an error. If a link takes
+  the place of `build/` during the deletion, which is checked before each thing
+  in it is deleted, the command stops with an error.
+- Each directory in `build/` loses its name before its files, as in the cache: a
+  build would take a CMake directory that lacks files for one that is configured.
+- There is no lock in `build/`: a build that runs at the same time may fail.
 
 ### Compiler cache
 

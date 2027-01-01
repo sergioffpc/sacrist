@@ -71,7 +71,8 @@ _BIN_KEYS = {
 class ReferenceKind(enum.Enum):
     """What says which commit of a dependency to build.
 
-    The value is its key in the manifest. A dependency has one of them.
+    The value is its key in the manifest. A dependency has one of them, or
+    none for the default branch of its repository.
     """
 
     TAG = "tag"
@@ -117,15 +118,17 @@ class Dependency:
         name: The name of the dependency, which is that of its CMake
             package.
         git: The URL or the path of its repository, as the manifest has it.
-        kind: What `reference` is.
+        kind: What `reference` is, or None for the default branch of the
+            repository, which the repository chooses.
         reference: The tag, the hash of the commit or the branch to build.
+            Empty for the default branch.
         chosen_targets: The CMake targets that the manifest names. Empty
             when it names none.
     """
 
     name: str
     git: str
-    kind: ReferenceKind
+    kind: ReferenceKind | None
     reference: str
     chosen_targets: tuple[str, ...] = ()
 
@@ -204,11 +207,25 @@ def is_name(name: str) -> bool:
     return _NAME.fullmatch(name) is not None
 
 
-def is_commit_of(kind: ReferenceKind, reference: str, commit: str) -> bool:
+def show_reference(kind: ReferenceKind | None, reference: str) -> str:
+    """Returns a reference as a message shows it, such as `the tag "v1"`.
+
+    Args:
+        kind: What the reference is, or None for the default branch.
+        reference: The tag, the hash or the branch.
+    """
+    if kind is None:
+        return "the default branch"
+    return f"the {kind.value} {manifest_lib.show(reference)}"
+
+
+def is_commit_of(
+    kind: ReferenceKind | None, reference: str, commit: str
+) -> bool:
     """Returns whether a reference can be to a commit, going by their text.
 
     Args:
-        kind: What the reference is.
+        kind: What the reference is, or None for the default branch.
         reference: The tag, the hash or the branch.
         commit: The whole hash of the commit, in lowercase.
 
@@ -328,22 +345,20 @@ def _dependencies(
     for name, table in tables.items():
         targets = _targets(table)
         given = [kind for kind in ReferenceKind if table.has(kind.value)]
-        if not given:
-            table.report(
-                "tag", "is missing: one of tag, rev and branch must be set"
-            )
-        elif len(given) > 1:
+        if len(given) > 1:
             others = " and ".join(kind.value for kind in given[1:])
             table.report(
                 given[0].value,
                 f"is set beside {others}: only one of tag, rev and branch "
-                "must be set",
+                "may be set",
             )
         else:
-            git, reference = table.get("git"), table.get(given[0].value)
+            kind = given[0] if given else None
+            reference = table.get(kind.value) if kind else ""
+            git = table.get("git")
             if git is not None and reference is not None:
                 dependencies.append(
-                    Dependency(name, git, given[0], reference, targets)
+                    Dependency(name, git, kind, reference, targets)
                 )
     return tuple(dependencies)
 
