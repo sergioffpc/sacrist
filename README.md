@@ -462,7 +462,8 @@ library and the binaries of the package.
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
   target `fmt::fmt`. A library that installs no CMake package with that name
-  needs a recipe, which sacrist does not support yet: for now it is an error.
+  needs a recipe: see
+  [Libraries without a CMake package](#libraries-without-a-cmake-package).
 - `targets` names the CMake targets to link, in place of that one. See
   [Choosing the targets](#choosing-the-targets).
 - The headers of a dependency are system headers: they give no warnings,
@@ -499,6 +500,89 @@ A target that the CMake package of the library brings from elsewhere, such as
 a target of a dependency that comes before this one in the manifest, but not
 of one that comes after it.
 
+#### Libraries without a CMake package
+
+Some libraries, such as [stb](https://github.com/nothings/stb), do not use
+CMake, and others install no CMake package. For one of them, write a recipe:
+the file `cmake/<name>.cmake` in the package, with the name of the dependency,
+which defines the targets of the library in CMake. It needs no `install()`.
+
+```toml
+[dependencies]
+stb = { git = "https://github.com/nothings/stb", rev = "21866938dc8288aec83f31bb02e655a0d3847cd7" }
+```
+
+```cmake
+# cmake/stb.cmake
+add_library(stb ${CMAKE_CURRENT_LIST_DIR}/stb/stb.c)
+target_include_directories(stb PUBLIC ${stb_SOURCE_DIR})
+```
+
+```c
+/* cmake/stb/stb.c */
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+```
+
+The package can then include `stb_image.h`. Without a recipe, the error says
+which file to write:
+
+```
+error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: write the CMake code that defines its targets in cmake/stb.cmake
+```
+
+- `<name>_SOURCE_DIR` is the directory with the sources of the library.
+- Any other file that the recipe needs goes in `cmake/<name>/`, which is
+  `${CMAKE_CURRENT_LIST_DIR}/<name>` in the recipe. sacrist builds from a copy
+  of the recipe and of that directory: a recipe cannot use other files of the
+  package, and the messages of CMake and of the compiler name the copy. Hidden
+  files and directories, names that end with `~` and `__pycache__` are left
+  out: a recipe cannot use them, and a change in them builds nothing again.
+- Each library that the recipe defines is a target `<name>::<target>` for the
+  package, such as `stb::stb`, and [`targets`](#choosing-the-targets) chooses
+  among them. Only these libraries are built, with what they need. Plugins,
+  which are `MODULE` libraries, and programs are left out.
+- A header that a custom target generates needs an `add_dependencies` from the
+  library to that target, or it is not generated.
+- To give a target another name for the package, set its `EXPORT_NAME`. An
+  `ALIAS` is not exported, and cannot do that.
+  `sacrist_list_targets(<variable>)` sets a variable to the list of the
+  libraries defined so far. With it, a recipe takes the prefix off the targets
+  of a library that has a `CMakeLists.txt`:
+
+  ```cmake
+  # cmake/shapes.cmake: shapes_circle becomes shapes::circle
+  add_subdirectory(${shapes_SOURCE_DIR} upstream)
+  sacrist_list_targets(targets)
+  foreach(target IN LISTS targets)
+    string(REGEX REPLACE "^shapes_(.*)" "\\1" name ${target})
+    set_target_properties(${target} PROPERTIES EXPORT_NAME ${name})
+  endforeach()
+  ```
+
+- A library with a recipe is used through it, even if the library installs a
+  CMake package.
+- sacrist writes the CMake package. A recipe can write its config file instead,
+  `<name>-config.cmake` in the directory `<name>_PACKAGE_DIR`, where the targets
+  are in `<name>-targets.cmake`. It has to do so when a target links to one that
+  `find_package` brought, which the package has to find too:
+
+  ```cmake
+  # cmake/sqlite3.cmake
+  find_package(Threads REQUIRED)
+  add_library(sqlite3 ${sqlite3_SOURCE_DIR}/sqlite3.c)
+  target_include_directories(sqlite3 PUBLIC ${sqlite3_SOURCE_DIR})
+  target_link_libraries(sqlite3 PRIVATE Threads::Threads)
+  file(WRITE ${sqlite3_PACKAGE_DIR}/sqlite3-config.cmake [[
+  include(CMakeFindDependencyMacro)
+  find_dependency(Threads)
+  include(${CMAKE_CURRENT_LIST_DIR}/sqlite3-targets.cmake)
+  ]])
+  ```
+
+After a change to the recipe, or to a file in `cmake/<name>/`, the next build
+builds the library again. Two projects with the same recipe share the build.
+
 #### How a library is built
 
 Each library is built by itself, apart from the package, with CMake and Ninja.
@@ -509,7 +593,8 @@ it sets its own. It does not get the warnings of `[lints]`, nor what else the
 its own code is not checked while the program runs. It is a static library,
 with position-independent code. Only what the library installs is built, so its
 tests and examples are not. The output of its build is only shown when it
-fails.
+fails. A library with a [recipe](#libraries-without-a-cmake-package) is built in
+the same way, except that nothing is installed.
 
 What a library needs to find, such as another library, it looks for on the
 machine: dependencies of a dependency cannot be declared yet.
@@ -526,7 +611,7 @@ The clones and the builds are kept in `~/.sacrist`, outside the package:
 | Directory | What it holds |
 | --- | --- |
 | `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
-| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library |
 
 `SACRIST_HOME` names another directory in its place. It may be relative to the
 directory sacrist is started in. Its file system needs to have locks, which

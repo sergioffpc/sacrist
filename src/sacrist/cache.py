@@ -302,15 +302,23 @@ def shared_key(
     }
 
 
-def key(sources: pathlib.Path, shared: dict[str, Any]) -> str:
+def key(
+    sources: pathlib.Path,
+    recipe: dict[str, Any] | None,
+    shared: dict[str, Any],
+) -> str:
     """Returns the key of the build of a library.
 
     Args:
         sources: The directory of the sources, which belongs to one commit of
             one repository.
+        recipe: What the build depends on in the recipe of the library, or
+            None if it has no recipe.
         shared: What `shared_key` returns.
 
     Returns:
         The key, as text.
     """
-    return json.dumps({"sources": str(sources), **shared}, sort_keys=True)
+    return json.dumps(
+        {"sources": str(sources), "recipe": recipe, **shared}, sort_keys=True
+    )
