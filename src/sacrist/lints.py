@@ -18,9 +18,6 @@ _ERROR_SWITCH = re.compile(r"(no-)?error(=.*)?")
 # and with that the whole list of a preset.
 _EVERYTHING = re.compile(r"(no-)?everything")
 
-# The warnings of a package that sets neither a preset nor a list.
-_DEFAULT_WARNINGS = ("all", "extra")
-
 # The keys of the `[lints]` table.
 KEYS = {
     "preset": manifest.choice_key(*editions.PRESETS),
@@ -36,17 +33,18 @@ class Lints:
     Attributes:
         preset: The preset of the package, one of `editions.PRESETS`, or
             None without one.
-        preset_warnings: The names of the warnings that the preset of the
-            package turns on, in the order the compiler needs. Empty
-            without a preset.
-        warnings: The names of the warnings of the manifest, without the
-            `-W` of the flag. They come after those of the preset.
+        strict_warnings: The names of the warnings that the strict preset
+            turns on, in the order the compiler needs. Empty for a package
+            without it.
+        warnings: The names of the other warnings, without the `-W` of the
+            flag: `all` and `extra`, unless the package has the strict
+            preset or a list with no preset, and then those of the manifest.
         deny: Whether a warning is an error.
     """
 
     preset: str | None = None
-    preset_warnings: tuple[str, ...] = ()
-    warnings: tuple[str, ...] = _DEFAULT_WARNINGS
+    strict_warnings: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = editions.DEFAULT_WARNINGS
     deny: bool = False
 
     @property
@@ -55,13 +53,13 @@ class Lints:
         return self.preset == editions.STRICT
 
     @property
-    def preset_flags(self) -> tuple[str, ...]:
-        """The flags of the preset, which the compiler gets first."""
-        return tuple(f"-W{name}" for name in self.preset_warnings)
+    def strict_flags(self) -> tuple[str, ...]:
+        """The flags of the strict preset, which the compiler gets first."""
+        return tuple(f"-W{name}" for name in self.strict_warnings)
 
     @property
     def flags(self) -> tuple[str, ...]:
-        """The other flags of the compiler, in the order of the manifest."""
+        """The other flags of the compiler, in the order it needs."""
         flags = tuple(f"-W{name}" for name in self.warnings)
         return (*flags, "-Werror") if self.deny else flags
 
@@ -70,25 +68,24 @@ def from_manifest(table: manifest.Table, edition: str) -> Lints:
     """Reads the `[lints]` table of a manifest.
 
     Without a preset, `warnings` is the whole list, `all` and `extra` by
-    default, and a warning is not an error. With a preset, `warnings` adds
-    to its list, or takes from it with a name that starts with `no-`, and a
-    warning is an error unless `deny` is false.
+    default. With a preset, `warnings` adds to its list, or takes from it
+    with a name that starts with `no-`. A warning is an error if `deny` is
+    true, which is the default with the strict preset alone.
 
     Args:
         table: The table, with the keys in `KEYS`. Its mistakes are
             reported to it.
-        edition: The edition of the package, which decides what a preset
-            turns on.
+        edition: The edition of the package, which decides what the
+            strict preset turns on.
 
     Returns:
         The lints. What the table does not set, or sets to something that
         is not valid, keeps its default.
     """
     preset: str | None = table.get("preset")
-    preset_warnings = editions.warnings(preset, edition) if preset else ()
-    default = () if preset else _DEFAULT_WARNINGS
-    warnings = table.get("warnings", list(default))
-    for name in warnings:
+    strict = preset == editions.STRICT
+    listed = table.get("warnings")
+    for name in listed or ():
         if not _WARNING_NAME.fullmatch(name):
             table.report(
                 "warnings",
@@ -105,14 +102,16 @@ def from_manifest(table: manifest.Table, edition: str) -> Lints:
             table.report(
                 "warnings",
                 f"has {manifest.show(name)}, but beside a preset it must "
-                "name single warnings: the list of "
-                f"{manifest.show(preset)} is fixed, and this would "
-                "replace it by whatever the installed compiler has, or "
-                "switch it all off",
+                "name single warnings: this would replace the list of "
+                f"{manifest.show(preset)} by all that the installed compiler "
+                "has, or switch it all off",
             )
+    # Without a preset, the list of the manifest replaces that of sacrist.
+    replaces = preset is None and listed is not None
+    base = () if strict or replaces else editions.DEFAULT_WARNINGS
     return Lints(
         preset=preset,
-        preset_warnings=preset_warnings,
-        warnings=tuple(warnings),
-        deny=table.get("deny", preset is not None),
+        strict_warnings=editions.strict_warnings(edition) if strict else (),
+        warnings=(*base, *(listed or ())),
+        deny=table.get("deny", strict),
     )

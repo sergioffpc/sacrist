@@ -153,7 +153,7 @@ def test_undefined_behaviour_in_a_dependency_stops_a_debug_program(
     tmp_path: pathlib.Path, function: str, body: str, value: int, message: str
 ) -> None:
     _risky_greet(tmp_path, body)
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     _call(package, function, value)
 
     ran = _run(package)
@@ -193,7 +193,7 @@ def test_defined_behaviour_in_a_dependency_does_not_stop_a_debug_program(
     tmp_path: pathlib.Path, stdlib: str
 ) -> None:
     _risky_greet(tmp_path, _DEFINED)
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     _set_stdlib(package, stdlib)
     printed = set()
 
@@ -213,7 +213,7 @@ def test_the_headers_of_a_dependency_are_known_wherever_the_home_is(
     tmp_path: pathlib.Path,
 ) -> None:
     _risky_greet(tmp_path, _DEFINED)
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     _call(package, "InHeader", _MAX)
 
     # ccache gives the compiler another path than CMake does for a home in the
@@ -236,7 +236,7 @@ def test_the_same_behaviour_in_the_package_stops_a_debug_program(
     tmp_path: pathlib.Path,
 ) -> None:
     _risky_greet(tmp_path, _DEFINED)
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     helpers.write_main(
         package,
         '#include "greet/greet.h"\n\n'
@@ -385,12 +385,11 @@ def _in_order(flags: list[str]) -> list[str]:
 
 
 @pytest.mark.parametrize("profile", ["debug", "release"])
-def test_a_package_without_the_preset_gives_a_dependency_what_it_always_gave(
+def test_a_package_that_is_not_strict_gives_a_dependency_what_it_always_gave(
     tmp_path: pathlib.Path, profile: str
 ) -> None:
     _many_greet(tmp_path)
     package = helpers.new_package(tmp_path, _TAG)
-    _drop_preset(package)
     _set_stdlib(package, "libc++")
     helpers.write_main(
         package,
@@ -479,7 +478,7 @@ def test_a_dependency_of_a_strict_package_is_hardened_as_the_package_is(
     tmp_path: pathlib.Path, profile: str
 ) -> None:
     _many_greet(tmp_path)
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     helpers.write_main(
         package,
         '#include "greet/greet.h"\n\n'
@@ -558,7 +557,9 @@ def test_a_shared_library_has_what_its_dependencies_need(
 ) -> None:
     _many_greet(tmp_path)
     package = helpers.new_package(
-        tmp_path, f'{_TAG[:-2]}, targets = ["greet::greet", "greet::shared"] }}'
+        tmp_path,
+        f'{_TAG[:-2]}, targets = ["greet::greet", "greet::shared"] }}',
+        preset="strict",
     )
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write('\n[lib]\ntype = "shared"\n')
@@ -643,7 +644,7 @@ def test_a_dependency_keeps_its_exceptions_and_its_type_information(
         },
     )
     helpers.git(greet, "tag", "--force", "v1")
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     _replace(package / "sacrist.toml", "cxx = 23", "cxx = 23\nrtti = false")
     # An object of the package, which has no type information, in the hands of
     # the library.
@@ -746,7 +747,7 @@ def test_a_dependency_finds_the_type_of_an_object_that_the_package_uses_too(
         greet, {"include/greet/greet.h": _TYPES_H, "greet.cpp": _TYPES_CPP}
     )
     helpers.git(greet, "tag", "--force", "v1")
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     _set_stdlib(package, stdlib)
     helpers.write_main(package, _TYPES_MAIN)
 
@@ -788,7 +789,7 @@ def test_a_library_that_the_hardening_does_not_reach_is_an_error(
     _greet_with_its_own_include(
         tmp_path, f"set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES {value})"
     )
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     options = ("--release",) if profile == "release" else ()
 
     # The second build does not take what the first one left for a build.
@@ -816,7 +817,7 @@ def test_a_library_may_include_a_file_of_its_own_beside_the_hardening(
     _greet_with_its_own_include(
         tmp_path, "list(APPEND CMAKE_PROJECT_TOP_LEVEL_INCLUDES own.cmake)"
     )
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
 
     assert _run(package).stdout == "one\n"
     assert _CHECKED in _dependency_commands()["greet.cpp"]
@@ -853,7 +854,7 @@ def test_a_recipe_hardens_a_library_that_the_hardening_does_not_reach(
         },
     )
     helpers.git(tmp_path / "greet", "tag", "--force", "v1")
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     options = ("--release",) if profile == "release" else ()
     _call(package, "InHeader", _MAX)
     refused = helpers.sacrist("build", *options, cwd=package)
@@ -897,7 +898,7 @@ def test_a_library_without_cmake_is_hardened_with_a_recipe(
         },
     )
     helpers.git(tmp_path / "greet", "tag", "v1")
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     helpers.write(package, "cmake/greet.cmake", _RECIPES["sources"])
     # Only position-independent code can go in a shared library.
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
@@ -956,18 +957,20 @@ def test_strict_projects_share_a_build_that_the_others_do_not_get(
         f'[profile.{profile}]\nhardening = "debug"\n\n[lints]',
     )
     packages = {}
-    for name in ("first", "second", "deeper/third", "plain"):
+    for name in ("first", "second", "deeper/third", "plain", "default"):
         directory = (tmp_path / name).parent
         directory.mkdir(exist_ok=True)
         package = helpers.new_package(
             directory,
             f'greet = {{ git = "{tmp_path / "greet"}", tag = "v1" }}',
             pathlib.Path(name).name,
+            preset="strict",
         )
         _replace(package / "sacrist.toml", *settings[:2])
         _replace(package / "sacrist.toml", *settings[2:])
         packages[name] = package
     _drop_preset(packages["plain"])
+    _replace(packages["default"] / "sacrist.toml", '"strict"', '"default"')
 
     built = helpers.sacrist("build", *options, cwd=packages["first"])
     assert "building greet\n" in built.stderr
@@ -976,8 +979,11 @@ def test_strict_projects_share_a_build_that_the_others_do_not_get(
         assert "reusing the build of greet\n" in built.stderr
     assert len(_builds()) == 1
 
-    built = helpers.sacrist("build", *options, cwd=packages["plain"])
+    built = helpers.sacrist("build", *options, cwd=packages["default"])
     assert "building greet\n" in built.stderr
+    # That of a package without a preset is the same.
+    built = helpers.sacrist("build", *options, cwd=packages["plain"])
+    assert "reusing the build of greet\n" in built.stderr
     assert len(_builds()) == 2
 
 
@@ -985,7 +991,7 @@ def test_another_ignore_list_gives_a_dependency_another_build(
     tmp_path: pathlib.Path,
 ) -> None:
     _risky_greet(tmp_path, "return value + 1;")
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     _call(package, "InSource", _MAX)
     assert "signed integer overflow" in _run(package).stderr
 
@@ -1061,7 +1067,7 @@ def test_a_header_that_breaks_the_preset_everywhere_gives_no_warnings(
     greet = helpers.greet(tmp_path)
     helpers.commit(greet, {"include/greet/greet.h": _BAD_H})
     helpers.git(greet, "tag", "--force", "v1")
-    package = helpers.new_package(tmp_path, _TAG)
+    package = helpers.new_package(tmp_path, _TAG, preset="strict")
     main = (
         '#include "greet/greet.h"\n\n'
         "int main() { return Narrow(0L) + (Make(0) == nullptr ? 0 : 1); }\n"

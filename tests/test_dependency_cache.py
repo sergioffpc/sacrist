@@ -188,9 +188,6 @@ def test_a_change_in_what_a_build_depends_on_gives_another_entry(
     clang = _configurable_compiler(tmp_path, monkeypatch)
     package = helpers.new_package(tmp_path, _TAG)
     manifest = package / "sacrist.toml"
-    if part == "version of the standard library":
-        # The headers of libc++ do not take another version for theirs.
-        _replace(manifest, "cxx = 23", 'cxx = 23\nstdlib = "libstdc++"')
     assert _BUILDING in _build(package)
     options = []
 
@@ -202,7 +199,7 @@ def test_a_change_in_what_a_build_depends_on_gives_another_entry(
         case "standard":
             _replace(manifest, "cxx = 23", "cxx = 20")
         case "standard library":
-            _replace(manifest, "cxx = 23", 'cxx = 23\nstdlib = "libstdc++"')
+            _replace(manifest, "cxx = 23", 'cxx = 23\nstdlib = "libc++"')
         case "hardening":
             _replace(
                 manifest,
@@ -210,6 +207,8 @@ def test_a_change_in_what_a_build_depends_on_gives_another_entry(
                 '[profile.debug]\nhardening = "fast"\n\n[dependencies]',
             )
         case "version of the standard library":
+            # That of libstdc++. The headers of libc++ do not take another
+            # version for theirs.
             helpers.write(
                 clang,
                 "include/version",

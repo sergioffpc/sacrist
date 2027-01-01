@@ -6,7 +6,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tomllib
 
 import helpers
 import pytest
@@ -618,7 +617,7 @@ def test_an_unknown_preset_is_an_error_that_lists_the_presets(
     assert built.returncode == 1
     assert "sacrist.toml" in built.stderr
     assert "sacrist.toml: [lints]: preset is " in built.stderr
-    assert 'but must be "strict"' in built.stderr
+    assert 'but must be "default" or "strict"' in built.stderr
     assert "Traceback" not in built.stderr
     assert not (package / "build").exists()
 
@@ -721,37 +720,6 @@ def test_the_preset_accepts_clean_c(tmp_path: pathlib.Path) -> None:
 
     assert ran.returncode == 0, ran.stderr
     assert "warning:" not in ran.stderr
-
-
-def test_new_writes_the_strict_preset_and_the_newest_edition(
-    tmp_path: pathlib.Path,
-) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-
-    manifest = tomllib.loads(
-        (tmp_path / "hello" / "sacrist.toml").read_text(encoding="utf-8")
-    )
-
-    assert manifest["package"]["edition"] == "2027"
-    assert manifest["lints"] == {"preset": "strict"}
-
-
-@pytest.mark.parametrize("profile", [(), ("--release",)])
-def test_the_package_that_new_creates_builds_without_a_warning(
-    tmp_path: pathlib.Path, profile: tuple[str, ...]
-) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
-
-    ran = helpers.sacrist("run", *profile, cwd=package)
-
-    assert ran.returncode == 0, ran.stderr
-    assert ran.stdout == "Hello, world!\n"
-    assert "warning:" not in ran.stderr
-    warnings = _warnings(package)
-    assert "unsafe-buffer-usage" in warnings
-    assert "error" in warnings
 
 
 def _groups_of_clang() -> set[str]:
@@ -1013,26 +981,6 @@ def test_the_preset_leaves_out_weak_vtables_and_thread_safety_negative(
 
 
 @pytest.mark.parametrize("name", ["everything", "no-everything"])
-def test_everything_cannot_be_switched_on_or_off_on_top_of_the_preset(
-    tmp_path: pathlib.Path, name: str
-) -> None:
-    package = _new_package(
-        tmp_path, f'{_PACKAGE}{_STRICT}warnings = ["{name}"]\n'
-    )
-
-    built = helpers.sacrist("build", cwd=package)
-
-    assert built.returncode == 1
-    assert "sacrist.toml" in built.stderr
-    assert (
-        f'sacrist.toml: [lints]: warnings has "{name}", but beside a preset '
-        "it must name single warnings" in built.stderr
-    )
-    assert "Traceback" not in built.stderr
-    assert not (package / "build").exists()
-
-
-@pytest.mark.parametrize("name", ["everything", "no-everything"])
 def test_without_a_preset_everything_is_a_name_like_any_other(
     tmp_path: pathlib.Path, name: str
 ) -> None:
@@ -1093,7 +1041,7 @@ def test_the_mistakes_of_edition_and_preset_are_reported_with_the_others(
     mistakes = [
         '[package]: edition is "2028", but must be "2027"',
         "[package]: cxx is 21, but must be one of 98, 11, 14, 17, 20, 23 or 26",
-        '[lints]: preset is "pedantic", but must be "strict"',
+        '[lints]: preset is "pedantic", but must be "default" or "strict"',
         "[lints]: deny is 1, but must be true or false",
     ]
     manifest = package / "sacrist.toml"

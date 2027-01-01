@@ -192,7 +192,7 @@ class Package:
         root: The directory that holds the manifest.
         name: The name of the package, of its library and of the binary
             that `src/main.cpp` is built as.
-        edition: The edition, which decides what the presets mean.
+        edition: The edition, which decides what the strict preset means.
         cxx: The C++ standard, such as 23.
         stdlib: The C++ standard library, "libstdc++" or "libc++".
         exceptions: Whether the C++ code may use exceptions.

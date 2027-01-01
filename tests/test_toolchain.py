@@ -48,13 +48,15 @@ def _env(
     return env | {"PATH": str(bin_dir)} | variables
 
 
-def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
+def _new_package(
+    tmp_path: pathlib.Path, preset: str = "default"
+) -> pathlib.Path:
     """Creates the hello-world package.
 
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
     assert created.returncode == 0, created.stderr
     return tmp_path / "hello"
 
@@ -585,7 +587,7 @@ def _write(package: pathlib.Path, path: str, content: str) -> None:
 def test_a_strict_package_is_told_that_libcxx_is_missing_before_the_build(
     tmp_path: pathlib.Path, lines: str, reason: str
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, "strict")
     env = _env(tmp_path, CXX=_clang_without_libcxx(tmp_path, lines))
 
     built = helpers.sacrist("build", cwd=package, env=env)
@@ -606,7 +608,7 @@ def test_a_strict_package_is_told_that_libcxx_is_missing_before_the_build(
 def test_a_missing_libcxx_is_reported_with_the_other_missing_tools(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, "strict")
     env = _env(
         tmp_path,
         without=("cmake", "ninja"),
@@ -639,15 +641,20 @@ def test_a_missing_libcxx_is_reported_with_the_other_missing_tools(
             "include/hello/zero.h",
             "#pragma once\n\ninline int Zero() { return 0; }\n",
         ),
-        # Without the preset, libc++ is not looked for: a static library
+        # Without the strict preset, libc++ is not looked for: a static library
         # that includes nothing of it builds.
         (
             _NOT_STRICT_WITH_LIBCXX,
             "src/zero.cpp",
             "int Zero() { return 0; }\n",
         ),
+        (
+            _NOT_STRICT_WITH_LIBCXX + '\n[lints]\npreset = "default"\n',
+            "src/zero.cpp",
+            "int Zero() { return 0; }\n",
+        ),
     ],
-    ids=["libstdc++", "C alone", "header-only", "not strict"],
+    ids=["libstdc++", "C alone", "header-only", "no preset", "default"],
 )
 def test_a_package_that_does_not_need_libcxx_builds_without_it(
     tmp_path: pathlib.Path, manifest: str, source: str, content: str
@@ -697,7 +704,7 @@ def test_a_check_without_libcxx_does_not_count_for_a_package_that_needs_it(
 def test_the_check_of_libcxx_is_remembered_until_a_library_of_it_changes(
     tmp_path: pathlib.Path, removed: str
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, "strict")
     log = tmp_path / "calls.log"
     # They stand in for the libraries: the compiler says that they are
     # there, and links nothing with libc++ without one of them.

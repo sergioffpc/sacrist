@@ -10,6 +10,7 @@ from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
 from sacrist import dependencies
 from sacrist import disk
+from sacrist import editions
 from sacrist import errors
 from sacrist import housekeeping
 from sacrist import manifest as manifest_lib
@@ -53,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "new":
-            new.new_package(args.path, new.Vcs(args.vcs))
+            new.new_package(args.path, new.Vcs(args.vcs), args.preset)
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             build_lib.build(
@@ -147,6 +148,13 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
         choices=[vcs.value for vcs in new.Vcs],
         default=new.Vcs.GIT.value,
         help="The repository to create, unless the directory is in one",
+    )
+    options.add_argument(
+        "--preset",
+        metavar="<PRESET>",
+        choices=editions.PRESETS,
+        default=editions.DEFAULT_PRESET,
+        help="The preset of the warnings and the checks of the package",
     )
     _add_help(options)
 

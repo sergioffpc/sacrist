@@ -59,7 +59,7 @@ add_compile_options({path_flags})
 {launcher}
 {hardening}{lints}"""
 
-# The file that the compiler reads the warnings of a preset from, in the
+# The file that the compiler reads the strict list of warnings from, in the
 # generated project. The digest is that of what the file holds.
 _RESPONSE_FILES = "warnings-{digest}.rsp"
 
@@ -175,7 +175,7 @@ def build(
         ),
         lints=_compile_options(
             (
-                *_response_file(project_dir, package.lints.preset_flags),
+                *_response_file(project_dir, package.lints.strict_flags),
                 *package.lints.flags,
             )
         ),
@@ -540,8 +540,8 @@ def _response_file(
 ) -> tuple[str, ...]:
     """Has the compiler read flags from a file of the generated project.
 
-    The list of a preset is too long for a command line that Ninja prints
-    whenever a source does not compile.
+    The strict list is too long for a command line that Ninja prints whenever
+    a source does not compile.
 
     Args:
         project_dir: The directory of the generated project, which exists.

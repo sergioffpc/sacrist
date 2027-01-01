@@ -56,6 +56,7 @@ def _new_package(
     main: str,
     files: dict[str, str],
     name: str = "hello",
+    preset: str = "default",
 ) -> pathlib.Path:
     """Creates a package with recipes.
 
@@ -66,11 +67,12 @@ def _new_package(
         files: The content of each file of the recipes, by its path from
             `cmake/`.
         name: The name of the package.
+        preset: The preset of the package.
 
     Returns:
         The root of the package.
     """
-    package = helpers.new_package(tmp_path, dependencies, name)
+    package = helpers.new_package(tmp_path, dependencies, name, preset)
     helpers.write_main(package, main)
     for path, content in files.items():
         helpers.write(package, f"cmake/{path}", content)
@@ -192,6 +194,7 @@ def test_the_targets_of_a_recipe_are_listed_when_one_is_missing(
         assert helpers.errors(package) == [error]
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 @pytest.mark.parametrize(
     ("name", "config"),
     [
@@ -204,7 +207,7 @@ def test_the_targets_of_a_recipe_are_listed_when_one_is_missing(
     ],
 )
 def test_a_recipe_writes_its_own_config_file(
-    tmp_path: pathlib.Path, name: str, config: str
+    tmp_path: pathlib.Path, name: str, config: str, preset: str
 ) -> None:
     _stb(tmp_path)
     recipe = f"""\
@@ -228,6 +231,7 @@ add_library(another::name ALIAS {name}::{name})
         ),
         _STB_MAIN,
         {f"{name}.cmake": recipe, f"{name}/config.cmake.in": config_file},
+        preset=preset,
     )
 
     assert helpers.run(package) == "42\n"
