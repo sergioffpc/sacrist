@@ -7,7 +7,6 @@ network.
 import os
 import pathlib
 import re
-import subprocess
 
 import helpers
 import pytest
@@ -80,46 +79,11 @@ int Narrow(T value) {
 }  // namespace greet
 """
 
-
-@pytest.fixture(autouse=True)
-def _author(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Gives git the author that a commit needs."""
-    for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.com")
-
-
-def _git(repository: pathlib.Path, *args: str) -> str:
-    """Runs git in a repository and returns what it prints."""
-    finished = subprocess.run(
-        ["git", *args],
-        cwd=repository,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert finished.returncode == 0, finished.stderr
-    return finished.stdout.strip()
-
-
-def _commit(repository: pathlib.Path, files: dict[str, str]) -> str:
-    """Commits files to a repository, which is created if it is not there.
-
-    Args:
-        repository: The root of the repository.
-        files: The content of each file, by its path from the root.
-
-    Returns:
-        The hash of the commit.
-    """
-    if not repository.exists():
-        repository.mkdir()
-        _git(repository, "init", "--initial-branch=main")
-    for path, content in files.items():
-        helpers.write(repository, path, content)
-    _git(repository, "add", "--all")
-    _git(repository, "commit", "--message=Change")
-    return _git(repository, "rev-parse", "HEAD")
+_git = helpers.git
+_commit = helpers.commit
+_set_dependencies = helpers.set_dependencies
+_run = helpers.run
+_errors = helpers.errors
 
 
 def _greet_cpp(text: str) -> str:
@@ -178,25 +142,9 @@ def _new_package(
     return package
 
 
-def _set_dependencies(package: pathlib.Path, dependencies: str) -> None:
-    """Replaces the `[dependencies]` of a package, which come last."""
-    manifest = package / "sacrist.toml"
-    text = manifest.read_text(encoding="utf-8").split("\n[dependencies]\n")[0]
-    manifest.write_text(
-        f"{text}\n[dependencies]\n{dependencies}\n", encoding="utf-8"
-    )
-
-
 def _home() -> pathlib.Path:
     """Returns the directory that sacrist keeps the dependencies in."""
     return pathlib.Path(os.environ["SACRIST_HOME"])
-
-
-def _run(package: pathlib.Path) -> str:
-    """Runs a package, which must build, and returns what it prints."""
-    ran = helpers.sacrist("run", cwd=package)
-    assert ran.returncode == 0, ran.stderr
-    return ran.stdout
 
 
 def test_a_package_uses_a_library_from_a_tag(tmp_path: pathlib.Path) -> None:
@@ -889,18 +837,6 @@ def test_the_package_registry_of_cmake_is_left_alone(
 
     assert [path for path in user.rglob("*") if path.is_file()] == [
         user / registered
-    ]
-
-
-def _errors(package: pathlib.Path) -> list[str]:
-    """Builds a package, which must fail, and returns what the errors say."""
-    built = helpers.sacrist("build", cwd=package)
-    assert built.returncode == 1, built.stderr
-    assert "Traceback" not in built.stderr
-    return [
-        line.removeprefix("error: ").replace(f"{package}/", "")
-        for line in built.stderr.splitlines()
-        if line.startswith("error: ")
     ]
 
 

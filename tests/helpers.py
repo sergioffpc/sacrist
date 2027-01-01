@@ -1,5 +1,6 @@
 """Shared by the end-to-end tests, which run the sacrist command line."""
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -53,3 +54,79 @@ def script(path: pathlib.Path, body: str) -> pathlib.Path:
     path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def git(repository: pathlib.Path, *args: str) -> str:
+    """Runs git in a repository and returns what it prints.
+
+    Args:
+        repository: The directory to run it in.
+        *args: The arguments of git, which must not fail. A commit has the
+            author of the tests.
+
+    Returns:
+        What it prints, without the spaces around it.
+    """
+    author = {
+        f"GIT_{role}_{key}": value
+        for role in ("AUTHOR", "COMMITTER")
+        for key, value in (("NAME", "Test"), ("EMAIL", "test@example.com"))
+    }
+    finished = subprocess.run(
+        ["git", *args],
+        cwd=repository,
+        env=os.environ | author,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert finished.returncode == 0, finished.stderr
+    return finished.stdout.strip()
+
+
+def commit(repository: pathlib.Path, files: dict[str, str]) -> str:
+    """Commits files to a repository, which is created if it is not there.
+
+    Args:
+        repository: The root of the repository.
+        files: The content of each file, by its path from the root.
+
+    Returns:
+        The hash of the commit.
+    """
+    if not repository.exists():
+        repository.mkdir()
+        git(repository, "init", "--initial-branch=main")
+    for path, content in files.items():
+        write(repository, path, content)
+    git(repository, "add", "--all")
+    git(repository, "commit", "--message=Change")
+    return git(repository, "rev-parse", "HEAD")
+
+
+def set_dependencies(package: pathlib.Path, dependencies: str) -> None:
+    """Replaces the `[dependencies]` of a package, which come last."""
+    manifest = package / "sacrist.toml"
+    text = manifest.read_text(encoding="utf-8").split("\n[dependencies]\n")[0]
+    manifest.write_text(
+        f"{text}\n[dependencies]\n{dependencies}\n", encoding="utf-8"
+    )
+
+
+def run(package: pathlib.Path) -> str:
+    """Runs a package, which must build, and returns what it prints."""
+    ran = sacrist("run", cwd=package)
+    assert ran.returncode == 0, ran.stderr
+    return ran.stdout
+
+
+def errors(package: pathlib.Path) -> list[str]:
+    """Builds a package, which must fail, and returns what the errors say."""
+    built = sacrist("build", cwd=package)
+    assert built.returncode == 1, built.stderr
+    assert "Traceback" not in built.stderr
+    return [
+        line.removeprefix("error: ").replace(f"{package}/", "")
+        for line in built.stderr.splitlines()
+        if line.startswith("error: ")
+    ]
