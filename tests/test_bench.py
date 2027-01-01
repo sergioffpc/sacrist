@@ -392,6 +392,29 @@ def test_an_unknown_name_lists_the_benchmarks(tmp_path: pathlib.Path) -> None:
     assert not (package / "build").exists()
 
 
+def test_bench_with_several_names_builds_and_runs_each_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    helpers.write(package, "bench/sum.cpp", _PLAIN.format("sum"))
+    helpers.write(package, "bench/copy.cpp", _PLAIN.format("copy"))
+    helpers.write(package, "bench/net.cpp", "#error not finished\n")
+    assert _refusal(package, "--bench", "sum", "--bench", "sun") == (
+        "error: the package has no benchmark named sun "
+        "(available: copy, net, sum)\n"
+    )
+    assert not (package / "build").exists()
+
+    # The order is that of the names, and not that of the command line.
+    names = ["--bench", "sum", "--bench=copy", "--bench", "sum"]
+    assert _bench(package, *names) == "copy ran\nsum ran\n"
+
+    helpers.write(package, "bench/sum.cpp", "int main() { return 3; }\n")
+    ran = helpers.sacrist("bench", *names, cwd=package)
+    assert ran.returncode == 1
+    assert ran.stderr.endswith("\nerror: 1 of 2 benchmarks failed: sum\n")
+
+
 @pytest.mark.parametrize("has_directory", [False, True])
 def test_a_package_with_no_benchmarks_says_so(
     tmp_path: pathlib.Path, has_directory: bool

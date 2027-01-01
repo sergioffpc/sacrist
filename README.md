@@ -267,10 +267,11 @@ the package is created without a repository, and a warning says why.
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist test` | Builds the [unit tests](#unit-tests) and the [integration tests](#integration-tests) of the package, with the [binaries that these may run](#running-the-binaries), then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
 | `sacrist test Hello` | Runs the tests with `Hello` in their names, or those that a [GoogleTest filter](#choosing-the-tests-to-run) matches |
-| `sacrist test --test <name>` | Builds and runs one integration test |
+| `sacrist test --lib` | Builds and runs the unit tests alone |
+| `sacrist test --test <name>` | Builds and runs one integration test, or several if it is repeated |
 | `sacrist test -- a b` | Passes `a b` to each test binary |
 | `sacrist bench` | Builds the [benchmarks](#benchmarks) of the package in release, then runs them one by one. It takes `--locked` and `-v` too |
-| `sacrist bench --bench <name>` | Builds and runs one benchmark |
+| `sacrist bench --bench <name>` | Builds and runs one benchmark, or several if it is repeated |
 | `sacrist bench -- a b` | Passes `a b` to each benchmark |
 | `sacrist clean` | Deletes the `build/` directory of the package |
 | `sacrist cache` | Shows the space that the [clones and the builds](#the-cache) of dependencies take |
@@ -577,8 +578,9 @@ library.
 
 `sacrist run` runs the binary of a package that has only one. With several,
 `--bin <name>` chooses one; without it, or with a name that no binary has,
-`run` fails and lists the binaries of the package. `--bin` and `--release` go
-together: `sacrist run --release --bin client`.
+`run` fails and lists the binaries of the package. It runs one, so `--bin` given
+twice is an error. `--bin` and `--release` go together:
+`sacrist run --release --bin client`.
 
 ### Unit tests
 
@@ -680,7 +682,8 @@ TEST(Message, SurvivesARoundTrip) {
   not build them.
 - `sacrist test` runs the unit tests first, then the integration tests one by
   one, in the order of their names. If one of those to run does not compile, none
-  runs.
+  runs: `sacrist test --lib` still
+  [runs the unit tests](#choosing-the-tests-to-run).
 - One that fails does not keep the others from running. With more than one to
   run, the last line names those that failed:
 
@@ -719,13 +722,14 @@ int main() { return std::system(SACRIST_BIN_EXE_hello) == 0 ? 0 : 1; }
   that of `std::system`, splits a path with a space in it, unless it is quoted:
   `"'" SACRIST_BIN_EXE_hello "' --version"`.
 - All the binaries are built, also with `--test <name>`, and if one does not
-  compile, no test runs. In a package with no integration test, `sacrist test`
-  does not build them.
+  compile, no test runs. `sacrist test --lib` is the way out: it runs the
+  [unit tests alone](#choosing-the-tests-to-run), and does not build the
+  binaries. Nor does `sacrist test` in a package with no integration test.
 - A change in a binary does not compile the tests again. One that is added,
   removed or renamed does.
 - Two binaries whose macros would be the same, such as `a-b` and `a_b`, are an
-  error of `sacrist test`. The other commands go on without the integration
-  tests, which [clangd](#editor) then does not know.
+  error of `sacrist test`. The other commands, and `sacrist test --lib`, go on
+  without the integration tests, which [clangd](#editor) then does not know.
 - A package may have binaries and integration tests alone, with no library.
 - The unit tests and the benchmarks do not have the macros.
 
@@ -734,6 +738,7 @@ int main() { return std::system(SACRIST_BIN_EXE_hello) == 0 ? 0 : 1; }
 ```sh
 sacrist test Hello                 # the tests with Hello in their names
 sacrist test 'Greeting.*'          # those that a GoogleTest filter matches
+sacrist test --lib                 # the unit tests
 sacrist test --test roundtrip      # one integration test
 sacrist test -- --gtest_list_tests # flags of the framework
 ```
@@ -748,12 +753,19 @@ sacrist test -- --gtest_list_tests # flags of the framework
 - Every test binary is built and runs with the filter. In one where no test
   matches, GoogleTest says that it ran none, and that is not a failure: after a
   mistake in the filter, `sacrist test` succeeds.
+- `--lib` builds and runs the [unit tests](#unit-tests) alone. Nothing in
+  `tests/` is in their way, be it a test that does not compile or one whose name
+  is refused, and neither is a [binary](#running-the-binaries) that does not
+  compile. In a package without unit tests, `test` says so and succeeds.
 - `--test <name>` builds and runs one [integration test](#integration-tests),
   with the [binaries](#running-the-binaries) of the package, so another test that
-  does not compile is not in its way. With a name that none has, `test` fails and
-  lists those of the package. It goes with a filter too:
-  `sacrist test --test roundtrip Message`. The unit tests have no name to choose
-  them by.
+  does not compile is not in its way. With a name that none has, `test` fails,
+  builds nothing, and lists those of the package.
+- `--test` can be repeated, and goes with `--lib`:
+  `sacrist test --lib --test roundtrip --test server` runs the unit tests and
+  these two. What is chosen runs in the same order as without a choice, and
+  once, even if it is named twice.
+- A filter goes with a choice: `sacrist test --test roundtrip Message`.
 - Whatever follows `--` is passed to each test binary that runs, as it is and
   after the filter.
 
@@ -780,8 +792,9 @@ directory there with a `main.cpp`, by the rules of [`src/bin/`](#binaries). A
 benchmark is a program of its own. `sacrist bench` builds them in the `release`
 profile, always, and runs them one by one, in the order of their names:
 
-- `--bench <name>` builds and runs one of them. With a name that no benchmark
-  has, `bench` fails and lists those of the package.
+- `--bench <name>` builds and runs one of them, and can be repeated to choose
+  several. They run in the same order, each one once. With a name that no
+  benchmark has, `bench` fails, builds nothing, and lists those of the package.
 - Whatever follows `--` is passed to each benchmark that runs, as it is.
 - They run in the root of the package, wherever `sacrist bench` is called from.
 - If one does not compile, none of them runs. One that fails when it runs does

@@ -98,7 +98,8 @@ Options:
   -h, --help     Print help
 
 Target Selection:
-      --test <NAME>  The only integration test to run
+      --lib          Test only this package's library
+      --test <NAME>  Test only the specified integration test
 
 Compilation Options:
   -r, --release  Build in the release profile, with optimizations
@@ -120,7 +121,7 @@ Options:
   -h, --help     Print help
 
 Target Selection:
-      --bench <NAME>  The only benchmark to run
+      --bench <NAME>  Benchmark only the specified benchmark
 
 Manifest Options:
       --locked  Assert that `sacrist.lock` will remain unchanged

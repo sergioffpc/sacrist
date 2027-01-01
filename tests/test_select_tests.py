@@ -33,6 +33,8 @@ _ALL = {
     "tests/sum/main.cpp": _echo("sum"),
 }
 
+_NO_UNIT_TESTS = "no tests to run: the package has no *_test.cpp in src/\n"
+
 
 def _new_package(
     tmp_path: pathlib.Path, files: dict[str, str] | None = None
@@ -79,6 +81,19 @@ def _refusal(package: pathlib.Path, *args: str) -> str:
     return refused.stderr
 
 
+def _nothing(package: pathlib.Path, *args: str) -> str:
+    """Runs `sacrist test`, which must succeed and build and run nothing.
+
+    Returns:
+        What it says on stderr.
+    """
+    tested = helpers.sacrist("test", *args, cwd=package)
+    assert tested.returncode == 0, tested.stderr
+    assert tested.stdout == ""
+    assert not (package / "build").exists()
+    return tested.stderr
+
+
 def test_a_name_builds_and_runs_that_test_alone(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -119,11 +134,161 @@ def test_a_name_in_a_package_without_integration_tests_is_an_error(
     )
 
 
-def test_the_last_of_several_names_counts(tmp_path: pathlib.Path) -> None:
+def test_each_of_several_names_is_built_and_run_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(
+        tmp_path, _ALL | {"tests/net.cpp": "#error not finished\n"}
+    )
+    names = ["--test", "sum", "--test=copy", "--test", "sum"]
+
+    # The order is that of the names, and not that of the command line.
+    assert _test(package, *names) == "copy\nsum\n"
+    assert _test(package, *names, "--lib", "Adds", "--", "-v") == "".join(
+        f"{name} [--gtest_filter=*Adds*] [-v]\n"
+        for name in ("unit", "copy", "sum")
+    )
+
+
+def test_an_unknown_name_among_several_is_an_error(
+    tmp_path: pathlib.Path,
+) -> None:
     package = _new_package(tmp_path)
 
-    # As for `--bin` and `--bench`.
-    assert _test(package, "--test", "sum", "--test", "copy") == "copy\n"
+    for args, unknown in (
+        (["--test", "sum", "--test", "sun"], "sun"),
+        (["--test", "sun", "--test", "sum"], "sun"),
+        (["--lib", "--test", "sun"], "sun"),
+        # All of them are named, once and in the order of the command line.
+        (
+            [f"--test={name}" for name in ("sun", "sum", "cop", "sun")],
+            "sun or cop",
+        ),
+    ):
+        assert _refusal(package, *args) == (
+            f"error: the package has no integration test named {unknown} "
+            "(available: copy, sum)\n"
+        )
+
+
+def test_the_summary_counts_the_tests_that_are_chosen(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(
+        tmp_path,
+        {
+            "src/unit_test.cpp": _echo("unit", 3),
+            "tests/a.cpp": _echo("a", 3),
+            "tests/b.cpp": _echo("b"),
+            "tests/c.cpp": _echo("c", 3),
+        },
+    )
+
+    for args, error in (
+        (
+            ["--lib"],
+            "test binary build/debug/hello.test failed with status 3",
+        ),
+        (
+            ["--lib", "--test", "b"],
+            "1 of 2 test binaries failed: unit tests",
+        ),
+        (["--test", "b", "--test", "a"], "1 of 2 test binaries failed: a"),
+        # The same one twice is a single test.
+        (["--test", "a", "--test", "a"], "test a failed with status 3"),
+    ):
+        tested = helpers.sacrist("test", *args, cwd=package)
+        assert tested.returncode == 1
+        assert tested.stderr.endswith(f"\nerror: {error}\n")
+
+
+def test_lib_builds_and_runs_the_unit_tests_alone(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(
+        tmp_path,
+        {
+            "src/unit_test.cpp": _echo("unit"),
+            # It would only be built for the integration test.
+            "src/main.cpp": "#error not finished\n",
+            "tests/sum.cpp": "#error not finished\n",
+        },
+    )
+
+    # Given twice, it means the same, as any option without a value does.
+    for args in (["--lib"], ["--lib", "--lib"]):
+        assert _test(package, *args) == "unit\n"
+    assert _test(package, "--lib", "Adds", "--", "-v") == (
+        "unit [--gtest_filter=*Adds*] [-v]\n"
+    )
+    assert not (package / "build" / "debug" / "hello").exists()
+
+
+@pytest.mark.parametrize(
+    ("files", "error"),
+    [
+        (
+            {"tests/1.cpp": _echo("one"), "tests/sum.cpp": _echo("sum")},
+            (
+                "tests/1.cpp: '1' is not a valid test name: it must have only "
+                "letters, digits, '-' and '_', and start with a letter"
+            ),
+        ),
+        (
+            {
+                "src/bin/a-b.cpp": _echo("a-b"),
+                "src/bin/a_b.cpp": _echo("a_b"),
+                "tests/sum.cpp": _echo("sum"),
+            },
+            (
+                "the binaries a-b and a_b have the same macro in the "
+                "integration tests, SACRIST_BIN_EXE_a_b: rename all but one of "
+                "them"
+            ),
+        ),
+    ],
+    ids=["name", "macro"],
+)
+def test_a_mistake_in_the_integration_tests_is_not_in_the_way_of_lib(
+    tmp_path: pathlib.Path, files: dict[str, str], error: str
+) -> None:
+    package = _new_package(tmp_path, files)
+    # Any other choice has a test that the mistake may be in.
+    for args in ([], ["--test", "sum"], ["--lib", "--test", "sum"]):
+        assert _refusal(package, *args) == f"error: {error}\n"
+
+    # Without unit tests, there is nothing to build.
+    assert _nothing(package, "--lib") == _NO_UNIT_TESTS
+    helpers.write(package, "src/unit_test.cpp", _echo("unit"))
+    assert _test(package, "--lib") == "unit\n"
+
+
+def test_a_mistake_in_the_unit_tests_is_an_error_with_lib(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path, {"src/unit_test.cppm": "export module a;"})
+
+    assert _refusal(package, "--lib") == (
+        "error: src/unit_test.cppm: C++ modules are not supported\n"
+    )
+
+
+def test_lib_in_a_package_without_unit_tests_says_so(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path, {"tests/sum.cpp": _echo("sum")})
+
+    assert _nothing(package, "--lib", "Adds") == _NO_UNIT_TESTS
+    # With a name too, there is something to run.
+    assert _test(package, "--lib", "--test", "sum") == "sum\n"
+
+
+def test_lib_and_a_name_add_up(tmp_path: pathlib.Path) -> None:
+    package = _new_package(tmp_path)
+
+    for args in (["--lib", "--test", "sum"], ["--test", "sum", "--lib"]):
+        assert _test(package, *args) == "unit\nsum\n"
+    assert not (package / "build" / "debug" / "hello.test.copy").exists()
 
 
 def test_a_single_test_that_is_chosen_and_fails_is_one_error(

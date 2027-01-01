@@ -298,6 +298,11 @@ Every command, those of later versions included, follows the same rules.
   it, and a short name only if it is used often: `-v, --verbose`,
   `-r, --release`, `-p, --package <SPEC>`, `-h, --help`.
 - `--verbose` and `--locked` are accepted before the command too.
+- An option that chooses by name what to test or to measure, `--test` or
+  `--bench`, can be repeated, and chooses each one that it names. `run` starts
+  one program, so `--bin` given twice is a mistake in its arguments, even with
+  the same name. An option without a value means the same however often it is
+  given.
 - The name of an option cannot be cut, or a new option would break the commands
   of those who did.
 - In a command that starts a program, what follows `--` is for the program. In
@@ -1904,10 +1909,10 @@ before C++20 does not have.
   directory without a `main.cpp`. Tests share a header by its relative path:
   `tests/` is not an include directory.
 - A mistake in `tests/`, such as a name that two tests have or a test with a C++
-  module, only makes `test` fail, because a package may have had a `tests/` for
-  something else before. Until it is corrected, the other commands act as if
-  `tests/` had no test at all: clangd does not know any of them, and their
-  binaries are deleted. The same goes for `bench/`.
+  module, only makes `test` fail, and not with `--lib` alone, because a package
+  may have had a `tests/` for something else before. Until it is corrected, the
+  other commands act as if `tests/` had no test at all: clangd does not know any
+  of them, and their binaries are deleted. The same goes for `bench/`.
 - `sacrist test` builds the tests and what they need: the library, the
   `[dependencies]` and the dev-dependencies for `test`. It only builds the
   binaries for the tests in `tests/`, and `build` and `run` do not build the
@@ -1951,9 +1956,17 @@ before C++20 does not have.
   succeeds, so sacrist does too and adds nothing. A binary of another framework
   gets the same argument, which it may refuse.
 - `--test` selects an integration test by its name, as `--bench` does a
-  benchmark, and only that one is built, with the binaries. An unknown name is an
-  error that lists them, before anything is built. The unit tests have no name,
-  so nothing selects them alone.
+  benchmark, and only those selected are built, with the binaries. An unknown
+  name is an error that lists them, before anything is built. With several
+  unknown names, the error has all of them.
+- The unit tests have no name: `--lib` selects them. It adds up with `--test`.
+  What is selected runs in the usual order, whatever that of the command line,
+  and what is named twice runs once.
+- `--lib` alone is for when the rest does not build: neither the binaries nor
+  the tests in `tests/` are built, and a mistake in `tests/` is not an error, as
+  in the commands other than `test`. In a package without unit tests, it says so
+  and builds nothing. It builds all the dev-dependencies for `test`: nothing in
+  the manifest says which of them are for the unit tests.
 - Whatever follows `--` is passed to each binary untouched, after the filter. Of
   two `--gtest_filter`, GoogleTest takes the last one: that of the user.
 - Binaries run one by one, without CTest, and all of them run even if one fails:
@@ -1964,8 +1977,9 @@ before C++20 does not have.
   "unit tests" stands for the binary of these. Nothing is said when all pass:
   each framework has a summary of its own.
 - Benchmarks are always built in release, so `bench` takes no `--release`.
-  `--bench` selects one. An unknown name is an error that lists them, before
-  anything is built. A package with none is not an error.
+  `--bench` selects one, or several if it is repeated. An unknown name is an
+  error that lists them, before anything is built. A package with none is not an
+  error.
 - The benchmarks follow the rules of `src/bin/` for what is one and for its
   name, and only see `include/`, as the tests in `tests/` do. They run in the
   root of the package, so that the path of a file of data does not depend on
