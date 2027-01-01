@@ -216,6 +216,9 @@ It has nothing else, because it is the first thing that a user reads.
 - The header is public, in `include/<package>/`, because a benchmark only sees
   those.
 - The sources are the same with each preset.
+- `--lib` writes the same package without `src/main.cpp`, and `--bin`, the
+  default, writes all of it. The manifest is the same: the files of a package
+  say what it is.
 - The files of the library and its namespace have the name of the package, by
   decision of the maintainer on 2027-01-01: `include/hello/hello.h`,
   `src/hello.cpp`, `src/hello_test.cpp`, `bench/hello_bench.cpp` and
@@ -226,7 +229,8 @@ It has nothing else, because it is the first thing that a user reads.
   `<name>_lib`, and the directory in `include/` and the binary stay as they
   were. These are:
   - `main`, whose source is that of the binary, and a name that ends in `_test`,
-    whose source would be a test;
+    whose source would be a test. With `--lib` too, as a `src/main.cpp` would
+    make the library a binary;
   - `gtest`, `gmock` and `benchmark`, whose header would hide
     `<gtest/gtest.h>` and the like;
   - the keywords of C++, and whatever the headers that the sources, GoogleTest

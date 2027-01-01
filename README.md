@@ -233,6 +233,9 @@ which do not fail the build. In place of the first command above,
 from its first line, with the [strict preset](#strict-preset). That one
 [needs more to be installed](#requirements).
 
+For a library with no binary, use `sacrist new --lib`: see
+[A package that is a library](#a-package-that-is-a-library).
+
 The repository has no commit and nothing staged: what goes in the first one is
 up to you. The name of its branch comes from your git configuration. Inside an
 existing repository, `sacrist new` creates no other, and with `--vcs none` it
@@ -244,6 +247,7 @@ the package is created without a repository, and a warning says why.
 | Command | What it does |
 | --- | --- |
 | `sacrist new <name>` | Creates the package `<name>` in a new directory of that name, with a git repository |
+| `sacrist new --lib <name>` | Creates it as a [library](#a-package-that-is-a-library), with no binary. `--bin` is the default |
 | `sacrist new --vcs none <name>` | Creates it without a git repository |
 | `sacrist new --preset strict <name>` | Creates it with the [strict preset](#strict-preset) |
 | `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
@@ -453,6 +457,58 @@ The library is written to the directory of the profile, `build/debug/` or
 `build/release/`, next to the binaries, as `lib<package>.a` or
 `lib<package>.so`. A build removes from the directory of its profile the
 binaries and the library that the package no longer produces.
+
+#### A package that is a library
+
+```sh
+sacrist new --lib shapes
+```
+
+It creates what [`sacrist new`](#a-first-package) does, without `src/main.cpp`:
+
+```
+shapes/
+├── .git/
+├── .gitignore
+├── sacrist.toml
+├── sacrist.lock
+├── include/shapes/
+│   └── shapes.h           # the public header
+├── src/
+│   ├── shapes.cpp         # the library
+│   └── shapes_test.cpp    # a unit test of the library
+└── bench/
+    └── shapes_bench.cpp   # a benchmark of the library
+```
+
+`sacrist build` builds `build/debug/libshapes.a`, and `sacrist test` and
+`sacrist bench` work as in any package. `sacrist run` is an error, as there is
+no binary to run. Nothing in `sacrist.toml` says that the package is a library:
+add a `src/main.cpp`, and it has a binary too.
+
+Another package can use the library once it is committed and has a tag, here
+`v0.1.0`. sacrist does not read the `sacrist.toml` of a dependency yet, so for
+now that package needs a [recipe](#libraries-without-a-cmake-package), which
+names each source of the library:
+
+```toml
+[dependencies]
+shapes = { git = "../shapes", tag = "v0.1.0" }
+```
+
+```cmake
+# cmake/shapes.cmake
+add_library(shapes ${shapes_SOURCE_DIR}/src/shapes.cpp)
+target_include_directories(shapes PUBLIC ${shapes_SOURCE_DIR}/include)
+```
+
+```cpp
+#include <iostream>
+
+#include "shapes/shapes.h"
+
+int main() { std::cout << shapes::Hello("shapes") << "\n"; }
+```
 
 ### Binaries
 

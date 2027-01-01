@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "new":
-            new.new_package(args.path, new.Vcs(args.vcs), args.preset)
+            new.new_package(args.path, new.Vcs(args.vcs), args.preset, args.lib)
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             build = (
@@ -199,6 +199,15 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
         choices=[vcs.value for vcs in new.Vcs],
         default=new.Vcs.GIT.value,
         help="The repository to create, unless the directory is in one",
+    )
+    template = options.add_mutually_exclusive_group()
+    template.add_argument(
+        "--bin",
+        action="store_true",
+        help="Use a binary (application) template [default]",
+    )
+    template.add_argument(
+        "--lib", action="store_true", help="Use a library template"
     )
     options.add_argument(
         "--preset",
