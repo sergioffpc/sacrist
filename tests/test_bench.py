@@ -783,7 +783,7 @@ def test_a_c_benchmark_does_not_have_the_library_compiled_again(
     assert compiled("build", "--release") == []
 
 
-def test_build_takes_the_benchmarks_out_of_the_release_profile(
+def test_build_leaves_the_benchmarks_of_the_release_profile_alone(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
@@ -796,8 +796,10 @@ def test_build_takes_the_benchmarks_out_of_the_release_profile(
     built = helpers.sacrist("build", "--release", cwd=package)
 
     assert built.returncode == 0, built.stderr
-    assert not list(release.glob("*.bench"))
+    assert "sum.cpp" not in built.stderr
+    assert (release / "sum.bench").is_file()
     assert _sources_in_compile_commands(package) == [
+        "bench/sum.cpp",
         "src/length.cpp",
         "src/main.cpp",
     ]

@@ -429,16 +429,7 @@ def _dependencies(
         "dev-dependencies", _DEV_DEPENDENCY_KEYS, is_name, _NAME_RULE
     )
     dev = [
-        _dependency(
-            name,
-            table,
-            tuple(
-                purpose
-                for purpose in Purpose
-                if purpose.value
-                in table.get("for", [each.value for each in Purpose])
-            ),
-        )
+        _dependency(name, table, _purposes(table))
         for name, table in dev_tables.items()
     ]
     for name in dev_tables:
@@ -452,8 +443,24 @@ def _dependencies(
     return tuple(filter(None, used)), tuple(filter(None, dev))
 
 
+def _purposes(table: manifest_lib.Table) -> tuple[Purpose, ...]:
+    """Reads what a dev-dependency is for.
+
+    Args:
+        table: Its table.
+
+    Returns:
+        The purposes, always in the same order: all of them if the table
+        does not say.
+    """
+    chosen = table.get("for", [purpose.value for purpose in Purpose])
+    return tuple(purpose for purpose in Purpose if purpose.value in chosen)
+
+
 def _dependency(
-    name: str, table: manifest_lib.Table, purposes: tuple[Purpose, ...] = ()
+    name: str,
+    table: manifest_lib.Table,
+    purposes: tuple[Purpose, ...] = (),
 ) -> Dependency | None:
     """Reads a dependency.
 

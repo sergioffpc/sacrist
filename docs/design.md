@@ -41,8 +41,8 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | git, for dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
-- The check runs before `build` and `run` generate anything. Commands that do
-  not build, such as `new`, do not need the tools.
+- The check runs before `build`, `run`, `test` and `bench` generate anything.
+  Commands that do not build, such as `new`, do not need the tools.
 - The version of each tool is read from the output of its `--version`. A
   compiler whose output does not say `clang version` is not Clang.
 - Clang is asked for the linker, with `-print-prog-name=ld.lld`, because that is
@@ -51,12 +51,12 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   `ld` would be a fifth tool, needed only at configure time.
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
-- The C compiler is only looked for when the package has a `.c` source or a
-  dependency, which may have one, or `CC` is set. A wrong `CC` is an error even
-  when nothing is compiled as C. A dev-dependency and a `.c` source in `bench/`
-  count in every command, also in those that do not build them: otherwise
-  `build --release` and `bench` would each find another record, and build the
-  package from scratch.
+- The C compiler is only looked for when the package has a `.c` source, a
+  dependency or a dev-dependency, which may have one, or `CC` is set. A wrong
+  `CC` is an error even when nothing is compiled as C. The unit tests, the
+  benchmarks and the dev-dependencies count in every command, also in those that
+  do not build them: a C compiler that comes and goes from one command to the
+  next would have each of them build the package from scratch.
 - git is only looked for when the package has a dependency or a dev-dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
@@ -174,7 +174,9 @@ my-project/
   package name becomes `_` in the directory.
 - Two sacrist packages in the graph with the same header path are an error.
 - Internal targets carry the package and the kind in their name, as in
-  `net.test.roundtrip`.
+  `net.test.roundtrip`. That of the unit tests is `net.test`, and so is the name
+  of their binary. A benchmark is built as `<name>.bench`. The name of any other
+  binary has no `.`, so these collide with none.
 
 ### The repository of a new package
 
@@ -487,7 +489,7 @@ know what it means.
 - The library of the package and each of its binaries are linked to all of
   `[dependencies]`. A library with no sources is not: whatever uses its headers
   is. None of them is linked to a [dev-dependency](#tests-and-benchmarks): only
-  the tests and the benchmarks are.
+  the tests and the benchmarks are, each to those with its purpose in `for`.
 
 ### Isolated builds
 
@@ -1127,15 +1129,21 @@ writes it, so the package is strict from its first build.
   compiler, and it has no experimental warnings. A warning that only a newer
   Clang has comes with a new edition.
 - `deny` and `warnings` are as [with each preset](#presets).
-- The sources in `bench/` get `-Wno-global-constructors` after everything else,
-  unless `warnings` names `global-constructors`: `BENCHMARK` registers a
-  benchmark in a global variable. It was the only warning of the list that the
-  macros and the loop of Google Benchmark 1.9.5 gave with Clang 22.1.2.
 - An unknown edition is an error that lists the ones there are.
 - The preset is for the sacrist packages of the project, and only its hardening
   reaches [their dependencies](#the-dependencies-of-a-strict-package). The
   warnings are for their `.c` sources too, where those that are about C++ never
   fire.
+- In the unit tests and the benchmarks, `global-constructors` is off, and every
+  other warning of the list is on. `TEST`, `BENCHMARK` and the macros like them
+  register a test or a benchmark in a global object, so its code cannot avoid
+  the warning. It is the only one in the way, with Clang 22.1.2: with GoogleTest
+  1.17.0, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `MOCK_METHOD`, `EXPECT_CALL`
+  and `EXPECT_DEATH` compile with the others, in both profiles, and so do the
+  macros and the loop of Google Benchmark 1.9.5. The flag goes to the targets of
+  the tests and the benchmarks, after those of the preset, so the library and
+  the binaries keep the warning. If `warnings` has `global-constructors`, no
+  target gets the flag: what the manifest names wins over the preset there too.
 - The preset hardens the build, so that what the warnings cannot refuse stops
   the program. See [Hardening](#hardening).
 
@@ -1700,7 +1708,18 @@ before C++20 does not have.
   in both tables is an error: it has one revision and one set of options, and
   the second entry could only differ in `targets`.
 - All `src/**/*_test.cpp` form one binary per package, with access to the private
-  headers. The tests in `tests/` only see `include/`.
+  headers. The tests in `tests/` only see `include/`. The other extensions of a
+  source count too, and a source that a `[[bin]]` names is a binary and not a
+  test.
+- `sacrist test` builds the unit tests and what they need: the library, the
+  `[dependencies]` and the dev-dependencies for `test`. It does not build the
+  binaries, and `build` and `run` do not build the tests. A package without any
+  is told so, and nothing is built. In a package with nothing but tests, `test`
+  works, and `build` says that there is nothing to build.
+- The tests run in the root of the package, so that they find their data, and
+  the relative path of a failure is right. A test may crash, so sacrist does not
+  hand over to the binary as `run` does: it waits, reports the status or the
+  signal, and ends with status 1, as it does when a build fails.
 - `sacrist test <filter>` becomes `--gtest_filter`. `--test` selects a binary.
   Whatever follows `--` is passed through untouched.
 - Binaries run one by one, without CTest, and all of them run even if one fails.
@@ -1714,29 +1733,45 @@ before C++20 does not have.
 - A failure is an exit code that is not zero or a signal. sacrist names each
   benchmark that failed, and ends with status 1. One that does not compile fails
   the build, and then none runs.
-- Ctrl-C reaches the benchmark and sacrist, which waits for it with no limit, as
-  a benchmark may handle the signal to print what it has. sacrist then ends by
-  the signal, and runs no other benchmark.
-- A benchmark is built as `build/release/<name>.bench`. No binary has a `.` in
-  its name, so the two cannot collide.
-- `bench` generates the same project as `build --release`, in the same build
-  directory, with the dev-dependencies and the benchmarks added to it, and only
-  builds the benchmarks and what they need. The library is compiled once for
-  both, and going from one command to the other compiles nothing again: CMake
-  leaves the objects of a target that is gone, and Ninja remembers them. Only
-  the link of the benchmarks is repeated, because `build` removes their files.
-- The `find_package` of those dev-dependencies and the targets of the benchmarks
-  are in a directory of their own in the generated project, `bench/`, which
-  `add_subdirectory` adds last. A CMake package may call `add_compile_options`,
-  `add_compile_definitions` or `include_directories`, or change
-  `CMAKE_CXX_FLAGS`: in the directory of the library, that would change how the
-  library is compiled, whatever the order. From `bench/`, the targets of
-  `[dependencies]` can still be seen, and a dev-dependency may need one.
+- Ctrl-C reaches the tests or the benchmark that runs, and sacrist, which waits
+  for it with no limit: a program may handle the signal to print what it has.
+  sacrist then ends by the signal, and runs no other benchmark.
 - Google Benchmark 1.9.5 needs an option. Its tests are on by default, and
   without GoogleTest beside them its configure step fails. `BUILD_TESTING` does
   not turn them off: `BENCHMARK_ENABLE_TESTING` does.
   Version 1.9.4 does not compile with Clang 22, which refuses the `__COUNTER__`
   in its header under the flags that the library sets for itself.
+
+### One project for all
+
+- The unit tests and the benchmarks are in the same generated project as the
+  library and the binaries, as targets outside of `all`. `test` and `bench` only
+  build theirs and what they need. So `build --release`, `test --release` and
+  `bench` compile the library once, in any order, and none of them deletes what
+  another one built.
+- The tests have a directory of their own in that project, and so have the
+  benchmarks: `tests/` and `bench/`, which `add_subdirectory` adds last. Each
+  has the `find_package` of its dev-dependencies. A CMake package may call
+  `add_compile_options`, `add_compile_definitions` or `include_directories`, or
+  change `CMAKE_CXX_FLAGS`: in the directory of the library, that would change
+  how the library is compiled, whatever the order, and only after a `test` or a
+  `bench`. From its own directory, a dev-dependency still sees the targets of
+  `[dependencies]`, and may need one.
+- CMake remembers, in the cache of the build directory, where it found a
+  package. A library may look for another one that it can do without, and would
+  find a dev-dependency that is not for it. So whatever finds packages, in the
+  project or in one of the two directories, starts by forgetting where the
+  dev-dependencies were.
+- clangd needs the tests and the benchmarks in the project after every command,
+  and only the command for them builds their dev-dependencies. `test` and
+  `bench` record, in `test.json` and `bench.json` in `build/<profile>/.cmake/`,
+  the CMake packages that they were configured with and, for each dependency,
+  what the manifest says of it and its commit. The other commands keep the tests
+  or the benchmarks in the project while all of that is the same and the
+  packages are there, and leave them out otherwise. So a dev-dependency that
+  does not build, or that lacks a target, only makes the command for it fail.
+- `build --timings` has a build directory of its own, without these records, and
+  neither builds nor reports the tests and the benchmarks.
 
 ## Plugins
 

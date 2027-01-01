@@ -325,14 +325,16 @@ def define(
         output: The name of the file that it is built as.
         include: Its include directories, besides its own directory and those
             that it gets from the library.
-        purpose: What the binary is for, if it is linked to the
-            dev-dependencies for that.
+        purpose: What the binary is for, if it is a test or a benchmark. It is
+            linked to the dev-dependencies for that, and may register itself.
 
     Returns:
         The lines.
     """
     if binary.directory:
         include = [*include, binary.directory]
+    flags = package.lints.registering_flags if purpose else ()
+    options = " ".join(map(cmake_lib.quoted, flags))
     return [
         "",
         f"add_executable({target}",
@@ -346,6 +348,12 @@ def define(
         + ")",
         f"target_link_libraries({target} PRIVATE {library.link_item(package)})",
         *dependencies.link(package, target, purpose),
+        # After the flags of the preset, which every target has.
+        *(
+            [f"target_compile_options({target} PRIVATE {options})"]
+            if options
+            else []
+        ),
     ]
 
 
