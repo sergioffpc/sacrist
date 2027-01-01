@@ -56,9 +56,7 @@ def _new_package(
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    return tmp_path / "hello"
+    return helpers.hello_world(tmp_path, preset=preset)
 
 
 def _clang_without_lld(tmp_path: pathlib.Path) -> pathlib.Path:

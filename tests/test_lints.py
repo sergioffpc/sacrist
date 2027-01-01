@@ -28,8 +28,7 @@ def _new_package(tmp_path: pathlib.Path, lints: str = "") -> pathlib.Path:
     Returns:
         The root of the package.
     """
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     helpers.write_main(package, _MAIN_WITH_WARNINGS)
     _write_manifest(package, lints)
     return package
@@ -129,8 +128,7 @@ def test_deny_turns_warnings_into_errors_and_fails_the_build(
 def test_deny_does_not_fail_a_build_with_no_warnings(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     _write_manifest(package, "[lints]\ndeny = true\n")
 
     ran = helpers.sacrist("run", cwd=package)

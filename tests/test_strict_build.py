@@ -56,9 +56,7 @@ def _new_package(
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     _write_manifest(package, manifest)
     helpers.write_main(package, main)
     return package

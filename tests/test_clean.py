@@ -17,9 +17,7 @@ def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     helpers.write(package, "build/debug/object", "x" * 10_000)
     return package
 
@@ -68,10 +66,9 @@ def test_clean_deletes_the_build_directory_and_nothing_else(
 def test_clean_without_a_build_directory_removes_nothing(
     tmp_path: pathlib.Path,
 ) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
+    package = helpers.hello_world(tmp_path)
 
-    cleaned = helpers.sacrist("clean", cwd=tmp_path / "hello")
+    cleaned = helpers.sacrist("clean", cwd=package)
 
     assert cleaned.returncode == 0
     assert cleaned.stderr == "removed 0 files\n"
@@ -158,11 +155,10 @@ def test_clean_deletes_a_link_in_place_of_the_build_directory(
 
 
 def test_clean_leaves_a_file_named_build_alone(tmp_path: pathlib.Path) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    script = helpers.script(tmp_path / "hello" / "build", "exit 0")
+    package = helpers.hello_world(tmp_path)
+    script = helpers.script(package / "build", "exit 0")
 
-    cleaned = helpers.sacrist("clean", cwd=tmp_path / "hello")
+    cleaned = helpers.sacrist("clean", cwd=package)
 
     assert cleaned.returncode == 1
     assert cleaned.stderr == f"error: {script} is not a directory\n"

@@ -281,17 +281,16 @@ def test_a_test_that_ends_the_program_fails_the_command(
 def test_a_package_with_no_tests_says_so_and_succeeds(
     tmp_path: pathlib.Path,
 ) -> None:
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
+    package = helpers.hello_world(tmp_path)
 
-    tested = helpers.sacrist("test", cwd=tmp_path / "hello")
+    tested = helpers.sacrist("test", cwd=package)
 
     assert tested.returncode == 0, tested.stderr
     assert tested.stdout == ""
     assert tested.stderr == (
         "no tests to run: the package has no *_test.cpp in src/\n"
     )
-    assert not (tmp_path / "hello" / "build").exists()
+    assert not (package / "build").exists()
 
 
 def test_a_test_that_does_not_compile_shows_the_error_of_the_compiler(

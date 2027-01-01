@@ -91,7 +91,7 @@ int main() {
 def _new_package(
     tmp_path: pathlib.Path, name: str = "hello", preset: str = "default"
 ) -> pathlib.Path:
-    """Creates a package with `sacrist new`.
+    """Creates a package with a `src/main.cpp`.
 
     Args:
         tmp_path: The directory to create the package in.
@@ -101,9 +101,7 @@ def _new_package(
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "--preset", preset, name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    return tmp_path / name
+    return helpers.hello_world(tmp_path, name, preset=preset)
 
 
 def _write(package: pathlib.Path, path: str, content: str) -> None:
@@ -115,7 +113,7 @@ def _write(package: pathlib.Path, path: str, content: str) -> None:
 
 # A source that registers itself does so in the constructor of a global,
 # which the strict preset refuses: a strict package with one switches that off.
-# The `[lints]` table is the last one that `sacrist new` writes.
+# The `[lints]` table is the last one of the manifest.
 _REGISTERING = 'warnings = ["no-global-constructors"]\n'
 
 

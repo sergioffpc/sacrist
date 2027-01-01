@@ -202,6 +202,41 @@ def greet(tmp_path: pathlib.Path, text: str = "one") -> pathlib.Path:
     return repository
 
 
+def hello_world(
+    parent: pathlib.Path, name: str = "hello", preset: str = "default"
+) -> pathlib.Path:
+    """Writes a package with a `src/main.cpp`, which says hello, and no more.
+
+    It is for the tests that are not about `sacrist new`, which also writes a
+    library, a test and a benchmark of it, and a lockfile.
+
+    Args:
+        parent: The directory to write the package in.
+        name: The name of the package.
+        preset: The preset of its `[lints]`, the last table of the manifest.
+
+    Returns:
+        The root of the package.
+    """
+    package = parent / name
+    write(
+        package,
+        "sacrist.toml",
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2027"\n'
+        f'cxx = 23\n\n[lints]\npreset = "{preset}"\n',
+    )
+    write(
+        package,
+        "src/main.cpp",
+        "#include <iostream>\n\n"
+        "int main() {\n"
+        '  std::cout << "Hello, world!\\n";\n'
+        "  return 0;\n"
+        "}\n",
+    )
+    return package
+
+
 def new_package(
     tmp_path: pathlib.Path,
     dependencies: str,
@@ -219,9 +254,7 @@ def new_package(
     Returns:
         The root of the package.
     """
-    created = sacrist("new", "--preset", preset, name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / name
+    package = hello_world(tmp_path, name, preset=preset)
     write_main(package, GREET_MAIN)
     set_dependencies(package, dependencies)
     return package

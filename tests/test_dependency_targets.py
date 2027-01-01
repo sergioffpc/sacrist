@@ -69,9 +69,7 @@ def _new_package(
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path, preset=preset)
     helpers.write_main(package, _MAIN)
     _set_targets(package, targets)
     return package

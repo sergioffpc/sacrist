@@ -75,14 +75,12 @@ int Port() { return 8080; }
 def _new_package(
     tmp_path: pathlib.Path, name: str = "hello", preset: str = "default"
 ) -> pathlib.Path:
-    """Creates a package with `sacrist new`.
+    """Creates a package with a `src/main.cpp`.
 
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "--preset", preset, name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    return tmp_path / name
+    return helpers.hello_world(tmp_path, name, preset=preset)
 
 
 def _write(package: pathlib.Path, path: str, content: str) -> None:
