@@ -128,15 +128,29 @@ def _configurable_compiler(
     (clang / "include").mkdir()
     helpers.write(clang, "clang.cfg", "-DONE\n")
     helpers.script(clang / "ld.lld", f'exec "{helpers.real("ld.lld")}" "$@"')
+    # Clang only finds GCC by itself for some names of a target, and not for
+    # the same ones on every architecture.
+    libgcc = subprocess.run(
+        [
+            helpers.real("clang++"),
+            "--rtlib=libgcc",
+            "-print-libgcc-file-name",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    gcc = pathlib.Path(libgcc).parent
     for variable, tool in (("CC", "clang"), ("CXX", "clang++")):
         compiler = helpers.script(
             clang / tool,
             'case "$*" in *-print-prog-name=ld.lld*)\n'
             f'  echo "{clang}/ld.lld"; exit 0 ;;\n'
             "esac\n"
+            f'set -- "--gcc-install-dir={gcc}" "$@"\n'
             f'set -- "--config={clang}/clang.cfg" "$@"\n'
             f'set -- "--target=$(cat "{clang}/target")" "$@"\n'
-            'if [ "$3" = --version ]; then\n'
+            'if [ "$4" = --version ]; then\n'
             f'  cat "{clang}/version"; echo\n'
             f'  exec "{helpers.real(tool)}" "$@" | tail -n +2\n'
             "fi\n"
