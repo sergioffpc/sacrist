@@ -19,6 +19,7 @@ Commands:
   new    Create a package in a new directory
   build  Build the package and its dependencies
   run    Build the package and run its binary
+  test   Build the package and run its unit tests
   bench  Build the benchmarks in release and run them
   clean  Delete the build directory of the package
   cache  Show the space that cloned and built dependencies take
@@ -81,6 +82,22 @@ Manifest Options:
       --locked  Assert that `sacrist.lock` will remain unchanged
 """
 
+_TEST_HELP = """\
+Build the package and run its unit tests
+
+Usage: sacrist test [OPTIONS]
+
+Options:
+  -v, --verbose  Show the commands of the build and all that they print
+  -h, --help     Print help
+
+Compilation Options:
+  -r, --release  Build in the release profile, with optimizations
+
+Manifest Options:
+      --locked  Assert that `sacrist.lock` will remain unchanged
+"""
+
 _BENCH_HELP = """\
 Build the benchmarks in release and run them
 
@@ -130,6 +147,7 @@ or 4w
         (["new", "--help"], _NEW_HELP),
         (["build", "--help"], _BUILD_HELP),
         (["run", "-h"], _RUN_HELP),
+        (["test", "--help"], _TEST_HELP),
         (["bench", "--help"], _BENCH_HELP),
         (["clean", "--help"], _CLEAN_HELP),
         (["cache", "--help"], _CACHE_HELP),

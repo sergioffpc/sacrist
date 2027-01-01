@@ -1,6 +1,7 @@
 """Generates the CMake project of a package and has CMake and Ninja build it."""
 
-from collections.abc import Sequence
+from collections.abc import Callable
+import dataclasses
 import hashlib
 import os
 import pathlib
@@ -8,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from typing import TypeVar
 
 from sacrist import benchmarks as benchmarks_lib
 from sacrist import binaries as binaries_lib
@@ -22,12 +24,20 @@ from sacrist import process
 from sacrist import profiles
 from sacrist import timings
 from sacrist import toolchain as toolchain_lib
+from sacrist import unit_tests
+
+# What `_found` finds: the sources of tests, or benchmarks.
+_Found = TypeVar("_Found")
 
 # The compiler flags of each profile.
 _PROFILE_FLAGS = {
     profiles.Profile.DEBUG: "-O0 -g",
     profiles.Profile.RELEASE: "-O3 -DNDEBUG",
 }
+
+# What a package has besides the library and the binaries.
+_TEST = package_lib.Purpose.TEST
+_BENCH = package_lib.Purpose.BENCH
 
 # The directory in the package root that holds everything sacrist builds.
 _BUILD_DIR = "build"
@@ -80,20 +90,37 @@ _IGNORE_LISTS = "sanitizers-ignore-{digest}.txt"
 _OUTPUTS = ".cmake/outputs"
 
 
+@dataclasses.dataclass(frozen=True)
+class Goal:
+    """What to build in place of the library and the binaries of a package.
+
+    Attributes:
+        purpose: Whether that is tests or benchmarks. It is linked to the
+            dev-dependencies for it, which are built too.
+        targets: The CMake targets of those to build.
+    """
+
+    purpose: package_lib.Purpose
+    targets: tuple[str, ...]
+
+
 def build(
     package: package_lib.Package,
     profile: profiles.Profile,
     binaries: list[binaries_lib.Binary],
     locked: bool,
     verbose: bool,
-    benchmarks: Sequence[binaries_lib.Binary] = (),
-    chosen: Sequence[binaries_lib.Binary] = (),
+    goal: Goal | None = None,
     recording: timings.Recording | None = None,
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
-    With benchmarks, it builds those and the library, and leaves the binaries
-    as they are. The dependencies of the package are cloned and built first.
+    With a goal, it builds that and what it needs, and leaves the binaries as
+    they are. The dependencies of the package are cloned and built first.
+
+    The generated project has the unit tests and the benchmarks too, so that
+    clangd knows them, as long as their dev-dependencies are there from when
+    they were built.
 
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
@@ -109,16 +136,14 @@ def build(
             change.
         verbose: Whether to show the commands of git, CMake, the compiler
             and the linker, and all that they print.
-        benchmarks: The benchmarks of the package, as `benchmarks.find`
-            returns them. All of them are in the generated project, so that
-            clangd knows them and none that was built is removed.
-        chosen: Those to build, in place of the binaries.
+        goal: The tests or the benchmarks to build, which the package must
+            have, or None for the library and the binaries.
         recording: What took how long is added to it, and ccache is not
-            used. None for the usual build.
+            used. None for the usual build. It is for a build with no goal.
 
     Returns:
-        The path of each binary, by its name. Empty if the package is a
-        library alone. With benchmarks, those of the chosen ones.
+        The path of each binary, unit tests and benchmarks included, by the
+        name of its file. Only what was asked for is sure to be there.
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
@@ -128,7 +153,10 @@ def build(
             or CMake or the compiler failed.
     """
     sources = library.find_sources(package)
-    if not (binaries or benchmarks or sources or library.has_headers(package)):
+    purpose = goal.purpose if goal else None
+    tests = _found(unit_tests.find, package, purpose is _TEST)
+    benchmarks = _found(benchmarks_lib.find, package, purpose is _BENCH)
+    if not (goal or binaries or sources or library.has_headers(package)):
         raise errors.SacristError(
             f"nothing to build: {package.main} does not exist, and neither "
             "do other binaries, library sources in src/ or headers in "
@@ -146,24 +174,23 @@ def build(
         recording = timings.Recording(package.root)
     project_dir = output_dir / ".cmake" / "project"
     build_dir = output_dir / ".cmake" / "build"
-    purpose = package_lib.Purpose.BENCH if benchmarks else None
-    needed = package.dependencies_for(purpose)
     toolchain = toolchain_lib.check(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
         # A dependency may have sources of either language. What this build has
-        # no use for counts too, a benchmark or a dependency: if the C compiler
-        # came and went from one command to the next, each would build the
-        # package from scratch.
+        # no use for counts too, be it a test, a benchmark or a dependency: if
+        # the C compiler came and went from one command to the next, each would
+        # build the package from scratch.
         needs_c=library.has_c(sources)
         or binaries_lib.has_c(binaries)
+        or unit_tests.has_c(package)
         or benchmarks_lib.has_c(package)
         or bool(package.all_dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
         and (
-            library.has_cxx(sources)
+            library.has_cxx([*sources, *tests])
             or binaries_lib.has_cxx([*binaries, *benchmarks])
-            or bool(needed)
+            or bool(package.all_dependencies)
         ),
         needs_git=bool(package.all_dependencies),
     )
@@ -192,6 +219,22 @@ def build(
         recording,
         purpose,
     )
+    produced = {
+        _TEST: [unit_tests.binary_name(package)] if tests else [],
+        _BENCH: [benchmarks_lib.output_name(each) for each in benchmarks],
+    }
+    # The CMake packages for the tests and for the benchmarks, if the project
+    # has them.
+    found: dict[package_lib.Purpose, dependencies.Packages] = {}
+    for each, names in produced.items():
+        if each is purpose:
+            found[each] = packages
+        elif names:
+            recalled = dependencies.recall(
+                package, packages, each, _record(output_dir, each)
+            )
+            if recalled is not None:
+                found[each] = recalled
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
         c_flags=cmake.quoted(_PROFILE_FLAGS[profile]),
@@ -218,24 +261,35 @@ def build(
             )
         ),
     )
-    cmakelists += dependencies.cmake(package.dependencies, packages)
+    cmakelists += dependencies.cmake(package, packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
-    if benchmarks:
-        only_dev = [each for each in needed if each.purposes]
+    if _TEST in found:
+        cmakelists += _scope(
+            project_dir,
+            "tests",
+            dependencies.cmake(package, found[_TEST], _TEST)
+            + unit_tests.cmake(package, tests, toolchain.cc),
+        )
+    if _BENCH in found:
         cmakelists += _scope(
             project_dir,
             "bench",
-            dependencies.cmake(only_dev, packages)
+            dependencies.cmake(package, found[_BENCH], _BENCH)
             + benchmarks_lib.cmake(package, benchmarks, toolchain.cc),
         )
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)
 
-    outputs = {binary.name: output_dir / binary.name for binary in binaries}
-    produced = {*outputs, *map(benchmarks_lib.output_name, benchmarks)}
-    if library_name := library.output_name(package, sources):
-        produced.add(library_name)
-    _remove_stale_outputs(output_dir, produced)
+    file_names = [
+        *(binary.name for binary in binaries),
+        *produced[_TEST],
+        *produced[_BENCH],
+    ]
+    outputs = {name: output_dir / name for name in file_names}
+    library_name = library.output_name(package, sources)
+    _remove_stale_outputs(
+        output_dir, {*outputs, *([library_name] if library_name else [])}
+    )
 
     # A CMake build directory cannot be moved: it holds absolute paths.
     if _configured_source_dir(build_dir) not in (None, project_dir):
@@ -245,7 +299,9 @@ def build(
     # dependencies, it does that before the build: a target that one of them
     # lacks is an error of sacrist, and not of CMake.
     is_configured = (build_dir / "build.ninja").is_file()
-    if needed or not is_configured:
+    for others in found.values():
+        packages = packages | others
+    if packages or not is_configured:
         with recording.step(timings.Kind.SETUP, "CMake"):
             succeeded, output = process.output_of(
                 ["cmake", "--build", build_dir, "--target", "build.ninja"]
@@ -265,6 +321,11 @@ def build(
             sys.stderr.write(output)
             raise errors.SacristError("CMake could not configure the project")
 
+    if purpose:
+        dependencies.remember(
+            package, packages, purpose, _record(output_dir, purpose)
+        )
+
     # Linked before the build, so that clangd works on code that does not
     # compile yet.
     if not is_timed:
@@ -273,13 +334,8 @@ def build(
     # The output of the build goes to stderr: stdout belongs to the program
     # that `sacrist run` starts.
     command: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
-    if chosen:
-        command.append("--target")
-        command += [benchmarks_lib.target(package, each) for each in chosen]
-        outputs = {
-            each.name: output_dir / benchmarks_lib.output_name(each)
-            for each in chosen
-        }
+    if goal:
+        command += ["--target", *goal.targets]
     if verbose:
         command.append("--verbose")
         process.show(command)
@@ -345,6 +401,41 @@ def build_and_report(
     finally:
         if directory.exists():
             disk.remove(directory, disk.Removal())
+
+
+def _found(
+    find: Callable[[package_lib.Package], list[_Found]],
+    package: package_lib.Package,
+    is_goal: bool,
+) -> list[_Found]:
+    """Finds the tests or the benchmarks of a package.
+
+    Args:
+        find: What finds them.
+        package: The package.
+        is_goal: Whether they are to be built. A mistake in them is only an
+            error then, and otherwise the package has none.
+
+    Returns:
+        What `find` returns.
+
+    Raises:
+        errors.SacristError: There is a mistake in them, and they are to be
+            built.
+    """
+    try:
+        return find(package)
+    except errors.SacristError:
+        if is_goal:
+            raise
+        return []
+
+
+def _record(
+    output_dir: pathlib.Path, purpose: package_lib.Purpose
+) -> pathlib.Path:
+    """Returns the file with the last dependencies for a purpose."""
+    return output_dir / ".cmake" / f"{purpose.value}.json"
 
 
 def _timed_build(package: package_lib.Package) -> pathlib.Path:
@@ -710,6 +801,7 @@ def _scope(project_dir: pathlib.Path, name: str, code: str) -> str:
     The CMake package of a dependency may set flags, definitions and include
     directories for its whole directory. From there, they do not reach the
     library and the binaries, while the code still sees what comes before it.
+    The targets of the code are only built when they are asked for.
 
     Args:
         project_dir: The directory of the generated project, which exists.
@@ -721,8 +813,11 @@ def _scope(project_dir: pathlib.Path, name: str, code: str) -> str:
     """
     directory = project_dir / name
     directory.mkdir(exist_ok=True)
-    _write_if_changed(directory / "CMakeLists.txt", code)
-    return f"\nadd_subdirectory({name})\n"
+    _write_if_changed(
+        directory / "CMakeLists.txt",
+        f"# Generated by sacrist. Do not edit.\n{code}",
+    )
+    return f"\nadd_subdirectory({name} EXCLUDE_FROM_ALL)\n"
 
 
 def _compile_options(flags: tuple[str, ...]) -> str:

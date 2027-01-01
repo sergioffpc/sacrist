@@ -301,6 +301,47 @@ def test_the_usual_build_is_left_alone(tmp_path: pathlib.Path) -> None:
     assert re.search(r"^cache_miss\s+0$", stats, re.MULTILINE), stats
 
 
+def test_the_tests_and_the_benchmarks_are_not_in_the_report(
+    tmp_path: pathlib.Path,
+) -> None:
+    helpers.greet(tmp_path)
+    package = _new_package(tmp_path)
+    helpers.write(
+        package,
+        "sacrist.toml",
+        '[package]\nname = "hello"\n\n[dev-dependencies]\n'
+        'greet = { git = "../greet", tag = "v1" }\n',
+    )
+    for source in ("src/greet_test.cpp", "bench/greet.cpp"):
+        helpers.write(package, source, helpers.GREET_MAIN)
+    for command in (("test", "--release"), ("bench",)):
+        done = helpers.sacrist(*command, cwd=package)
+        assert done.returncode == 0, done.stderr
+    release = package / "build" / "release"
+    records = {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in (release / ".cmake").glob("*.json")
+    }
+    assert {"test.json", "bench.json"} <= {path.name for path in records}
+
+    report = _time(package, "--release")
+
+    assert sorted(report.column("files", "Kind")) == [
+        "hello",
+        "libhello.a",
+        "src/main.cpp",
+        "src/one.cpp",
+        "src/two.c",
+    ]
+    assert "greet" not in report.text
+    for path, written in records.items():
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == written
+    for command in (("test", "--release"), ("bench",)):
+        again = helpers.sacrist(*command, cwd=package)
+        assert again.returncode == 0, again.stderr
+        assert " Building " not in again.stderr
+
+
 def test_each_report_is_of_a_whole_build(tmp_path: pathlib.Path) -> None:
     package = _new_package(tmp_path)
 

@@ -70,8 +70,8 @@ class Lints:
     def registering_flags(self) -> tuple[str, ...]:
         """What code that registers itself gets after all the other flags.
 
-        The macro of a benchmark registers it in a global variable, which
-        the preset would refuse. What the manifest names still wins.
+        The macro of a test or a benchmark registers it in a global variable,
+        which the preset would refuse. What the manifest names still wins.
         """
         if not self.strict or _GLOBAL_CONSTRUCTORS in self.warnings:
             return ()
