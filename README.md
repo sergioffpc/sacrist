@@ -48,7 +48,7 @@ arm64; macOS is untested.
 
 **Status:** early development, not yet released. `sacrist new`,
 `sacrist build` and `sacrist run` work for a package with a library, one or
-more binaries or both, in the `dev` and `release` profiles. Dependencies,
+more binaries or both, in the `debug` and `release` profiles. Dependencies,
 tests, workspaces and plugins are planned: the design and the release plan are
 in [docs/design.md](docs/design.md), and what changed is in
 [CHANGELOG.md](CHANGELOG.md).
@@ -181,7 +181,7 @@ hello/
 ```
 
 `sacrist run` builds the package and runs its binary, which prints
-`Hello, world!`. The binary is `build/dev/hello`. From here, edit
+`Hello, world!`. The binary is `build/debug/hello`. From here, edit
 `src/main.cpp`, add sources beside it, and run again: only what changed is
 compiled.
 
@@ -190,7 +190,7 @@ compiled.
 | Command | What it does |
 | --- | --- |
 | `sacrist new <name>` | Creates the package `<name>` in a new directory of that name |
-| `sacrist build` | Builds the library and every binary of the package, in `build/dev/` |
+| `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
 | `sacrist build --release` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |
 | `sacrist run -- a b` | Passes whatever follows `--` to the program |
@@ -216,12 +216,12 @@ that the compiler cannot see.
 
 ### Profiles
 
-`build` and `run` use the `dev` profile: no optimization, with debug
+`build` and `run` use the `debug` profile: no optimization, with debug
 information and assertions (`-O0 -g`). With `--release` they use the `release`
 profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
 its own directory below `build/`, so switching between them recompiles nothing.
 
-The `[profile.dev]` and `[profile.release]` tables of `sacrist.toml` take one
+The `[profile.debug]` and `[profile.release]` tables of `sacrist.toml` take one
 key so far, `hardening`, which sets how much the standard library checks in
 that profile:
 
@@ -237,11 +237,12 @@ hardening = "fast"   # "none", "fast", "extensive" or "debug"
 | `"extensive"` | Those, and more that cost little | `_GLIBCXX_ASSERTIONS`: libstdc++ has nothing between it and the next one |
 | `"debug"` | Every check, with a message | `_GLIBCXX_ASSERTIONS` and `_GLIBCXX_DEBUG`, which also checks iterators and is slow |
 
-With the strict preset, a profile that does not set it has `"debug"` in `dev`
-and `"extensive"` in `release`. Without the preset, it has what the standard
-library does by itself. With libstdc++, `"debug"` changes the layout of the
-containers: code that was built without it cannot be given a container of the
-package.
+The value `"debug"` is a mode of the standard library and not the `debug`
+profile: either profile can have it. With the strict preset, it is the default
+of the `debug` profile, and `"extensive"` is that of `release`. Without the
+preset, a profile that does not set `hardening` has what the standard library
+does by itself. With libstdc++, `"debug"` changes the layout of the containers:
+code that was built without it cannot be given a container of the package.
 
 ### Standard and standard library
 
@@ -319,7 +320,7 @@ under the [strict preset](#strict-preset), a binary that refers to nothing in
 the shared library is not linked to it at all, unless `whole-archive` is
 `true`.
 
-The library is written to the directory of the profile, `build/dev/` or
+The library is written to the directory of the profile, `build/debug/` or
 `build/release/`, next to the binaries, as `lib<package>.a` or
 `lib<package>.so`. A build removes from the directory of its profile the
 binaries and the library that the package no longer produces.
@@ -341,7 +342,7 @@ hello/
 ```
 
 A package can have several binaries. All of them are built by `sacrist build`,
-each to `<name>` in the directory of the profile, `build/dev/` or
+each to `<name>` in the directory of the profile, `build/debug/` or
 `build/release/`, and all are linked to the library of the package.
 
 - `src/main.cpp` is the binary with the name of the package.
@@ -497,8 +498,8 @@ refused too: use `std::cout`, `std::format` and the standard algorithms.
 What the compiler cannot refuse is checked while the program runs. When a
 check fails, the program stops, with a status that is not zero:
 
-- In `dev`, with a message that names a line: an access out of the bounds of a
-  container or of an array, an overflow of a signed or an unsigned number, a
+- In `debug`, with a message that names a line: an access out of the bounds of
+  a container or of an array, an overflow of a signed or an unsigned number, a
   left shift that loses bits, an implicit conversion that loses a value, a null
   pointer that is used, a division by zero, and the rest of what Clang's
   undefined behaviour sanitizer finds. A check of a container names the line in
@@ -510,7 +511,7 @@ check fails, the program stops, with a status that is not zero:
   checks of the `hardening` of [the profile](#profiles). With libc++ there is
   no message: the program stops at an illegal instruction. Integers are not
   checked, and an overflow wraps around.
-- In both, a variable without a value is filled, with a pattern in `dev` and
+- In both, a variable without a value is filled, with a pattern in `debug` and
   with zeros in `release`. That does not stop the program that reads it.
 
 The binaries and shared libraries also get the protections of the stack, of
@@ -646,7 +647,7 @@ all the tables and keys that it takes:
 | `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib`, `exceptions` and `rtti` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
-| `[profile.dev]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; `"debug"` in `dev` and `"extensive"` in `release` with a preset | How much the standard library checks in the profile |
+| `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
 
 `[package]` is required. The other tables may be left out, and `[[bin]]` may
 be repeated, once for each binary that it declares.
@@ -688,13 +689,13 @@ what other tools read to `[package.metadata]`.
 
 ### Debugging
 
-The `dev` profile builds with debug information. Its paths are relative to the
-package root, so that the objects do not depend on where the package is checked
-out. Because of that, start lldb in the package root:
+The `debug` profile builds with debug information. Its paths are relative to
+the package root, so that the objects do not depend on where the package is
+checked out. Because of that, start lldb in the package root:
 
 ```sh
 cd hello
-lldb build/dev/hello
+lldb build/debug/hello
 ```
 
 Started in any other directory, lldb stops at a breakpoint but shows no source,
@@ -712,7 +713,7 @@ before the program runs:
 
 When [ccache](https://ccache.dev) is in `PATH`, `sacrist build` and
 `sacrist run` compile through it, with nothing to configure: C++ and C
-sources, in the `dev` and the `release` profile. A build then takes
+sources, in the `debug` and the `release` profile. A build then takes
 from the cache the objects that were already compiled from the same sources:
 after the `build` directory was deleted, or in another clone or worktree of the
 same package. Without ccache, the build is the same, only slower, and the
