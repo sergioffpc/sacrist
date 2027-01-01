@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from sacrist import binaries as binaries_lib
-from sacrist import cmake, errors, hardening, library, profiles
+from sacrist import cmake, dependencies, errors, hardening, library, profiles
 from sacrist import package as package_lib
 from sacrist import toolchain as toolchain_lib
 
@@ -72,6 +72,8 @@ def build(
 ) -> dict[str, pathlib.Path]:
     """Builds the library and the binaries of a package in a profile.
 
+    The dependencies of the package are cloned and built first.
+
     The output of the compiler goes to stderr. Each profile has a build
     directory of its own, and `compile_commands.json` in the package root is
     left as a link to that of the profile built.
@@ -88,8 +90,9 @@ def build(
 
     Raises:
         errors.SacristError: The package has nothing to build or a source
-            that sacrist does not support, the toolchain cannot build, or
-            CMake or the compiler failed.
+            that sacrist does not support, the toolchain cannot build, a
+            dependency cannot be cloned or built, or CMake or the compiler
+            failed.
     """
     sources = library.find_sources(package)
     if not (binaries or sources or library.has_headers(package)):
@@ -109,9 +112,17 @@ def build(
     toolchain = toolchain_lib.check(
         output_dir / ".cmake" / "toolchain.json",
         build_dir,
-        needs_c=library.has_c(sources) or binaries_lib.has_c(binaries),
+        # A dependency may have sources of either language.
+        needs_c=library.has_c(sources)
+        or binaries_lib.has_c(binaries)
+        or bool(package.dependencies),
         needs_libcxx=_is_strict_with_libcxx(package)
-        and (library.has_cxx(sources) or binaries_lib.has_cxx(binaries)),
+        and (
+            library.has_cxx(sources)
+            or binaries_lib.has_cxx(binaries)
+            or bool(package.dependencies)
+        ),
+        needs_git=bool(package.dependencies),
     )
     project_dir.mkdir(parents=True, exist_ok=True)
     launcher = _compiler_launcher(package.root, toolchain.ccache)
@@ -120,6 +131,15 @@ def build(
         package.stdlib,
         package.hardening.get(profile),
         package.lints.strict,
+    )
+    packages = dependencies.build(
+        package,
+        profile,
+        toolchain,
+        _PROFILE_FLAGS[profile],
+        # Both change the binary interface of the standard library, so the
+        # whole graph has the same.
+        (f"-stdlib={package.stdlib}", *macros),
     )
     cmakelists = _CMAKELISTS.format(
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
@@ -143,6 +163,7 @@ def build(
             )
         ),
     )
+    cmakelists += dependencies.cmake(packages)
     cmakelists += library.cmake(package, sources, output_dir, toolchain.cc)
     cmakelists += binaries_lib.cmake(package, binaries, toolchain.cc)
     _write_if_changed(project_dir / "CMakeLists.txt", cmakelists)

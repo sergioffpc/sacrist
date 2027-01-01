@@ -48,8 +48,9 @@ arm64; macOS is untested.
 
 **Status:** early development, not yet released. `sacrist new`,
 `sacrist build` and `sacrist run` work for a package with a library, one or
-more binaries or both, in the `debug` and `release` profiles. Dependencies,
-tests, workspaces and plugins are planned: the design and the release plan are
+more binaries or both, in the `debug` and `release` profiles, with
+[dependencies](#dependencies) from git that install a CMake package. Tests,
+workspaces and plugins are planned: the design and the release plan are
 in [docs/design.md](docs/design.md), and what changed is in
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -68,6 +69,7 @@ it. To build projects, it needs these tools:
 | lld | 22 | `ld.lld` beside Clang, or in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
+| git, for a package with [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
 
 `sacrist build` and `sacrist run` check them first, and report in one message
 every tool that is missing, of another version or does not answer. A check that passed is
@@ -80,11 +82,14 @@ when it is missing. A strict package that sets `stdlib = "libstdc++"` does not
 need it. Without the preset, a package only needs it for `stdlib = "libc++"`,
 and the check does not look for it.
 
+A package with dependencies also needs the C compiler, whether it has `.c`
+sources or not: a dependency may have some.
+
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
-On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake` and
-`ninja-build`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
+On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake`,
+`ninja-build` and `git`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
 `libclang-rt-22-dev` for the [strict preset](#strict-preset), and `ccache`. The
 compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
 `.devcontainer/` of this repository is a working environment with all of them.
@@ -149,12 +154,13 @@ pipx uninstall sacrist      # if it was installed with pipx
 uv tool uninstall sacrist   # if it was installed with uv
 ```
 
-That removes the command and its environment. sacrist keeps nothing else on
-the machine: no configuration and no cache of its own. What is left is in the
-packages it built, and is safe to delete:
+That removes the command and its environment. sacrist keeps no configuration.
+What is left is safe to delete:
 
 - the `build/` directory of each package;
-- the `compile_commands.json` link in the root of each package.
+- the `compile_commands.json` link in the root of each package;
+- `~/.sacrist`, or the directory that `SACRIST_HOME` names, with the clones
+  and the builds of the [dependencies](#dependencies).
 
 The objects that ccache stored belong to ccache: `ccache --clear` empties its
 cache. The clone, if there is one, is an ordinary directory.
@@ -213,8 +219,9 @@ that start with `error:` and returns a status that is not zero.
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
-[the environment](#environment), [warnings](#warnings),
-[errors as values](#errors-as-values), [the manifest](#manifest), [debugging](#debugging) and
+[dependencies](#dependencies), [the environment](#environment),
+[warnings](#warnings), [errors as values](#errors-as-values),
+[the manifest](#manifest), [debugging](#debugging) and
 [the compiler cache](#compiler-cache).
 
 A package that `sacrist new` creates has the [strict preset](#strict-preset):
@@ -385,8 +392,75 @@ library.
 `run` fails and lists the binaries of the package. `--bin` and `--release` go
 together: `sacrist run --release --bin client`.
 
+### Dependencies
+
+The `[dependencies]` table of `sacrist.toml` names the libraries that the
+package uses. Each one comes from a git repository, and `tag`, `rev` or
+`branch` says which commit:
+
+```toml
+[dependencies]
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+```
+
+```cpp
+#include <fmt/core.h>
+
+int main() { fmt::print("Hello from {}!\n", "fmt"); }
+```
+
+There is nothing else to write: the next `sacrist build` or `sacrist run`
+clones the library with its submodules, builds it and links it into the
+library and the binaries of the package.
+
+- `git` is whatever `git clone` takes, with the credentials that git has. A
+  path of the machine may be relative to the package root.
+- One of these is needed, and only one:
+  - `tag` is the name of a tag. Once it is cloned, it is not looked for again:
+    a tag that moves later changes nothing.
+  - `rev` is the hash of a commit, whole or cut to at least 7 digits. It has
+    to be in the history of a branch or of a tag.
+  - `branch` is the name of a branch. Each build fetches it and uses its last
+    commit, so a build needs the repository to be within reach.
+- The name of the dependency is the name of its CMake package: with `fmt`,
+  sacrist looks for the package that `find_package(fmt)` finds, and links the
+  target `fmt::fmt`. A library that installs no CMake package with that name
+  needs a recipe, which sacrist does not support yet: for now it is an error.
+- The headers of a dependency are system headers: they give no warnings,
+  whatever `[lints]` says. In the `debug` profile of a package with the
+  [strict preset](#strict-preset), the inline code in them is checked as that
+  of the package is, so an unsigned number that wraps around there stops the
+  program.
+
+Each library is built by itself, apart from the package, with CMake and Ninja.
+It gets the compiler, the standard library and its `hardening`, and the flags
+of [the profile](#profiles) from the package, and the C++ standard too, unless
+it sets its own. It does not get the warnings of `[lints]`, nor what else the
+[strict preset](#strict-preset) turns on: it may use exceptions and RTTI, and
+its own code is not checked while the program runs. It is a static library,
+with position-independent code. Only what the library installs is built, so its
+tests and examples are not. The output of its build is only shown when it
+fails.
+
+What a library needs to find, such as another library, it looks for on the
+machine: dependencies of a dependency cannot be declared yet.
+
+The clones and the builds are kept in `~/.sacrist`, outside the package:
+
+| Directory | What it holds |
+| --- | --- |
+| `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, and what it installs. Another commit, profile, standard or compiler is another directory |
+
+`SACRIST_HOME` names another directory in its place. It may be relative to the
+directory sacrist is started in. Nothing in it has to be kept: what was
+deleted is cloned and built again. It cannot be moved, so after a change of
+`SACRIST_HOME` the libraries are cloned and built again too.
+
 ### Environment
 
+- `SACRIST_HOME` is the directory for the clones and the builds of the
+  [dependencies](#dependencies), `~/.sacrist` without it.
 - `CXX` chooses the C++ compiler, by a name in `PATH` or by a path, which may be
   relative to the directory sacrist is started in. It has to be a single
   program, without arguments, and it has to be Clang: any other compiler is an
@@ -398,7 +472,7 @@ together: `sacrist run --release --bin client`.
   itself and warns when one of them is set.
 - Building with another compiler, or with a compiler that was replaced at the
   same path, rebuilds the package from scratch. So does the first `.c` source
-  of a package that was built without one.
+  or the first dependency of a package that was built without one.
 
 ### Warnings
 
@@ -656,6 +730,12 @@ all the tables and keys that it takes:
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
 | `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
 | `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
+| `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
+| `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
+| `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | one is required | The tag, the hash of the commit or the branch to build |
+
+`[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:
+TOML has both ways to write it, and errors use the first.
 
 `[package]` is required. The other tables may be left out, and `[[bin]]` may
 be repeated, once for each binary that it declares.
@@ -675,17 +755,17 @@ error: /home/me/hello/sacrist.toml: unknown table [lint]: did you mean [lints]?
 ```
 
 The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]`,
-`[profile]` and then what sacrist does not know, and for each table what its keys hold comes before
-what only the rest of the package shows, such as a `path` that does not exist.
+`[profile]`, `[dependencies]` and then what sacrist does not know, and for
+each table what its keys hold comes before what only the rest of the package
+shows, such as a `path` that does not exist.
 
 - Invalid TOML is reported with its line and column, as in
   `sacrist.toml:3:6: invalid TOML`, or as `at the end of the file` for what
   does not end, and by itself: nothing else can be checked until it is fixed.
 - A table or a key that is not in the list above is an error, with the closest
   name that is. Only `[package.metadata]` holds whatever is put there.
-- The tables planned for later versions, `[dependencies]`,
-  `[dev-dependencies]`, `[override]` and `[workspace]`, are reported as not
-  supported yet.
+- The tables planned for later versions, `[dev-dependencies]`, `[override]`
+  and `[workspace]`, are reported as not supported yet.
 - `[[bin]] #2` is the second `[[bin]]` table of the file.
 - What an error quotes from the manifest is written as TOML would have it, in
   one line, with control characters as escapes such as `\u001b`. A long name

@@ -6,7 +6,7 @@ import os
 import pathlib
 
 from sacrist import cmake as cmake_lib
-from sacrist import errors, library
+from sacrist import dependencies, errors, library
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 
@@ -212,8 +212,9 @@ def cmake(
 ) -> str:
     """Returns the CMake code that defines the binaries of a package.
 
-    Each binary is linked to the library of the package, and includes its
-    headers from `src/` and, with a directory of its own, from there.
+    Each binary is linked to the library of the package and to its
+    dependencies. It includes the headers of the package from `src/` and, with
+    a directory of its own, from there.
 
     Args:
         package: The package.
@@ -250,6 +251,7 @@ def cmake(
             ")",
             f"target_include_directories({target} PRIVATE {include})",
             f"target_link_libraries({target} PRIVATE {link})",
+            *dependencies.link(package, target),
         ]
     return "".join(f"{line}\n" for line in lines)
 

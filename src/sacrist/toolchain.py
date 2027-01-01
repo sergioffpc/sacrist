@@ -120,6 +120,13 @@ _CCACHE = _Tool(
     where="as `ccache` in PATH",
     optional=True,
 )
+_GIT = _Tool(
+    name="git",
+    program="git",
+    version=re.compile(r"git version (\d+(?:\.\d+)*)"),
+    minimum=(2, 29),
+    where="as `git` in PATH",
+)
 
 # Where a record keeps the outcome of the check of ccache: its version, or
 # None for a ccache that is not there or cannot be used.
@@ -157,6 +164,7 @@ def check(
     build_dir: pathlib.Path,
     needs_c: bool,
     needs_libcxx: bool,
+    needs_git: bool,
 ) -> Toolchain:
     """Checks that the tools sacrist builds with are there and supported.
 
@@ -181,6 +189,8 @@ def check(
             compiler is only checked when `CC` chooses one.
         needs_libcxx: Whether the package has the strict preset and C++ to
             compile with libc++. Without it, libc++ is not looked for.
+        needs_git: Whether the package has dependencies to clone. Without
+            it, git is not looked for.
 
     Returns:
         The tools to build with.
@@ -197,6 +207,8 @@ def check(
     # A wrong CC is a mistake even when nothing is compiled as C.
     if needs_c or _CC.chosen:
         paths[_CC] = _locate_cc(cxx)
+    if needs_git:
+        paths[_GIT] = _locate(_GIT)
     ccache = _locate(_CCACHE)
 
     recorded = _read(record)
@@ -210,7 +222,7 @@ def check(
     expected = _identities(remembered)
     if needs_libcxx:
         for name in _LIBCXX_LIBRARIES:
-            expected[name] = _identity(_recorded_path(recorded, name))
+            expected[name] = identity(_recorded_path(recorded, name))
     if cxx is None or recorded != expected:
         problems = {tool: _problem(tool, path) for tool, path in paths.items()}
         if cxx is not None and problems[_CXX] is None:
@@ -233,7 +245,7 @@ def check(
         passed = _identities(paths | {_CCACHE: ccache})
         if needs_libcxx:
             for name in _LIBCXX_LIBRARIES:
-                passed[name] = _identity(
+                passed[name] = identity(
                     _answered_path(cxx, f"-print-file-name={name}")
                 )
         compilers = [key for key in (_CXX.key, _CC.key) if key in passed]
@@ -519,13 +531,13 @@ def _identities(paths: dict[_Tool, pathlib.Path | None]) -> dict[str, Any]:
     }
     for tool, path in paths.items():
         identities[tool.key] = {
-            **_identity(path),
+            **identity(path),
             "minimum": _dotted(tool.minimum),
         }
     return identities
 
 
-def _identity(path: pathlib.Path | None) -> dict[str, Any]:
+def identity(path: pathlib.Path | None) -> dict[str, Any]:
     """Returns what a record keeps of a file, or of None for no file."""
     try:
         if path is None:

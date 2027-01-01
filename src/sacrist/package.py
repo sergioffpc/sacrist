@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 import dataclasses
+import enum
 import os
 import pathlib
 import re
@@ -24,11 +25,14 @@ LIBCXX = "libc++"
 # The standard libraries that `stdlib` accepts.
 STDLIBS = (LIBSTDCXX, LIBCXX)
 
-# The name of a package or of a binary ends up in file names and in CMake
-# target names. No file that sacrist or CMake generates has a name of this
-# form with no extension.
+# The name of a package, of a binary or of a dependency ends up in file names
+# and in CMake target names. No file that sacrist or CMake generates has a name
+# of this form with no extension.
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NAME_RULE = "have only letters, digits, '-' and '_', and start with a letter"
+
+# The hash of a commit, whole or cut, with SHA-1 or SHA-256.
+_HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 
 _PATH_OF_SOURCE = "the path of a source, from the root of the package"
 
@@ -57,6 +61,62 @@ _BIN_KEYS = {
         required=True,
     ),
 }
+
+
+class ReferenceKind(enum.Enum):
+    """What says which commit of a dependency to build.
+
+    The value is its key in the manifest. A dependency has one of them.
+    """
+
+    TAG = "tag"
+    REV = "rev"
+    BRANCH = "branch"
+
+
+def _is_argument(value: object) -> bool:
+    """Returns whether a value is text that git can get as an argument."""
+    return isinstance(value, str) and value != "" and value.isprintable()
+
+
+_DEPENDENCY_KEYS = {
+    "git": manifest_lib.Key(
+        "the URL or the path of a git repository",
+        _is_argument,
+        required=True,
+    ),
+    "tag": manifest_lib.Key("the name of a tag", _is_argument),
+    "rev": manifest_lib.Key(
+        "the hash of a commit, with at least 7 digits",
+        lambda value: (
+            isinstance(value, str) and _HASH.fullmatch(value) is not None
+        ),
+    ),
+    "branch": manifest_lib.Key("the name of a branch", _is_argument),
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class Dependency:
+    """A library in git that the package uses.
+
+    Attributes:
+        name: The name of the dependency, which is that of its CMake
+            package.
+        git: The URL or the path of its repository, as the manifest has it.
+        kind: What `reference` is.
+        reference: The tag, the hash of the commit or the branch to build.
+    """
+
+    name: str
+    git: str
+    kind: ReferenceKind
+    reference: str
+
+    @property
+    def target(self) -> str:
+        """The CMake target that the package is linked to."""
+        return f"{self.name}::{self.name}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -96,6 +156,8 @@ class Package:
         bins: The binaries that the manifest declares.
         hardening: The hardening mode of the standard library in each
             profile whose table in the manifest sets one.
+        dependencies: The libraries that the package uses, in the order of
+            the manifest.
     """
 
     root: pathlib.Path
@@ -112,6 +174,7 @@ class Package:
     hardening: Mapping[profiles.Profile, str] = dataclasses.field(
         default_factory=dict
     )
+    dependencies: tuple[Dependency, ...] = ()
 
     @property
     def main(self) -> pathlib.Path:
@@ -206,9 +269,46 @@ def read_package(
             whole_archive=lib.get("whole-archive", False),
             bins=tuple(bins),
             hardening=profiles.hardening_from_manifest(manifest),
+            dependencies=_dependencies(manifest),
         ),
         manifest,
     )
+
+
+def _dependencies(
+    manifest: manifest_lib.Manifest,
+) -> tuple[Dependency, ...]:
+    """Reads the `[dependencies]` of a manifest.
+
+    Args:
+        manifest: The manifest. The mistakes of the table are reported to
+            it.
+
+    Returns:
+        The dependencies that have no mistake.
+    """
+    dependencies = []
+    tables = manifest.chosen_tables(
+        "dependencies", _DEPENDENCY_KEYS, is_name, _NAME_RULE
+    )
+    for name, table in tables.items():
+        given = [kind for kind in ReferenceKind if table.has(kind.value)]
+        if not given:
+            table.report(
+                "tag", "is missing: one of tag, rev and branch must be set"
+            )
+        elif len(given) > 1:
+            others = " and ".join(kind.value for kind in given[1:])
+            table.report(
+                given[0].value,
+                f"is set beside {others}: only one of tag, rev and branch "
+                "must be set",
+            )
+        else:
+            git, reference = table.get("git"), table.get(given[0].value)
+            if git is not None and reference is not None:
+                dependencies.append(Dependency(name, git, given[0], reference))
+    return tuple(dependencies)
 
 
 def _name(table: manifest_lib.Table) -> str | None:

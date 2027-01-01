@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from sacrist import editions, errors
+from sacrist import git as git_lib
 from sacrist import package as package_lib
 
 _MANIFEST = """\
@@ -34,12 +35,6 @@ _GITIGNORE = """\
 /build/
 /compile_commands.json
 """
-
-# The variables that send git to another repository than that of the directory
-# it runs in. git sets them for its hooks.
-_REPOSITORY_VARIABLES = frozenset(
-    ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
-)
 
 # What git says when neither the directory nor one above it has a repository.
 _NO_REPOSITORY = "not a git repository (or any "
@@ -133,16 +128,11 @@ def _git(path: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     Raises:
         OSError: git cannot be run.
     """
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in _REPOSITORY_VARIABLES
-    }
     return subprocess.run(
         ["git", *args],
         cwd=path,
         check=False,
-        env={**environment, "LC_ALL": "C"},
+        env={**git_lib.without_repository(os.environ), "LC_ALL": "C"},
         capture_output=True,
         text=True,
         errors="replace",

@@ -38,6 +38,7 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
 | lld | 22 | Where Clang does: `ld.lld` beside Clang, then in `PATH` |
 | CMake | 3.25 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
+| git, for dependencies | 2.29 or later | `git` in `PATH` |
 | ccache, optional | 4.11 or later | `ccache` in `PATH` |
 
 - The check runs before `build` and `run` generate anything. Commands that do
@@ -50,8 +51,10 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   `ld` would be a fifth tool, needed only at configure time.
 - `CC` and `CXX` each name a single program, without arguments. A relative path
   is relative to the directory sacrist is started in.
-- The C compiler is only looked for when the package has a `.c` source or `CC`
-  is set. A wrong `CC` is an error even when nothing is compiled as C.
+- The C compiler is only looked for when the package has a `.c` source or a
+  dependency, which may have one, or `CC` is set. A wrong `CC` is an error even
+  when nothing is compiled as C.
+- git is only looked for when the package has a dependency.
 - A tool that does not state its version in 10 seconds is reported as not
   answering.
 - A check that passed is recorded in `build/<profile>/.cmake/toolchain.json`:
@@ -70,12 +73,12 @@ findings are in `prototype/` on the branch `feature/prototype-dependency-provide
   `CCACHE_DISABLE=0`. The check is about the program: a wrong setting is left
   for ccache to report at each build, in its own words, and is not remembered
   as a ccache that cannot be used.
-- libc++ is checked for a package with the strict preset that has C++ to
-  compile with it. Clang has to compile and link a program that includes
-  `<version>`, which takes the headers, `libc++` and `libc++abi`. Without the
-  preset nothing is checked, even with `stdlib = "libc++"`: what is missing is
-  left for the compiler to report. The error of the check quotes the first
-  mistake of the compiler, and names the packages of Ubuntu 26.04.
+- libc++ is checked for a package with the strict preset that has C++, or a
+  dependency, to compile with it. Clang has to compile and link a program that
+  includes `<version>`, which takes the headers, `libc++` and `libc++abi`.
+  Without the preset nothing is checked, even with `stdlib = "libc++"`: what is
+  missing is left for the compiler to report. The error of the check quotes the
+  first mistake of the compiler, and names the packages of Ubuntu 26.04.
 - The record keeps the `libc++.so` and the `libc++abi.so` that Clang finds, as
   it keeps the tools. The headers are not followed. A record without the two
   does not count for a package that is checked for libc++, so a change of
@@ -98,6 +101,10 @@ another Clang the same list would not mean the same.
 (`RequiredNinjaVersionFor...` in `Source/cmGlobalNinjaGenerator.h`): from there
 on, CMake 3.25 generates the same build for every Ninja. CMake itself accepts
 Ninja from 1.3. Nothing older than Ninja 1.13.2 was tested.
+
+**git 2.29** is the first version that reads a repository with SHA-256 object
+names, such as that of sacrist. Nothing else that sacrist asks of git is as
+new. Only git 2.53.0 was run.
 
 **ccache 4.11** is the first version whose release notes list everything that
 sacrist asks of it (https://ccache.dev/releasenotes.html):
@@ -240,7 +247,7 @@ A mistake in the manifest is an error before CMake runs:
   and the key, what was found and what is accepted.
 - An unknown table or key is an error that suggests the closest valid name.
   `[package.metadata]` is the exception: nothing in it is ever an error.
-- A table that is planned for a later version, such as `[dependencies]`, is
+- A table that is planned for a later version, such as `[override]`, is
   an error that says it is not supported yet.
 - A package name has only letters, digits, `-` and `_`, and starts with a
   letter. `sacrist new` applies the same rule.
@@ -250,6 +257,13 @@ A mistake in the manifest is an error before CMake runs:
 ### Sources and versions
 
 - The sources are `git` (with `tag`, `rev` or `branch`), `path` and `system`.
+- A `git` dependency has exactly one of `tag`, `rev` and `branch`. `rev` is the
+  hash of a commit, which may be cut to 7 digits.
+- A `git` that is a path may be relative to the root of the package.
+- A tag or a commit that the clone has is not looked for again. A tag in the
+  clone is never moved. For a commit that the clone does not have, the branches
+  and the tags of the repository are fetched, and these tags are kept apart. A
+  branch is fetched at every build.
 - There is no semver. The lockfile keeps the exact commit, and only the root's
   lockfile counts.
 - `sacrist update [name]` resolves again what the manifest says. A tag that has
@@ -281,6 +295,52 @@ recipe in the whole graph.
   depends on the package.
 - Third-party libraries are built static, unless their options say otherwise,
   and their headers are `SYSTEM` headers.
+- The library of the package and each of its binaries are linked to every
+  dependency. A library with no sources is not: whatever uses its headers is.
+
+### Isolated builds
+
+CMake configures each third-party library as a project of its own, builds it
+and installs it in the cache. The generated project gets its CMake package with
+`find_package`, from the directory where it was installed and nowhere else.
+
+- The library gets what the whole graph has to share: the compilers, `cxx`,
+  `-stdlib`, the flags of the profile and the macros of
+  [`hardening`](#the-standard-library). With `_GLIBCXX_DEBUG` on one side
+  only, a container could not cross from the library to the package.
+- It is position-independent code, because the library of the package may be a
+  shared one.
+- It gets no warnings of `[lints]`, no `-fno-exceptions` and no `-fno-rtti`.
+  The rest of the hardening of the strict preset does not reach it yet.
+- The sanitizers of `debug` do reach the inline code of its headers, which is
+  compiled with the package: the list of what they ignore does not name the
+  dependencies yet.
+- `debug` is the build type `Debug` and `release` is `Release`, with the flags
+  of the profile in place of those of CMake. Without a build type, many
+  libraries choose one, and its flags with it.
+- Only the targets with an `install()` rule are built, with what they need.
+  CMake's file API, cmake-file-api(7), lists them. A library that is configured
+  as a project of its own often builds its tests too, through an option that
+  only it has: those of fmt 11.0.2 do not compile in C++23 with Clang 22. When
+  a file to install is missing, such as a header that only a custom target
+  generates, everything is built and the install is tried again.
+- `BUILD_TESTING` is off, so that a library does not look for what only its
+  tests need.
+- The variables that tie git to a repository, such as `GIT_DIR`, are removed
+  from the environment: in a hook of git, they would have the clone of a
+  dependency change the repository of the user. `DESTDIR` is removed too.
+- git runs with the configuration of the user, which may hold credentials and
+  says which protocols are allowed. What would break a clone or change its
+  files is overridden: the name of the remote, hooks and the ends of lines.
+- The package registries of CMake, that of the user and that of the system,
+  are neither written nor searched, or a library would find what another one
+  left there. The generated project does not search them either.
+- After a configure step that failed, the next one starts from an empty build
+  directory: what CMake had found out may have changed.
+- The output of git, CMake and the compiler is only shown when they fail. The
+  error names the dependency.
+- Ninja decides what is out of date in the build of a dependency, at every
+  build, as it does for the package.
 
 ### Transitive dependencies
 
@@ -359,9 +419,21 @@ warning.
 
 - `~/.sacrist/git/` holds the clones and `~/.sacrist/build/<name>-<hash>/` the
   builds. `SACRIST_HOME` changes the location.
+- `git/<name>-<hash>/` belongs to one repository, and the hash is that of its
+  URL. `repository/` in it is a bare clone, and each commit that was asked for
+  has a directory with its sources and submodules, named after the whole hash
+  of the commit: two projects can use two commits at the same time.
+- A clone and the sources of a commit are made in a temporary directory beside
+  their place and then renamed, so what is there is complete.
+- `build/<name>-<hash>/` has the CMake build directory in `build/` and what the
+  library installs in `install/`.
 - The key covers the commit, recipe, options, profile, standard, Clang version
   and target, standard library and its version, and the keys of the dependencies.
+  So far it is the hash of the directory of the sources, what CMake is given to
+  configure the library, and the files of the compilers.
 - Each entry has a lock, and is only valid once its final marker is written.
+  Neither is there yet: Ninja looks at each entry at every build, and two
+  sacrist processes must not build the same entry at the same time.
 - Entries contain absolute paths and cannot be moved.
 - `sacrist cache` shows the space used and `sacrist cache --prune 30d` deletes
   what is unused. `sacrist clean` only cleans the project's `build/`.

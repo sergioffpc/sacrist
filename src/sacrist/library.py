@@ -3,7 +3,7 @@
 import pathlib
 
 from sacrist import cmake as cmake_lib
-from sacrist import errors
+from sacrist import dependencies, errors
 from sacrist import package as package_lib
 
 SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c")
@@ -195,6 +195,9 @@ def cmake(
             "  POSITION_INDEPENDENT_CODE ON",
             ")",
             f"target_include_directories({name} PRIVATE {src})",
+            # A library with no sources has nothing to link: whatever uses
+            # its headers is linked to the dependencies itself.
+            *dependencies.link(package, name),
         ]
         scope = "PUBLIC"
     if include.is_dir():

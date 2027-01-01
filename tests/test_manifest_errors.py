@@ -83,7 +83,7 @@ def test_an_unknown_table_like_no_other_lists_the_tables(
     assert errors == [
         (
             "unknown table [zzz]: the tables are [package], [lib], [[bin]], "
-            "[lints] and [profile]"
+            "[lints], [profile] and [dependencies]"
         )
     ]
 
@@ -133,7 +133,7 @@ def test_a_key_outside_any_table_is_an_error(tmp_path: pathlib.Path) -> None:
     assert errors == [
         (
             "unknown key cxx outside a table: the tables are [package], [lib], "
-            "[[bin]], [lints] and [profile]"
+            "[[bin]], [lints], [profile] and [dependencies]"
         )
     ]
 
@@ -293,7 +293,7 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
         "\n[lints]\n"
         'warnings = ["-Wall", "error"]\n'
         "deny = 1\n"
-        "\n[dependencies]\n"
+        "\n[dev-dependencies]\n"
         "\n[tool]\n",
     )
 
@@ -308,8 +308,8 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
     assert errors[7].startswith('[lints]: warnings has "-Wall"')
     assert errors[8].startswith('[lints]: warnings has "error"')
     assert errors[9] == (
-        "[dependencies] is not supported yet: it is planned for a later "
-        "version of sacrist"
+        "[dev-dependencies] is not supported yet: it is planned for a "
+        "later version of sacrist"
     )
     assert errors[10].startswith("unknown table [tool]")
 
@@ -351,7 +351,6 @@ def test_a_table_planned_for_a_later_version_is_not_supported_yet(
     tmp_path: pathlib.Path,
 ) -> None:
     for table in (
-        "dependencies",
         "dev-dependencies",
         "override",
         "workspace",
@@ -434,7 +433,8 @@ def test_what_the_manifest_holds_is_never_printed_raw(
     cases = {
         f'{forged} = 1\n[package]\nname = "hello"\n': (
             f"unknown key {shown} outside a table: the tables are "
-            "[package], [lib], [[bin]], [lints] and [profile]"
+            "[package], [lib], [[bin]], [lints], [profile] and "
+            "[dependencies]"
         ),
         f'[package]\nname = "hello"\n{forged} = 1\n': (
             f"[package]: unknown key {shown}: the keys are name, version, "
@@ -442,7 +442,7 @@ def test_what_the_manifest_holds_is_never_printed_raw(
         ),
         f'[package]\nname = "hello"\n[{forged}]\n': (
             f"unknown table [{shown}]: the tables are [package], [lib], "
-            "[[bin]], [lints] and [profile]"
+            "[[bin]], [lints], [profile] and [dependencies]"
         ),
         f'[package]\nname = "hello"\n[lib]\ntype = {forged}\n': (
             f'[lib]: type is {shown}, but must be "static" or "shared"'
