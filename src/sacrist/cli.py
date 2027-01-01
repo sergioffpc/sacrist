@@ -52,7 +52,10 @@ def main(argv: list[str] | None = None) -> int:
     command = commands[args.command]
     if unknown:
         command.error(f"unexpected argument '{unknown[0]}' found")
-    if after_separator[1:] and args.command not in ("run", "bench"):
+    # argparse takes one such as `-1` for an argument, and not for an option.
+    if args.command == "test" and (args.filter or "").startswith("-"):
+        command.error(f"unexpected argument '{args.filter}' found")
+    if after_separator[1:] and args.command not in ("run", "test", "bench"):
         command.error(f"`sacrist {args.command}` takes no arguments after `--`")
 
     try:
@@ -87,7 +90,8 @@ def main(argv: list[str] | None = None) -> int:
             os.execv(binary, [str(binary), *program_args])
         elif args.command == "test":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            tests = tests_lib.find(package)
+            # One that cannot be chosen fails before anything is built.
+            tests = tests_lib.select(tests_lib.find(package), args.test)
             if not tests:
                 print(
                     "no tests to run: the package has no *_test.cpp in src/ "
@@ -104,7 +108,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.verbose,
                 build_lib.Goal(package_lib.Purpose.TEST, targets),
             )
-            programs.run(package, tests, outputs, [], "test binaries")
+            test_args = after_separator[1:]
+            if args.filter is not None:
+                test_args.insert(0, tests_lib.filter_argument(args.filter))
+            programs.run(package, tests, outputs, test_args, "test binaries")
         elif args.command == "bench":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             benchmarks = benchmarks_lib.find(package)
@@ -220,12 +227,34 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
         help="The arguments of the program",
     )
     program_args.required = False
-    _add_options(run_parser, has_bin=True)
+    _add_options(
+        run_parser,
+        target=("--bin", "The binary to run, when the package has several"),
+    )
 
     test_parser = command(
-        "test", "[OPTIONS]", "Build the package and run its tests"
+        "test",
+        "[OPTIONS] [FILTER] [-- [ARGS]...]",
+        "Build the package and run its tests",
     )
-    _add_options(test_parser)
+    arguments = test_parser.add_argument_group("Arguments")
+    arguments.add_argument(
+        "filter",
+        metavar="[FILTER]",
+        nargs="?",
+        help="A part of the names of the tests to run, or a GoogleTest filter",
+    )
+    # Only the help needs it, as in `bench`.
+    test_args = arguments.add_argument(
+        "test_args",
+        metavar="[ARGS]...",
+        nargs=argparse.SUPPRESS,
+        help="The arguments of each test binary",
+    )
+    test_args.required = False
+    _add_options(
+        test_parser, target=("--test", "The only integration test to run")
+    )
     bench_parser = command(
         "bench",
         "[OPTIONS] [-- [ARGS]...]",
@@ -287,24 +316,26 @@ def _age(text: str) -> int:
 
 
 def _add_options(
-    parser: usage.Parser, has_bin: bool = False, has_timings: bool = False
+    parser: usage.Parser,
+    target: tuple[str, str] | None = None,
+    has_timings: bool = False,
 ) -> None:
     """Adds the options of a command that builds the package.
 
     Args:
         parser: The parser of the command.
-        has_bin: Whether the command takes one of the binaries.
+        target: The option that chooses what to run by its name, and the help
+            of the option, if the command has one.
         has_timings: Whether the command can report the time of the build.
     """
     options = parser.add_argument_group("Options")
     # Without a default, these two leave alone what came before the command.
     _add_verbose(options, default=argparse.SUPPRESS)
     _add_help(options)
-    if has_bin:
+    if target:
+        option, text = target
         parser.add_argument_group("Target Selection").add_argument(
-            "--bin",
-            metavar="<NAME>",
-            help="The binary to run, when the package has several",
+            option, metavar="<NAME>", help=text
         )
     options = parser.add_argument_group("Compilation Options")
     options.add_argument(

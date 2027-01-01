@@ -3,7 +3,6 @@
 from collections.abc import Sequence
 
 from sacrist import binaries as binaries_lib
-from sacrist import errors
 from sacrist import package as package_lib
 from sacrist import programs
 
@@ -69,15 +68,4 @@ def select(
     Raises:
         errors.SacristError: None has the name.
     """
-    chosen = [each for each in benchmarks if name in (None, each.binary.name)]
-    if name is not None and not chosen:
-        available = ", ".join(each.binary.name for each in benchmarks)
-        raise errors.SacristError(
-            f"the package has no benchmark named {name} "
-            + (
-                f"(available: {available})"
-                if available
-                else "(bench/ has none)"
-            )
-        )
-    return chosen
+    return programs.select(benchmarks, name, "benchmark", "bench/")

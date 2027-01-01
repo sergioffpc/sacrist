@@ -1,9 +1,16 @@
 """The tests of a package: the unit tests, and the integration tests."""
 
+from collections.abc import Sequence
+
 from sacrist import binaries as binaries_lib
 from sacrist import package as package_lib
 from sacrist import programs
 from sacrist import unit_tests
+
+# In a filter of GoogleTest: any text, any character, the separator of the
+# patterns, and the start of those to leave out. The name of a test has none,
+# unless it is a typed one whose types are named by the user's own code.
+_FILTER_SYNTAX = "*?:-"
 
 
 def find(
@@ -27,6 +34,37 @@ def find(
     return programs.collect(
         package, (unit_tests.find, _find_integration), tolerant
     )
+
+
+def select(
+    tests: Sequence[programs.Program], name: str | None
+) -> list[programs.Program]:
+    """Chooses the tests of a package to run.
+
+    Args:
+        tests: The tests of the package.
+        name: The name of the only integration test that the user asked for,
+            or None. The unit tests have no name.
+
+    Returns:
+        The one with the name, or all of them without a name.
+
+    Raises:
+        errors.SacristError: No integration test has the name.
+    """
+    return programs.select(tests, name, "integration test", "tests/")
+
+
+def filter_argument(text: str) -> str:
+    """Returns the argument that has GoogleTest run some of the tests.
+
+    Args:
+        text: A part of the names of the tests to run. With any of the
+            characters that mean something in a filter of GoogleTest, it is
+            such a filter, which has to match the whole name.
+    """
+    is_pattern = any(character in _FILTER_SYNTAX for character in text)
+    return f"--gtest_filter={text if is_pattern else f'*{text}*'}"
 
 
 def has_c(package: package_lib.Package) -> bool:

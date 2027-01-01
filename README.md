@@ -226,6 +226,9 @@ the package is created without a repository, and a warning says why.
 | `sacrist build --timings` | Builds from nothing, and reports [where the time goes](#where-the-time-of-a-build-goes) |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
 | `sacrist test` | Builds the [unit tests](#unit-tests) and the [integration tests](#integration-tests) of the package, then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
+| `sacrist test Hello` | Runs the tests with `Hello` in their names, or those that a [GoogleTest filter](#choosing-the-tests-to-run) matches |
+| `sacrist test --test <name>` | Builds and runs one integration test |
+| `sacrist test -- a b` | Passes `a b` to each test binary |
 | `sacrist bench` | Builds the [benchmarks](#benchmarks) of the package in release, then runs them one by one. It takes `--locked` and `-v` too |
 | `sacrist bench --bench <name>` | Builds and runs one benchmark |
 | `sacrist bench -- a b` | Passes `a b` to each benchmark |
@@ -235,10 +238,10 @@ the package is created without a repository, and a warning says why.
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
 The options of sacrist come before the first argument of the program, and
-whatever comes after it is for the program. `bench` takes the arguments of the
-benchmarks after `--` alone. `--verbose` and `--locked` may come
-before the command too, as in `sacrist -v build`. The name of an option cannot
-be cut: `--rel` is an error.
+whatever comes after it is for the program. `test` and `bench` take the
+arguments of the tests and of the benchmarks after `--` alone. `--verbose` and
+`--locked` may come before the command too, as in `sacrist -v build`. The name of
+an option cannot be cut: `--rel` is an error.
 
 `build`, `run`, `test`, `bench` and `clean` work from the package root and from
 any directory below it. `run` returns the exit code of the program. A command
@@ -587,7 +590,8 @@ TEST(Message, SurvivesARoundTrip) {
   tests run in the root of the package, and `sacrist build` and `sacrist run` do
   not build them.
 - `sacrist test` runs the unit tests first, then the integration tests one by
-  one, in the order of their names. If one does not compile, none of them runs.
+  one, in the order of their names. If one of those to run does not compile, none
+  runs.
 - One that fails does not keep the others from running. With more than one to
   run, the last line names those that failed:
 
@@ -606,6 +610,37 @@ TEST(Message, SurvivesARoundTrip) {
 
 A test is built as `<package>.test.<name>` in `build/debug/` or `build/release/`,
 so it may have the name of a binary, of a benchmark or of the package.
+
+### Choosing the tests to run
+
+```sh
+sacrist test Hello                 # the tests with Hello in their names
+sacrist test 'Greeting.*'          # those that a GoogleTest filter matches
+sacrist test --test roundtrip      # one integration test
+sacrist test -- --gtest_list_tests # flags of the framework
+```
+
+- The name of a test is `<suite>.<test>`, as in `Greeting.SaysHello`. A filter
+  with a `*`, a `?`, a `:` or a `-` is one in the
+  [syntax of GoogleTest](https://google.github.io/googletest/advanced.html#running-a-subset-of-the-tests),
+  which has to match the whole name. Quote it, or the shell may change it.
+- A filter cannot start with `-`. To leave tests out, write `'*-Slow.*'`. To run
+  the test with exactly one name, write
+  `sacrist test -- --gtest_filter=Greeting.SaysHello`.
+- Every test binary is built and runs with the filter. In one where no test
+  matches, GoogleTest says that it ran none, and that is not a failure: after a
+  mistake in the filter, `sacrist test` succeeds.
+- `--test <name>` builds and runs one [integration test](#integration-tests), so
+  another test that does not compile is not in its way. With a name that none
+  has, `test` fails and lists those of the package. It goes with a filter too:
+  `sacrist test --test roundtrip Message`. The unit tests have no name to choose
+  them by.
+- Whatever follows `--` is passed to each test binary that runs, as it is and
+  after the filter.
+
+The filter is for GoogleTest: each binary gets it as `--gtest_filter`. One with
+another framework, or with a `main` of its own, may refuse that argument or
+ignore it. For these, use the flags of the framework, after `--`.
 
 ### Benchmarks
 
