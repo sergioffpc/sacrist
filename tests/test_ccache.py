@@ -841,6 +841,30 @@ def test_every_binary_of_a_second_checkout_comes_from_the_cache(
     assert _stats() == {"hits": 5, "misses": 0}
 
 
+def test_a_test_runs_the_binaries_of_its_own_checkout(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    packages = [_new_package(tmp_path / name) for name in ("first", "second")]
+    for package in packages:
+        helpers.write(package, "src/unit_test.cpp", "int main() {}\n")
+        helpers.write(
+            package,
+            "tests/path.cpp",
+            "#include <cstdio>\n\n"
+            "int main() { return std::puts(SACRIST_BIN_EXE_hello) < 0; }\n",
+        )
+
+        _zero_stats()
+        tested = helpers.sacrist("test", cwd=package, env=env)
+
+        assert tested.returncode == 0, tested.stderr
+        assert tested.stdout == f"{package}/build/debug/hello\n"
+    # The binary and the unit tests come from the first one. The integration
+    # test does not: the path in it is another.
+    assert _stats() == {"hits": 2, "misses": 1}
+
+
 def test_the_sources_of_every_target_are_compiled_through_ccache(
     tmp_path: pathlib.Path, path_without_ccache: str
 ) -> None:

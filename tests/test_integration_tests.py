@@ -385,15 +385,20 @@ def test_a_package_may_have_integration_tests_alone(
     assert not (tmp_path / "build" / "debug" / "hello.test").exists()
 
 
-def test_a_package_of_binaries_has_no_library_to_test(
+def test_a_package_may_have_binaries_and_integration_tests_alone(
     tmp_path: pathlib.Path,
 ) -> None:
     helpers.write(tmp_path, "sacrist.toml", _MANIFEST)
-    helpers.write(tmp_path, "src/main.cpp", "#error not built\n")
-    helpers.write(tmp_path, "tests/a.cpp", _plain("a"))
+    helpers.write(tmp_path, "src/main.cpp", _plain("binary"))
+    helpers.write(
+        tmp_path,
+        "tests/a.cpp",
+        "#include <cstdlib>\n\n"
+        "int main() { return std::system(SACRIST_BIN_EXE_hello); }\n",
+    )
 
-    # The binary is not built for it.
-    assert _test(tmp_path) == "a ran\n"
+    # There is no library, but there is a binary to run.
+    assert _test(tmp_path) == "binary ran\n"
 
 
 def test_a_directory_with_no_test_says_that_there_are_none(
@@ -614,10 +619,13 @@ def test_no_command_undoes_the_work_of_another(
         _WITH_CHECK,
     )
     own = {
-        "build -r": ["main.cpp"],
+        "build -r": [],
         "test -r": ["size.cpp", "sum.c", "three_test.cpp"],
         "bench": ["sort.cpp"],
     }
+    # Both build the binary, as an integration test may run it.
+    first_with_binary = next(each for each in commands if each != "bench")
+    own[first_with_binary] = sorted(["main.cpp", *own[first_with_binary]])
 
     compiled = []
     for command in [*commands, *commands]:

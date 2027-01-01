@@ -26,6 +26,7 @@ class Program:
         title: What the user calls it, such as "benchmark sum", or None for
             the unit tests: they have neither a name nor a main source, and go
             by the path of their file.
+        options: Flags of the compiler, besides those of the package.
     """
 
     binary: binaries_lib.Binary
@@ -33,6 +34,7 @@ class Program:
     output: str
     include: tuple[pathlib.Path, ...] = ()
     title: str | None = None
+    options: tuple[str, ...] = ()
 
 
 def may_be_source(path: pathlib.Path) -> bool:
@@ -163,6 +165,7 @@ def cmake(
             program.output,
             list(program.include),
             purpose,
+            program.options,
         )
     return "".join(f"{line}\n" for line in lines)
 
