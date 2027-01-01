@@ -35,6 +35,12 @@ uv run ruff format --check
 The tests are end-to-end: they run the `sacrist` command line on packages
 created in temporary directories, and build them with the real toolchain.
 
+In the devcontainer, `sacrist` is in `PATH` and runs the code of the checkout
+that the container was created with, from any directory: a change to the code
+takes effect at once. In another worktree, `uv run sacrist` runs the code of
+that worktree. Outside the devcontainer, `uv tool install --editable .` gives
+the same command.
+
 Enable the git hooks once per clone:
 
 ```sh
