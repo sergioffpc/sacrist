@@ -234,6 +234,7 @@ class Table:
         self._where = where
         self._keys = keys
         self._given = frozenset(values or ())
+        self._reported: set[str] = set()
         self._values: dict[str, Any] = {}
         for key, value in (values or {}).items():
             if key in keys:
@@ -292,7 +293,8 @@ class Table:
                 What it says of the manifest is as `show` returns it.
         """
         problem = f"{self._where}: {show_name(key)} {message}"
-        if problem not in self._problems:
+        if problem not in self._reported:
+            self._reported.add(problem)
             self._problems.append(problem)
 
 
@@ -317,7 +319,9 @@ class Manifest:
         self._tables: dict[str, str] = {}
         try:
             if text is None:
-                text = path.read_text(encoding="utf-8")
+                # Python would make a line break of a carriage return alone,
+                # which TOML does not allow.
+                text = path.read_bytes().decode("utf-8")
         except UnicodeDecodeError as error:
             raise ManifestError(
                 [f"{path}: the file is not UTF-8 text"]

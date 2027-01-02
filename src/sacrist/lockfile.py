@@ -215,8 +215,9 @@ def _read(path: pathlib.Path) -> dict[str, _Entry]:
         OSError: The file cannot be read.
     """
     try:
+        # As in the manifest, a carriage return alone is a mistake.
         values = manifest_lib.parsed(
-            path.read_text(encoding="utf-8"), "lockfile"
+            path.read_bytes().decode("utf-8"), "lockfile"
         )
     except FileNotFoundError:
         return {}

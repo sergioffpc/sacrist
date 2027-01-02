@@ -1,0 +1,43 @@
+# Gives sacrist many more generated files than the tests of a pull request do,
+# and new ones each time. CONTRIBUTING.md says what to do when it fails.
+name: Generated files
+
+on:
+  schedule:
+    - cron: "13 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    name: Many generated files
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    # The image of the CI, with the same tools.
+    container:
+      image: docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    steps:
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            ca-certificates ccache clang-22 cmake curl git libc++-22-dev \
+            libc++abi-22-dev libclang-rt-22-dev lld-22 llvm-22 ninja-build \
+            python3 python3-venv
+          ln -s /usr/lib/llvm-22/bin/* /usr/local/bin/
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the project
+        run: uv sync --locked
+      - name: Test
+        # The smallest input that fails is in the log, after "Failing test
+        # case". The seed, which is the number of the run, gives the same files
+        # again with the same Python, whose version pytest prints first.
+        run: |
+          uv run pytest tests/test_generated_files.py -n auto \
+            --hypothesis-profile=long --hypothesis-seed=${{ github.run_id }}
