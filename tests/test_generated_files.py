@@ -460,7 +460,10 @@ def _said_by_cmake(calls: list[dict[str, Any]]) -> dict[str, Any]:
                 targets[arguments[0]] = arguments[1:]
             case "target_link_libraries":
                 # The first one is for what comes before the dependencies.
-                links.setdefault(arguments[0], []).extend(arguments[2:])
+                links.setdefault(arguments[0], []).extend(
+                    re.sub(r"^\$<TARGET_NAME:(.*-NOTFOUND)>$", r"\1", each)
+                    for each in arguments[2:]
+                )
             case "find_package":
                 said["packages"].append(arguments[0])
             case "sacrist_check_targets":

@@ -401,7 +401,9 @@ A mistake in the manifest is an error before CMake runs:
   it refuses to configure a project with such an include directory, as that of
   `src/bin/x-NOTFOUND/main.cpp` is. So each include directory of a binary has a
   `/` at its end in the generated project. CMake drops it, and the compiler gets
-  the path without it.
+  the path without it. It refuses to link a target with such a name too, as that
+  of a dependency may be, unless the name is in a generator expression:
+  `$<TARGET_NAME:x::x-NOTFOUND>`.
 
 ## Dependencies
 

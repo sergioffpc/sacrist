@@ -90,7 +90,8 @@ function(sacrist_check_targets dependency)
       list(APPEND missing ${{name}})
     endif()
   endforeach()
-  if(missing)
+  # A list such as `no` or `x-NOTFOUND` is false by itself.
+  if(NOT "${{missing}}" STREQUAL "")
     file(WRITE "${{CMAKE_BINARY_DIR}}/{_MISSING_TARGETS}"
       "${{dependency}};${{missing}}")
     message(FATAL_ERROR "${{dependency}} has no target to link: ${{missing}}")
@@ -526,7 +527,11 @@ def link(
     lines = []
     for dependency in package.dependencies_for(purpose):
         for linked in dependency.targets:
-            lines.append(f"target_link_libraries({target} PRIVATE {linked})")
+            # CMake takes the name for that of a library that it did not find.
+            # It does not look for that in an expression.
+            is_marked = linked.endswith("-NOTFOUND")
+            item = f"$<TARGET_NAME:{linked}>" if is_marked else linked
+            lines.append(f"target_link_libraries({target} PRIVATE {item})")
     return lines
 
 

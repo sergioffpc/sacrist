@@ -235,3 +235,33 @@ def test_a_package_in_a_directory_named_as_what_is_not_found_is_built(
 
     assert helpers.run(package) == "one\n"
     assert (package / "build" / "debug" / f"lib{_NOT_FOUND}.a").is_file()
+
+
+def test_a_dependency_with_a_target_named_as_what_is_not_found_is_linked(
+    tmp_path: pathlib.Path,
+) -> None:
+    _library(tmp_path, _NOT_FOUND, _NOT_FOUND)
+    package = helpers.new_package(
+        tmp_path, f'{_NOT_FOUND} = {{ git = "../library", tag = "v1" }}'
+    )
+
+    assert helpers.run(package) == "hi\n"
+
+
+# CMake takes each of them for false.
+@pytest.mark.parametrize("target", ["a-NOTFOUND", "NOTFOUND", "no", "off", "0"])
+def test_a_target_that_is_missing_is_an_error_whatever_its_name(
+    tmp_path: pathlib.Path, target: str
+) -> None:
+    helpers.greet(tmp_path)
+    package = helpers.new_package(
+        tmp_path,
+        f'greet = {{ git = "../greet", tag = "v1", targets = ["{target}"] }}',
+    )
+
+    assert helpers.errors(package) == [
+        (
+            "dependency greet: the library exports no target to link named "
+            f'"{target}" (available: "greet::greet")'
+        )
+    ]
