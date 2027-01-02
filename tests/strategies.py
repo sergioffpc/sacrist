@@ -311,20 +311,23 @@ def _dependencies(
 
 
 def _add_deps(draw: _Draw, values: _Values) -> None:
-    """Draws the names in each `deps`: those of dependencies that come before.
+    """Draws the names in each `deps`, so that no dependency needs itself.
 
-    So none of them needs itself. A `deps` that can have no name is taken out.
+    A `deps` that can have no name is taken out.
 
     Args:
         draw: Draws from a strategy.
         values: What the manifest holds. Its tables are changed.
     """
-    # The purposes of each dependency so far, which have to cover those of the
-    # ones that need it. Every build has those of `[dependencies]`.
+    # Those of a table are in any order, whatever that of the manifest. Each
+    # one only needs some that come before it here.
     purposes: dict[str, set[str]] = {}
     for kind in DEPENDENCIES:
-        for name, table in values.get(kind, {}).items():
-            own = {"test", "bench", "build"}
+        tables = values.get(kind, {})
+        for name in draw(st.permutations(list(tables))):
+            table = tables[name]
+            # Every build has those of `[dependencies]`.
+            own = {"build", "test", "bench"}
             if kind == "dev-dependencies":
                 own = set(table.get("for", ("test", "bench")))
             names = [each for each, those in purposes.items() if own <= those]

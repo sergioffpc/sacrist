@@ -286,6 +286,14 @@ def _with_options(options: str) -> str:
     text=_with_options("A = true, B = false, C = 1_0.5, D = 1_000, E = 1.10"),
     command="build",
 )
+# Each one is built after those that it needs, whatever the order here.
+@hypothesis.example(
+    text=f"{_START}[dependencies]\n"
+    "a = { git = 'x', deps = ['c', 'b'] }\n"
+    "b = { git = 'x', deps = ['c'] }\n"
+    "c = { git = 'x' }\n",
+    command="build",
+)
 def test_the_project_has_what_the_manifest_says_and_nothing_else(
     parent: pathlib.Path, text: str, command: str
 ) -> None:
