@@ -19,7 +19,6 @@ from sacrist import errors
 
 # The tables that the design plans for later versions.
 _PLANNED_TABLES = (
-    "dev-dependencies",
     "override",
     "workspace",
 )
@@ -59,6 +58,25 @@ class ManifestError(errors.SacristError):
         """
         super().__init__("\n".join(problems))
         self.problems = problems
+
+
+class Float(float):
+    """A number with a fraction or an exponent, which is shown as written.
+
+    One such as 1.10 may be a version, which is not 1.1.
+    """
+
+    def __init__(self, text: str) -> None:
+        """Creates the number.
+
+        Args:
+            text: The number, as the manifest has it.
+        """
+        self._text = text
+
+    def __str__(self) -> str:
+        """Returns the text that the manifest has."""
+        return self._text
 
 
 @dataclasses.dataclass(frozen=True)
@@ -454,6 +472,16 @@ class Manifest:
                 )
         return tables
 
+    def report(self, where: str, message: str) -> None:
+        """Reports a mistake that is not in a key of a table.
+
+        Args:
+            where: The table that it is in, as an error names it.
+            message: What is wrong. What it says of the manifest is as `show`
+                returns it.
+        """
+        self._problems.append(f"{where}: {message}")
+
     def check(self) -> None:
         """Reports every mistake found, once all the tables were read.
 
@@ -513,7 +541,7 @@ def parsed(text: str, kind: str) -> dict[str, Any]:
             "must not have"
         )
     try:
-        return tomllib.loads(text)
+        return tomllib.loads(text, parse_float=Float)
     except tomllib.TOMLDecodeError as error:
         # The message quotes what it found as Python shows it, escaped.
         message = str(error)

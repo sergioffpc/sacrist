@@ -1,6 +1,6 @@
 [project]
 name = "sacrist"
-version = "0.2.0"
+version = "0.3.0"
 description = "A build tool and package manager for C++ projects"
 readme = "README.md"
 license = "MIT"

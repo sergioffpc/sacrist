@@ -9,11 +9,13 @@ Everything is kept in the directory that `home` returns:
     build/<name>-<hash>/build       the CMake build directory of a library
     build/<name>-<hash>/install     what the library installs
     build/<name>-<hash>/hardening   what hardens it, for a strict package
+    build/<name>-<hash>/unused-options
+                                    the options that it does not use, if any
 
 Each `<name>-<hash>` is an entry of the cache, with the files of `cache` in it.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import contextlib
 import dataclasses
 import hashlib
@@ -34,10 +36,12 @@ from sacrist import git as git_lib
 from sacrist import hardening
 from sacrist import lockfile as lockfile_lib
 from sacrist import manifest as manifest_lib
+from sacrist import options as options_lib
 from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import recipes
+from sacrist import timings
 from sacrist import toolchain as toolchain_lib
 
 # CMake's name for the build type of each profile. A library may choose one
@@ -50,6 +54,11 @@ _BUILD_TYPES = {
 # Where CMake describes a build directory to other programs, in it, as
 # cmake-file-api(7) says.
 _DESCRIPTIONS = pathlib.Path(".cmake", "api", "v1")
+
+# The file of an entry with the name of each option that the library did not
+# use when it was configured, one in each line. It is there before the entry is
+# complete. A build without such options has none.
+_UNUSED_OPTIONS = "unused-options"
 
 # The variables that have find_package search the package registries of CMake,
 # that of the user and that of the system.
@@ -87,6 +96,10 @@ function(sacrist_check_targets dependency)
     message(FATAL_ERROR "${{dependency}} has no target to link: ${{missing}}")
   endif()
 endfunction()"""
+
+# The directory of each CMake package of each dependency, by the name of the
+# dependency and then by that of the package.
+Packages = dict[str, dict[str, pathlib.Path]]
 
 # What the configuration of the user must not change in a clone. What decides
 # which repositories can be reached, and how, stays that of the user.
@@ -152,6 +165,28 @@ def home() -> pathlib.Path:
     return pathlib.Path(path) if chosen else pathlib.Path(path) / ".sacrist"
 
 
+def may_clone(
+    package: package_lib.Package, purpose: package_lib.Purpose | None
+) -> bool:
+    """Returns whether `build` may have to clone a dependency.
+
+    That is one that it needs, even if its clone is there, or one whose commit
+    the lockfile lacks.
+
+    Args:
+        package: The package.
+        purpose: What is built besides the library and the binaries, if
+            anything.
+
+    Raises:
+        errors.SacristError: The lockfile cannot be used.
+    """
+    lockfile = lockfile_lib.Lockfile(package.root)
+    return bool(package.dependencies_for(purpose)) or any(
+        lockfile.commit(each) is None for each in package.dev_dependencies
+    )
+
+
 def build(
     package: package_lib.Package,
     profile: profiles.Profile,
@@ -161,8 +196,13 @@ def build(
     project: pathlib.Path,
     locked: bool,
     verbose: bool,
-) -> dict[str, pathlib.Path]:
+    recording: timings.Recording,
+    purpose: package_lib.Purpose | None = None,
+) -> Packages:
     """Clones and builds the dependencies of a package.
+
+    Of the dev-dependencies, it clones and builds those for the purpose. Any
+    other is not built, and is only cloned if the lockfile lacks its commit.
 
     Each library is built by itself, as a static one, and installed beside
     its build. What git, CMake and the compiler say is only shown when they
@@ -176,18 +216,20 @@ def build(
         package: The package.
         profile: The profile to build in.
         toolchain: The tools to build with. They include a C compiler if
-            there is any dependency.
+            there is any dependency to build.
         profile_flags: The compiler flags of the profile, for C++ and C.
         cxx_flags: The compiler flags that the whole graph must share, for
             C++ alone.
-        project: The generated project of the last build, which may not be
-            there. The user is not told again of the builds that it uses.
+        project: The directory of the generated project, as the last builds
+            left it. The user is not told again of the builds that it uses.
         locked: Whether to fail if the lockfile needs to change.
         verbose: Whether to show the commands and their output.
+        recording: What took how long is added to it.
+        purpose: What is built besides the library and the binaries, if
+            anything.
 
     Returns:
-        The directory of the CMake package of each dependency, by the name
-        of the dependency.
+        The CMake packages of each dependency that was built.
 
     Raises:
         errors.SacristError: A dependency cannot be cloned or built, or
@@ -198,12 +240,36 @@ def build(
     """
     lockfile = lockfile_lib.Lockfile(package.root)
     if locked:
-        lockfile.check(package.dependencies)
-    if not package.dependencies:
+        lockfile.check(package.all_dependencies)
+    if not package.all_dependencies:
         lockfile.update((), {})
         return {}
     directory = home()
     git_environment = git_lib.without_repository(toolchain.environment)
+
+    def find_sources(dependency: package_lib.Dependency) -> pathlib.Path:
+        with recording.sources(dependency.name):
+            return _sources(
+                dependency,
+                lockfile.commit(dependency),
+                package.root,
+                directory / "git",
+                git_environment,
+                verbose,
+            )
+
+    needed = package.dependencies_for(purpose)
+    sources = {each.name: find_sources(each) for each in needed}
+    # The directory of the sources has the name of their commit.
+    commits = {name: path.name for name, path in sources.items()}
+    for each in package.dev_dependencies:
+        if each not in needed:
+            commits[each.name] = (
+                lockfile.commit(each) or find_sources(each).name
+            )
+    lockfile.update(package.all_dependencies, commits)
+    if not needed:
+        return {}
     environment = cache_lib.build_environment(git_environment, toolchain)
     arguments = _configure_arguments(
         package, profile, toolchain, profile_flags, cxx_flags
@@ -216,25 +282,13 @@ def build(
     shared_key = cache_lib.shared_key(
         arguments, hardening_files, toolchain, package.stdlib, environment
     )
-    sources = {
-        dependency.name: _sources(
-            dependency,
-            lockfile.commit(dependency),
-            package.root,
-            directory / "git",
-            git_environment,
-            verbose,
-        )
-        for dependency in package.dependencies
-    }
-    # The directory of the sources has the name of their commit.
-    lockfile.update(
-        package.dependencies,
-        {name: path.name for name, path in sources.items()},
+    used = "".join(
+        path.read_text(encoding="utf-8")
+        for path in project.rglob("CMakeLists.txt")
     )
-    used = project.read_text(encoding="utf-8") if project.is_file() else ""
     packages = {}
-    for dependency in package.dependencies:
+    for dependency in needed:
+        start = recording.now()
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
@@ -244,33 +298,47 @@ def build(
             hardening_files,
             shared_key,
             environment,
+            used,
             verbose,
         )
-        if reused and _paths(packages[dependency.name]) not in used:
-            _say(f"reusing the build of {dependency.name}")
+        recording.add_dependency(dependency.name, start, reused)
     return packages
 
 
 def cmake(
-    package: package_lib.Package, packages: dict[str, pathlib.Path]
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose | None = None,
 ) -> str:
-    """Returns the CMake code that finds the dependencies of a package.
+    """Returns the CMake code that finds some dependencies of a package.
 
     The code fails when a dependency lacks a target to link, and
     `missing_targets` then returns the error.
 
     Args:
         package: The package.
-        packages: The directory of the CMake package of each dependency, as
-            `build` returns them.
+        packages: The CMake packages of each dependency, as `build` returns
+            them.
+        purpose: What to find the dev-dependencies for, or None to find those
+            of `[dependencies]`.
 
     Returns:
-        The CMake code.
+        The CMake code, for the directory that it is in.
     """
-    if not packages:
+    wanted = package.dependencies
+    if purpose:
+        wanted = package.dependencies_for(purpose)[len(wanted) :]
+    if not wanted:
         return ""
     # A package may look for others, as the isolated builds do.
     lines = ["", *(f"set({name} OFF)" for name in _REGISTRIES_TO_SEARCH)]
+    # CMake remembers where a package was when it runs again. A library that
+    # looks for a dev-dependency would find it once that was built, although it
+    # is for the tests or the benchmarks alone.
+    for dependency in package.dev_dependencies:
+        lines += [
+            f"unset({name}_DIR CACHE)" for name in dependency.cmake_packages
+        ]
     lines += [
         _CHECK_TARGETS,
         "",
@@ -278,17 +346,24 @@ def cmake(
         # those of any other target that is defined from here on are too.
         "set_property(DIRECTORY PROPERTY SYSTEM ON)",
     ]
-    for dependency in package.dependencies:
-        name, directory = dependency.name, packages[dependency.name]
+    for dependency in wanted:
+        lines.append("")
+        found = packages[dependency.name]
+        # CMake remembers where a package was, and looks nowhere else. All of
+        # them are set first, as one may look for another.
         lines += [
-            "",
-            # CMake remembers where a package was, and looks nowhere else.
-            f"unset({name}_DIR CACHE)",
-            f"find_package({name} CONFIG REQUIRED",
-            f"  {_paths(directory)}",
-            "  NO_DEFAULT_PATH)",
-            f"sacrist_check_targets({name} {' '.join(dependency.targets)})",
+            f"set({name}_DIR {cmake_lib.quoted(directory.as_posix())} "
+            'CACHE PATH "" FORCE)'
+            for name, directory in found.items()
         ]
+        for name, directory in found.items():
+            lines += [
+                f"find_package({name} CONFIG REQUIRED",
+                f"  {_paths(directory)}",
+                "  NO_DEFAULT_PATH)",
+            ]
+        targets = " ".join(dependency.targets)
+        lines.append(f"sacrist_check_targets({dependency.name} {targets})")
     lines += [
         "",
         "set_property(DIRECTORY PROPERTY SYSTEM OFF)",
@@ -305,19 +380,114 @@ def _paths(directory: pathlib.Path) -> str:
     return f"PATHS {cmake_lib.quoted(directory.as_posix())}"
 
 
-def link(package: package_lib.Package, target: str) -> list[str]:
+def remember(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose,
+    record: pathlib.Path,
+) -> None:
+    """Records the dependencies for a purpose, which CMake found.
+
+    Args:
+        package: The package.
+        packages: The CMake packages of each dependency, as `build` returns
+            them for the purpose.
+        purpose: The purpose.
+        record: The file to record them in.
+    """
+    record.write_text(
+        json.dumps(_description(package, packages, purpose), indent=2),
+        encoding="utf-8",
+    )
+
+
+def recall(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose,
+    record: pathlib.Path,
+) -> Packages | None:
+    """Returns the dependencies for a purpose that a build does not have.
+
+    The generated project can then go on having the tests or the benchmarks, so
+    that clangd knows how to compile them, and nothing of theirs is built. Nor
+    can they make the build fail: CMake got the same the last time, and found
+    everything.
+
+    Args:
+        package: The package.
+        packages: The CMake packages of each dependency that the build has.
+        purpose: The purpose.
+        record: The file that `remember` wrote, which may not be there.
+
+    Returns:
+        The CMake packages of each dependency for the purpose, or None if they
+        are not the recorded ones or are no longer there.
+    """
+    used = package.dependencies_for(purpose)
+    if used == package.dependencies:
+        return packages
+    found = {}
+    try:
+        recorded = json.loads(record.read_text(encoding="utf-8"))
+        for each in used:
+            found[each.name] = packages.get(each.name) or {
+                name: pathlib.Path(directory)
+                for name, directory in recorded[each.name]["packages"].items()
+            }
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+    if recorded != _description(package, found, purpose):
+        return None
+    for directories in found.values():
+        if not all(directory.is_dir() for directory in directories.values()):
+            return None
+    return found
+
+
+def _description(
+    package: package_lib.Package,
+    packages: Packages,
+    purpose: package_lib.Purpose,
+) -> dict[str, Any]:
+    """Returns what the record has of each dependency for a purpose.
+
+    That is all that the manifest says of it, the commit in the lockfile, which
+    has to be up to date, and where its CMake packages are.
+    """
+    lockfile = lockfile_lib.Lockfile(package.root)
+    return {
+        each.name: {
+            "manifest": repr(each),
+            "commit": lockfile.commit(each),
+            "packages": {
+                name: directory.as_posix()
+                for name, directory in packages[each.name].items()
+            },
+        }
+        for each in package.dependencies_for(purpose)
+    }
+
+
+def link(
+    package: package_lib.Package,
+    target: str,
+    purpose: package_lib.Purpose | None = None,
+) -> list[str]:
     """Returns the CMake lines that link a target to the dependencies.
 
     Args:
         package: The package.
         target: A target of the package that has sources.
+        purpose: What the target is for, if it is linked to the
+            dev-dependencies for that.
 
     Returns:
         The lines. The headers of the dependencies are `SYSTEM` headers:
         the code that `cmake` returns sees to that.
     """
     lines = []
-    for dependency in package.dependencies:
+    for dependency in package.dependencies_for(purpose):
         for linked in dependency.targets:
             lines.append(f"target_link_libraries({target} PRIVATE {linked})")
     return lines
@@ -325,7 +495,7 @@ def link(package: package_lib.Package, target: str) -> list[str]:
 
 def missing_targets(
     package: package_lib.Package,
-    packages: dict[str, pathlib.Path],
+    packages: Packages,
     build_dir: pathlib.Path,
     environment: dict[str, str],
 ) -> errors.SacristError | None:
@@ -333,8 +503,8 @@ def missing_targets(
 
     Args:
         package: The package.
-        packages: The directory of the CMake package of each dependency, as
-            `build` returns them.
+        packages: The CMake packages of each dependency, as `build` returns
+            them.
         build_dir: The CMake build directory of the generated project.
         environment: The environment to run CMake in.
 
@@ -350,7 +520,7 @@ def missing_targets(
     # is from. So it runs again, and writes down its commands with the file
     # that each one is in.
     trace = build_dir / "trace.json"
-    process.output_of_failure(
+    process.output_of(
         [
             *("cmake", build_dir, "--trace-expand", "--trace-format=json-v1"),
             f"--trace-redirect={trace}",
@@ -360,12 +530,15 @@ def missing_targets(
     )
     name, *missing = report.read_text(encoding="utf-8").split(";")
     builds = home() / "build"
-    entry = builds / packages[name].relative_to(builds).parts[0]
+    directory = next(iter(packages[name].values()))
+    entry = builds / directory.relative_to(builds).parts[0]
     available = _defined_libraries(trace, entry)
     trace.unlink()
     report.unlink()
 
-    (dependency,) = (each for each in package.dependencies if each.name == name)
+    (dependency,) = (
+        each for each in package.all_dependencies if each.name == name
+    )
     problem = "the library exports no target to link named " + " or ".join(
         map(manifest_lib.show, missing)
     )
@@ -540,7 +713,7 @@ def _checkout(
         # Many servers still give it to whoever names it.
         refspec = f"{locked}:{_COMMITS}/{locked}"
         fetch = ("fetch", "--no-auto-gc", "--no-tags", url, refspec)
-        process.output_of_failure(
+        process.output_of(
             _git_command(_git_dir(repository), *fetch), environment, verbose
         )
         commit = _commit(dependency, repository, environment)
@@ -645,12 +818,17 @@ def _build(
     hardening_files: dict[str, str],
     shared_key: dict[str, Any],
     environment: dict[str, str],
+    used: str,
     verbose: bool,
-) -> tuple[pathlib.Path, bool]:
-    """Builds a library and its CMake package, unless they are there.
+) -> tuple[dict[str, pathlib.Path], bool]:
+    """Builds a library and its CMake packages, unless they are there.
 
-    With a recipe, the package is in the build directory. Without one, it is
-    what the library installs, beside its build.
+    With a recipe, there is one package, in the build directory. Without one,
+    they are what the library installs, beside its build.
+
+    The user is told of a build that is there if the package did not have it,
+    and of the options that the library does not use. That comes before its
+    packages are looked for: one may be missing because of such an option.
 
     Args:
         dependency: The dependency.
@@ -662,20 +840,31 @@ def _build(
             by its name. Empty for a package without the strict preset.
         shared_key: The part of the key that any dependency has.
         environment: The environment to run CMake in.
+        used: The generated project of the last builds of the package.
         verbose: Whether to show the commands and their output.
 
     Returns:
-        The directory of the CMake package of the library, and whether it
-        was there.
+        The directory of each CMake package that the library is found by, by
+        the name of the package, and whether they were there.
 
     Raises:
-        errors.SacristError: CMake or the compiler failed, or there is no
-            CMake package with the name of the dependency.
+        errors.SacristError: CMake or the compiler failed, or the library
+            lacks one of its CMake packages.
     """
+    if recipe is not None and dependency.provides:
+        raise _error(
+            dependency,
+            "provides is for the CMake packages that a library installs, and "
+            f"the recipe {recipe.path} makes one named {dependency.name}: "
+            "remove provides",
+        )
     if recipe is None and not (sources / "CMakeLists.txt").is_file():
         raise _needs_recipe(dependency, "the library has no CMakeLists.txt")
     key = cache_lib.key(
-        sources, recipe.key() if recipe is not None else None, shared_key
+        sources,
+        recipe.key() if recipe is not None else None,
+        {option.name: option.value for option in dependency.options},
+        shared_key,
     )
     entry = cache_lib.Entry(builds / f"{dependency.name}-{_digest(key)}")
     build_dir = entry.directory / "build"
@@ -719,27 +908,82 @@ def _build(
                     lock,
                 )
                 entry.complete()
-    # The names that find_package looks for.
-    names = (
-        f"{dependency.name}Config.cmake",
-        f"{dependency.name.lower()}-config.cmake",
+    # The project has the directory of each package in quotes.
+    start = cmake_lib.quoted(f"{entry.directory.as_posix()}/")[:-1]
+    if reused and start not in used:
+        _say(f"reusing the build of {dependency.name}")
+        with contextlib.suppress(FileNotFoundError):
+            record = entry.directory / _UNUSED_OPTIONS
+            unused = record.read_text(encoding="utf-8").splitlines()
+            _warn_of_unused(dependency, unused)
+    if recipe is None:
+        return _installed_packages(dependency, prefix), reused
+    if any(
+        (output / name).is_file() for name in _config_files(dependency.name)
+    ):
+        return {dependency.name: output}, reused
+    raise _error(
+        dependency,
+        f"the recipe {recipe.path} defines no library that can be "
+        f"exported, and writes no {dependency.name}-config.cmake in "
+        f"{dependency.name}_PACKAGE_DIR",
     )
-    if recipe is not None:
-        if any((output / name).is_file() for name in names):
-            return output, reused
+
+
+def _installed_packages(
+    dependency: package_lib.Dependency, prefix: pathlib.Path
+) -> dict[str, pathlib.Path]:
+    """Finds the CMake packages of a library among what it installed.
+
+    Args:
+        dependency: The dependency.
+        prefix: The directory that the library is installed in.
+
+    Returns:
+        The directory of each package that the library is found by, by the
+        name of the package.
+
+    Raises:
+        errors.SacristError: The library lacks one of them.
+    """
+    files = sorted(prefix.rglob("*.cmake"))
+    packages = {}
+    for name in dependency.cmake_packages:
+        directories = [
+            file.parent for file in files if file.name in _config_files(name)
+        ]
+        if directories:
+            packages[name] = directories[0]
+            continue
+        problem = (
+            f"the library installs no CMake package named {name}"
+            f"{_with_choices(dependency)}"
+        )
+        listed = ", ".join(map(manifest_lib.show, _available(files)))
+        if not listed:
+            raise _needs_recipe(dependency, problem)
         raise _error(
             dependency,
-            f"the recipe {recipe.path} defines no library that can be "
-            f"exported, and writes no {dependency.name}-config.cmake in "
-            f"{dependency.name}_PACKAGE_DIR",
+            f"{problem}: name those to use in provides (available: {listed})",
         )
-    for file in sorted(prefix.rglob("*.cmake")):
-        if file.name in names:
-            return file.parent, reused
-    raise _needs_recipe(
-        dependency,
-        f"the library installs no CMake package named {dependency.name}",
-    )
+    return packages
+
+
+def _available(files: list[pathlib.Path]) -> list[str]:
+    """Returns the CMake packages among some files that `provides` can name."""
+    names = set()
+    for file in files:
+        if file.name.endswith("Config.cmake"):
+            names.add(file.name.removesuffix("Config.cmake"))
+        # CMake only looks for such a file in lowercase.
+        elif file.name.endswith("-config.cmake") and file.name.islower():
+            names.add(file.name.removesuffix("-config.cmake"))
+    return sorted(filter(package_lib.is_cmake_package, names))
+
+
+def _config_files(name: str) -> tuple[str, str]:
+    """Returns the files that `find_package` looks for, for a CMake package."""
+    return f"{name}Config.cmake", f"{name.lower()}-config.cmake"
 
 
 def _harden(
@@ -798,6 +1042,10 @@ def _install(
     its tests and examples may not even compile here. With a recipe, they are
     the ones that it exports, which are used from the build directory.
 
+    The options that the library does not use are recorded beside the build
+    directory. The user is told of them before the library is compiled, which
+    may fail because of them.
+
     Args:
         dependency: The dependency.
         project: The directory of its sources, or of the project around its
@@ -821,10 +1069,12 @@ def _install(
     query.parent.mkdir(parents=True)
     query.touch()
 
-    def run(problem: str, *command: str | pathlib.Path) -> None:
+    def run(
+        problem: str, *command: str | pathlib.Path, is_read: bool = False
+    ) -> str:
         # A relative path in the environment would start from the directory of
         # sacrist, which is not in the key.
-        _run(
+        return _run(
             [*command],
             dependency,
             problem,
@@ -832,20 +1082,32 @@ def _install(
             verbose,
             build_dir,
             lock,
+            is_read,
         )
 
-    run(
+    configured = run(
         "CMake could not configure the library"
-        + (f" with the recipe {recipe.path}" if recipe is not None else ""),
+        f"{_with_choices(dependency, recipe)}",
         *("cmake", "-S", project, "-B", build_dir, "-G", "Ninja"),
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
         *arguments,
+        # The last value of a variable counts.
+        *(option.argument for option in dependency.options),
         *(
             [f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={hardening_project}"]
             if hardening_project is not None
             else []
         ),
+        is_read=bool(dependency.options),
     )
+    unused = options_lib.unused(
+        dependency.options, configured, build_dir.parent
+    )
+    if unused:
+        (build_dir.parent / _UNUSED_OPTIONS).write_text(
+            "".join(f"{name}\n" for name in unused), encoding="utf-8"
+        )
+        _warn_of_unused(dependency, unused)
     # A variable of the same name in the library hides that of sacrist.
     if (
         hardening_project is not None
@@ -862,31 +1124,45 @@ def _install(
     if verbose:
         compile_all.append("--verbose")
     install = ("cmake", "--install", build_dir)
-    failed = "the build of the library failed"
+    failed = f"the build of the library failed{_with_choices(dependency)}"
     if recipe is not None:
         run(failed, *compile_all, "--target", recipes.TARGET)
         return
-    if targets := _installed_targets(build_dir):
+    targets, destinations = _installation(build_dir)
+    for destination in destinations:
+        path = pathlib.Path(os.path.normpath(prefix / destination))
+        if not path.is_relative_to(prefix):
+            raise _error(
+                dependency,
+                "the library would install files outside its directory in the "
+                f"cache, in {path}{_with_choices(dependency)}",
+            )
+    if targets:
         run(failed, *compile_all, "--target", *targets)
-    failure = process.output_of_failure(
+    is_installed, _ = process.output_of(
         install, environment, verbose, build_dir, lock
     )
-    if failure is not None:
+    if not is_installed:
         # A file that no installed target needs, such as a generated header,
         # is only there once everything is built.
         run(failed, *compile_all)
-        run("the library could not be installed", *install)
+        run(
+            f"the library could not be installed{_with_choices(dependency)}",
+            *install,
+        )
 
 
-def _installed_targets(build_dir: pathlib.Path) -> list[str]:
-    """Returns the targets of a library that it installs.
+def _installation(build_dir: pathlib.Path) -> tuple[list[str], list[str]]:
+    """Returns what a library installs, and where.
 
     Args:
         build_dir: The CMake build directory, which is configured.
 
     Returns:
-        The names of the targets that are built and have an install rule.
-        Empty for a library that only installs headers.
+        The names of the targets that are built and have an install rule,
+        which are none for a library that only installs headers, and the
+        directories that its rules install to. Most are relative to that of
+        the library. What the code of an `install(CODE)` does is not known.
     """
     reply = build_dir / _DESCRIPTIONS / "reply"
 
@@ -897,11 +1173,20 @@ def _installed_targets(build_dir: pathlib.Path) -> list[str]:
     index = read(max(path.name for path in reply.glob("index-*.json")))
     model = read(index["reply"]["codemodel-v2"]["jsonFile"])
     (configuration,) = model["configurations"]
-    return [
+    targets = [
         target["name"]
         for target in configuration["targets"]
         if "install" in read(target["jsonFile"])
     ]
+    destinations = []
+    for directory in configuration["directories"]:
+        destinations += [
+            installer["destination"]
+            for installer in read(directory["jsonFile"])["installers"]
+            if "destination" in installer
+            and not installer.get("isExcludeFromAll", False)
+        ]
+    return targets, destinations
 
 
 def _configure_arguments(
@@ -966,7 +1251,8 @@ def _run(
     verbose: bool,
     directory: pathlib.Path | None = None,
     lock: int | None = None,
-) -> None:
+    is_read: bool = False,
+) -> str:
     """Runs a command for a dependency, and shows its output if it fails.
 
     Args:
@@ -977,16 +1263,22 @@ def _run(
         verbose: Whether to show the command, and its output as it runs.
         directory: The directory to run it in, if not the current one.
         lock: The file descriptor of a lock that the command gets, if any.
+        is_read: Whether the output is needed although the user sees it.
+
+    Returns:
+        What the command printed, as `process.output_of` does.
 
     Raises:
         errors.SacristError: The command failed.
     """
-    output = process.output_of_failure(
-        command, environment, verbose, directory, lock
+    succeeded, output = process.output_of(
+        command, environment, verbose, directory, lock, is_read
     )
-    if output is not None:
-        sys.stderr.write(output)
+    if not succeeded:
+        if not verbose:
+            sys.stderr.write(output)
         raise _error(dependency, problem)
+    return output
 
 
 def _create(path: pathlib.Path, fill: Callable[[pathlib.Path], None]) -> None:
@@ -1029,11 +1321,45 @@ def _say(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
+def _warn_of_unused(
+    dependency: package_lib.Dependency, names: Sequence[str]
+) -> None:
+    """Warns of the options that a library does not use, if there are any."""
+    if names:
+        which = "option" if len(names) == 1 else "options"
+        _say(
+            f"warning: dependency {dependency.name} does not use the {which} "
+            f"{', '.join(names)}"
+        )
+
+
 def _error(
     dependency: package_lib.Dependency, problem: str
 ) -> errors.SacristError:
     """Returns an error that names the dependency it is about."""
     return errors.SacristError(f"dependency {dependency.name}: {problem}")
+
+
+def _with_choices(
+    dependency: package_lib.Dependency, recipe: recipes.Recipe | None = None
+) -> str:
+    """Returns what the package chose for a library, which may be the mistake.
+
+    Args:
+        dependency: The dependency.
+        recipe: Its recipe, if that is to be named.
+
+    Returns:
+        The end of a sentence, such as ` with the options A = true`. Empty
+        when nothing was chosen.
+    """
+    choices = []
+    if recipe is not None:
+        choices.append(f"the recipe {recipe.path}")
+    if dependency.options:
+        listed = ", ".join(option.shown for option in dependency.options)
+        choices.append(f"the options {listed}")
+    return f" with {' and '.join(choices)}" if choices else ""
 
 
 def _needs_recipe(

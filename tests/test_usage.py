@@ -19,6 +19,8 @@ Commands:
   new    Create a package in a new directory
   build  Build the package and its dependencies
   run    Build the package and run its binary
+  test   Build the package and run its tests
+  bench  Build the benchmarks in release and run them
   clean  Delete the build directory of the package
   cache  Show the space that cloned and built dependencies take
 
@@ -34,9 +36,13 @@ Arguments:
   <PATH>  The directory to create
 
 Options:
-      --vcs <VCS>  The repository to create, unless the directory is in one \
-[default: git] [possible values: git, none]
-  -h, --help       Print help
+      --vcs <VCS>        The repository to create, unless the directory is in \
+one [default: git] [possible values: git, none]
+      --bin              Use a binary (application) template [default]
+      --lib              Use a library template
+      --preset <PRESET>  The preset of the warnings and the checks of the \
+package [default: default] [possible values: default, strict]
+  -h, --help             Print help
 """
 
 _BUILD_HELP = """\
@@ -50,6 +56,7 @@ Options:
 
 Compilation Options:
   -r, --release  Build in the release profile, with optimizations
+      --timings  Output a build timing report at the end of the build
 
 Manifest Options:
       --locked  Assert that `sacrist.lock` will remain unchanged
@@ -72,6 +79,49 @@ Target Selection:
 
 Compilation Options:
   -r, --release  Build in the release profile, with optimizations
+
+Manifest Options:
+      --locked  Assert that `sacrist.lock` will remain unchanged
+"""
+
+_TEST_HELP = """\
+Build the package and run its tests
+
+Usage: sacrist test [OPTIONS] [FILTER] [-- [ARGS]...]
+
+Arguments:
+  [FILTER]   A part of the names of the tests to run, or a GoogleTest filter
+  [ARGS]...  The arguments of each test binary
+
+Options:
+  -v, --verbose  Show the commands of the build and all that they print
+  -h, --help     Print help
+
+Target Selection:
+      --lib          Test only this package's library
+      --test <NAME>  Test only the specified integration test
+
+Compilation Options:
+  -r, --release  Build in the release profile, with optimizations
+
+Manifest Options:
+      --locked  Assert that `sacrist.lock` will remain unchanged
+"""
+
+_BENCH_HELP = """\
+Build the benchmarks in release and run them
+
+Usage: sacrist bench [OPTIONS] [-- [ARGS]...]
+
+Arguments:
+  [ARGS]...  The arguments of each benchmark
+
+Options:
+  -v, --verbose  Show the commands of the build and all that they print
+  -h, --help     Print help
+
+Target Selection:
+      --bench <NAME>  Benchmark only the specified benchmark
 
 Manifest Options:
       --locked  Assert that `sacrist.lock` will remain unchanged
@@ -107,6 +157,8 @@ or 4w
         (["new", "--help"], _NEW_HELP),
         (["build", "--help"], _BUILD_HELP),
         (["run", "-h"], _RUN_HELP),
+        (["test", "--help"], _TEST_HELP),
+        (["bench", "--help"], _BENCH_HELP),
         (["clean", "--help"], _CLEAN_HELP),
         (["cache", "--help"], _CACHE_HELP),
     ],
@@ -136,6 +188,17 @@ def test_the_help(
             "unexpected argument '--rel' found",
             "sacrist build [OPTIONS]",
         ),
+        # The one that comes last is the mistake, wherever the path is.
+        (
+            ["new", "--bin", "--lib", "hello"],
+            "argument --lib: not allowed with argument --bin",
+            "sacrist new [OPTIONS] <PATH>",
+        ),
+        (
+            ["new", "--lib", "hello", "--bin"],
+            "argument --bin: not allowed with argument --lib",
+            "sacrist new [OPTIONS] <PATH>",
+        ),
         (
             ["run", "--bin"],
             "argument --bin: expected one argument",
@@ -145,6 +208,21 @@ def test_the_help(
             ["run", "--relase", "one"],
             "unexpected argument '--relase' found",
             "sacrist run [OPTIONS] [ARGS]...",
+        ),
+        *(
+            (
+                ["test", *args],
+                f"unexpected argument '{args[-1]}' found",
+                "sacrist test [OPTIONS] [FILTER] [-- [ARGS]...]",
+            )
+            for args in (
+                ["one", "two"],
+                # A filter cannot start as an option does, whatever follows.
+                ["-Slow"],
+                ["-1"],
+                ["-Slow one"],
+                ["--gtest_filter=one"],
+            )
         ),
         (
             ["build", "--", "one"],
@@ -164,6 +242,7 @@ def test_a_mistake_shows_the_usage_of_the_command(
         f"error: {message}\n\nUsage: {usage}\n\n"
         "For more information, try '--help'.\n"
     )
+    assert list(tmp_path.iterdir()) == []
 
 
 def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:

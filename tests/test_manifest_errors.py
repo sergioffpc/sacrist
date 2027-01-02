@@ -20,7 +20,7 @@ def _errors(
     """
     package = tmp_path / "hello"
     if not package.exists():
-        assert helpers.sacrist("new", "hello", cwd=tmp_path).returncode == 0
+        helpers.hello_world(tmp_path)
     path = package / "sacrist.toml"
     path.write_text(manifest, encoding="utf-8")
 
@@ -47,11 +47,11 @@ def test_invalid_toml_reports_the_file_the_line_and_the_column(
 
 
 def test_a_manifest_that_is_not_utf8_is_refused(tmp_path: pathlib.Path) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    path = tmp_path / "hello" / "sacrist.toml"
+    package = helpers.hello_world(tmp_path)
+    path = package / "sacrist.toml"
     path.write_bytes(b'[package]\nname = "hell\xff"\n')
 
-    built = helpers.sacrist("build", cwd=tmp_path / "hello")
+    built = helpers.sacrist("build", cwd=package)
 
     assert built.returncode == 1
     assert "Traceback" not in built.stderr
@@ -83,7 +83,7 @@ def test_an_unknown_table_like_no_other_lists_the_tables(
     assert errors == [
         (
             "unknown table [zzz]: the tables are [package], [lib], [[bin]], "
-            "[lints], [profile] and [dependencies]"
+            "[lints], [profile], [dependencies] and [dev-dependencies]"
         )
     ]
 
@@ -134,14 +134,13 @@ def test_a_key_outside_any_table_is_an_error(tmp_path: pathlib.Path) -> None:
     assert errors == [
         (
             "unknown key cxx outside a table: the tables are [package], [lib], "
-            "[[bin]], [lints], [profile] and [dependencies]"
+            "[[bin]], [lints], [profile], [dependencies] and [dev-dependencies]"
         )
     ]
 
 
 def test_package_metadata_is_ignored(tmp_path: pathlib.Path) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write(
             "\n[package.metadata]\nanything = 1\n"
@@ -291,7 +290,7 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
         "\n[lints]\n"
         'warnings = ["-Wall", "error"]\n'
         "deny = 1\n"
-        "\n[dev-dependencies]\n"
+        "\n[override]\n"
         "\n[tool]\n",
     )
 
@@ -306,8 +305,8 @@ def test_every_mistake_is_reported_in_one_run(tmp_path: pathlib.Path) -> None:
     assert errors[7].startswith('[lints]: warnings has "-Wall"')
     assert errors[8].startswith('[lints]: warnings has "error"')
     assert errors[9] == (
-        "[dev-dependencies] is not supported yet: it is planned for a "
-        "later version of sacrist"
+        "[override] is not supported yet: it is planned for a later version "
+        "of sacrist"
     )
     assert errors[10].startswith("unknown table [tool]")
 
@@ -348,11 +347,7 @@ def test_new_accepts_what_the_rule_of_package_names_accepts(
 def test_a_table_planned_for_a_later_version_is_not_supported_yet(
     tmp_path: pathlib.Path,
 ) -> None:
-    for table in (
-        "dev-dependencies",
-        "override",
-        "workspace",
-    ):
+    for table in ("override", "workspace"):
         errors = _errors(tmp_path, f'[package]\nname = "hello"\n\n[{table}]\n')
 
         name = table.split(".")[0]
@@ -431,8 +426,8 @@ def test_what_the_manifest_holds_is_never_printed_raw(
     cases = {
         f'{forged} = 1\n[package]\nname = "hello"\n': (
             f"unknown key {shown} outside a table: the tables are "
-            "[package], [lib], [[bin]], [lints], [profile] and "
-            "[dependencies]"
+            "[package], [lib], [[bin]], [lints], [profile], "
+            "[dependencies] and [dev-dependencies]"
         ),
         f'[package]\nname = "hello"\n{forged} = 1\n': (
             f"[package]: unknown key {shown}: the keys are name, version, "
@@ -440,7 +435,7 @@ def test_what_the_manifest_holds_is_never_printed_raw(
         ),
         f'[package]\nname = "hello"\n[{forged}]\n': (
             f"unknown table [{shown}]: the tables are [package], [lib], "
-            "[[bin]], [lints], [profile] and [dependencies]"
+            "[[bin]], [lints], [profile], [dependencies] and [dev-dependencies]"
         ),
         f'[package]\nname = "hello"\n[lib]\ntype = {forged}\n': (
             f'[lib]: type is {shown}, but must be "static" or "shared"'
@@ -498,8 +493,7 @@ def test_a_long_name_or_value_is_shortened_with_a_mark(
 def test_the_mistakes_of_a_bin_table_that_need_the_files_come_with_the_rest(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     (package / "tools").mkdir()
     (package / "src" / "bin").mkdir()
     for path in ("tools/a.cpp", "tools/a;b.cpp", "tools/a.h"):
@@ -555,8 +549,7 @@ def test_the_mistakes_of_a_bin_table_that_need_the_files_come_with_the_rest(
 def test_a_declared_binary_named_as_one_found_in_src_is_a_mistake(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     (package / "tools").mkdir()
     (package / "src" / "bin").mkdir()
     (package / "tools" / "a.cpp").write_text("int main() { return 0; }\n")

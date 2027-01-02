@@ -3,6 +3,7 @@
 [![CI](https://github.com/sergioffpc/sacrist/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/sergioffpc/sacrist/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/sergioffpc/sacrist/actions/workflows/codeql.yml/badge.svg?branch=develop)](https://github.com/sergioffpc/sacrist/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sergioffpc/sacrist/badge)](https://scorecard.dev/viewer/?uri=github.com/sergioffpc/sacrist)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19119/badge)](https://www.bestpractices.dev/projects/19119)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 sacrist is a command-line build tool and package manager for C++ projects.
@@ -37,7 +38,8 @@ sacrist answers them once:
 - **The same build everywhere.** sacrist sets every flag itself, ignores
   `CXXFLAGS` and `LDFLAGS`, and makes the paths in the objects relative to the
   package: two checkouts of a package produce the same objects, and share them
-  through ccache.
+  through ccache. Only the tests that [run its binaries](#running-the-binaries)
+  have the path of the package in them.
 - **One toolchain, checked.** Clang, lld, CMake and Ninja, tested before every
   build that could be affected, with one message that names everything that
   is missing or too old.
@@ -46,12 +48,14 @@ sacrist compiles nothing itself. It generates a CMake project in `build/` and
 has CMake build it, with Ninja and Clang. It runs on Linux, on x86-64 and
 arm64; macOS is untested.
 
-**Status:** early development, not yet released. `sacrist new`,
+**Status:** early development, released as `0.X.Y`. `sacrist new`,
 `sacrist build` and `sacrist run` work for a package with a library, one or
 more binaries or both, in the `debug` and `release` profiles, with
-[dependencies](#dependencies) from git that install a CMake package. Tests,
-workspaces and plugins are planned: the design and the release plan are
-in [docs/design.md](docs/design.md), and what changed is in
+[dependencies](#dependencies) from git that install a CMake package.
+`sacrist test` runs the [unit tests](#unit-tests) and the
+[integration tests](#integration-tests) of a package, and `sacrist bench` its
+[benchmarks](#benchmarks). Workspaces and plugins are planned: the design and
+the release plan are in [docs/design.md](docs/design.md), and what changed is in
 [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
@@ -67,31 +71,41 @@ it. To build projects, it needs these tools:
 | Clang | 22 | `clang++` in `PATH`, or the compiler that `CXX` names |
 | Clang, for `.c` sources | 22 | `clang` beside `clang++`, or in `PATH`, or the compiler that `CC` names |
 | lld | 22 | `ld.lld` beside Clang, or in `PATH` |
-| CMake | 3.25 or later | `cmake` in `PATH` |
+| CMake | 4.2.3 or later | `cmake` in `PATH` |
 | Ninja | 1.11 or later | `ninja` in `PATH` |
-| git, for a package with [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
+| git, to clone [dependencies](#dependencies) | 2.29 or later | `git` in `PATH` |
 
-`sacrist build` and `sacrist run` check them first, and report in one message
-every tool that is missing, of another version or does not answer. A check that passed is
-remembered in `build/`, and is only repeated when a tool or one of `CC`, `CXX`
-and `PATH` changes.
+`sacrist build`, `run`, `test` and `bench` check them first, and report in one
+message every tool that is missing, of another version or does not answer. A
+check that passed is remembered in `build/`, and is only repeated when a tool or
+one of `CC`, `CXX` and `PATH` changes.
 
-A package with the [strict preset](#strict-preset), as `sacrist new` writes
-it, also needs libc++ 22, the standard library of LLVM. The same check says
-when it is missing. A strict package that sets `stdlib = "libstdc++"` does not
-need it. Without the preset, a package only needs it for `stdlib = "libc++"`,
-and the check does not look for it.
+CMake 4.2.3 is that of Ubuntu 26.04, which sacrist is tested with: if yours is
+older, get another from <https://cmake.org/download/> or with
+`pip install cmake`.
 
-A package with dependencies also needs the C compiler, whether it has `.c`
-sources or not: a dependency may have some.
+git is only needed by a command that uses a dependency, or has to find the commit
+of one for [the lockfile](#the-lockfile). In a new package, `sacrist test` and
+`sacrist bench` need it, and `sacrist build` and `sacrist run` do not.
+
+A package from `sacrist new` needs these and nothing else. One with the
+[strict preset](#strict-preset) also needs libc++ 22, the standard library of
+LLVM, and the sanitizer runtimes of Clang 22. The same check says when libc++ is
+missing. A strict package that sets `stdlib = "libstdc++"` does not need it. Any
+other package only needs it for `stdlib = "libc++"`, and the check does not look
+for it.
+
+A package with `[dependencies]` or `[dev-dependencies]`, as a new one has, also
+needs the C compiler, whether it has `.c` sources or not: a dependency may have
+some.
 
 [ccache](https://ccache.dev) 4.11 or later is optional: see
 [Compiler cache](#compiler-cache).
 
 On Ubuntu 26.04, the packages are `clang-22`, `lld-22`, `cmake`,
-`ninja-build` and `git`, with `libc++-22-dev` and `libc++abi-22-dev` for libc++,
-`libclang-rt-22-dev` for the [strict preset](#strict-preset), and `ccache`. The
-compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
+`ninja-build` and `git`. The [strict preset](#strict-preset) also needs
+`libc++-22-dev`, `libc++abi-22-dev` and `libclang-rt-22-dev`, and `ccache` is
+optional. The compiler is then called `clang++-22`, so set `CXX=clang++-22`. The
 `.devcontainer/` of this repository is a working environment with all of them.
 
 ### Installing
@@ -173,24 +187,59 @@ cache. The clone, if there is one, is an ordinary directory.
 sacrist new hello
 cd hello
 sacrist run
+sacrist test
+sacrist bench
 ```
 
-`sacrist new hello` creates the directory `hello/` with a manifest, a source,
-a `.gitignore` and a git repository:
+`sacrist new hello` creates the directory `hello/`, with a git repository and a
+package that has one function, and a test and a benchmark of it:
 
 ```
 hello/
 ├── .git/
 ├── .gitignore
-├── sacrist.toml
-└── src/
-    └── main.cpp
+├── sacrist.toml           # the manifest
+├── sacrist.lock           # the commits of the dependencies
+├── include/hello/
+│   └── hello.h
+├── src/
+│   ├── hello.cpp          # the library
+│   ├── hello_test.cpp     # a unit test of the library
+│   └── main.cpp           # the binary
+└── bench/
+    └── hello_bench.cpp    # a benchmark of the library
 ```
 
-`sacrist run` builds the package and runs its binary, which prints
-`Hello, world!`. The binary is `build/debug/hello`. From here, edit
-`src/main.cpp`, add sources beside it, and run again: only what changed is
-compiled.
+The files of the library and its namespace have the name of the package, with a
+`-` as a `_`: the function is `hello::Hello`. If a keyword, a macro, a function of
+the C library or another file has that name, they are called `<name>_lib`. In a
+package named `log`, the function is `log_lib::Hello`.
+
+- `sacrist run` builds the library and the binary, `build/debug/hello`, and runs
+  it: it prints `Hello, world!`.
+- `sacrist test` builds and runs the [unit tests](#unit-tests), with
+  [GoogleTest](https://github.com/google/googletest).
+- `sacrist bench` builds and runs the [benchmarks](#benchmarks), with
+  [Google Benchmark](https://github.com/google/benchmark).
+
+The two libraries are
+[dependencies](#dependencies-for-tests-and-benchmarks) like any other. The first
+`sacrist test` clones and builds one, and the first `sacrist bench` the other.
+`sacrist run` needs neither of them, nor the network. From here, edit the
+sources, add others beside them, and run again: only what changed is compiled.
+
+An [editor](#editor) with clangd sees what the last command built: it finds the
+headers of GoogleTest after `sacrist test`, and those of Google Benchmark after
+`sacrist bench`.
+
+The package has the [default preset](#presets): the usual compiler warnings,
+which do not fail the build. In place of the first command above,
+`sacrist new --preset strict hello` creates a package that refuses unsafe code
+from its first line, with the [strict preset](#strict-preset). That one
+[needs more to be installed](#requirements).
+
+For a library with no binary, use `sacrist new --lib`: see
+[A package that is a library](#a-package-that-is-a-library).
 
 The repository has no commit and nothing staged: what goes in the first one is
 up to you. The name of its branch comes from your git configuration. Inside an
@@ -203,7 +252,9 @@ the package is created without a repository, and a warning says why.
 | Command | What it does |
 | --- | --- |
 | `sacrist new <name>` | Creates the package `<name>` in a new directory of that name, with a git repository |
+| `sacrist new --lib <name>` | Creates it as a [library](#a-package-that-is-a-library), with no binary. `--bin` is the default |
 | `sacrist new --vcs none <name>` | Creates it without a git repository |
+| `sacrist new --preset strict <name>` | Creates it with the [strict preset](#strict-preset) |
 | `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
 | `sacrist build --release`, `sacrist build -r` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |
@@ -212,21 +263,31 @@ the package is created without a repository, and a warning says why.
 | `sacrist run --release` | Builds in release, then runs the binary |
 | `sacrist build --locked`, `sacrist run --locked` | Fails if [`sacrist.lock`](#the-lockfile) needs to change |
 | `sacrist build -v`, `sacrist run -v` | Shows the [commands](#the-commands-of-a-build) of the build. `--verbose` is the same |
+| `sacrist build --timings` | Builds from nothing, and reports [where the time goes](#where-the-time-of-a-build-goes) |
 | `sacrist run --bin <name>` | Runs one binary of a package that has several |
+| `sacrist test` | Builds the [unit tests](#unit-tests) and the [integration tests](#integration-tests) of the package, with the [binaries that these may run](#running-the-binaries), then runs them. It takes `--release`, `--locked` and `-v`, as `sacrist build` does |
+| `sacrist test Hello` | Runs the tests with `Hello` in their names, or those that a [GoogleTest filter](#choosing-the-tests-to-run) matches |
+| `sacrist test --lib` | Builds and runs the unit tests alone |
+| `sacrist test --test <name>` | Builds and runs one integration test, or several if it is repeated |
+| `sacrist test -- a b` | Passes `a b` to each test binary |
+| `sacrist bench` | Builds the [benchmarks](#benchmarks) of the package in release, then runs them one by one. It takes `--locked` and `-v` too |
+| `sacrist bench --bench <name>` | Builds and runs one benchmark, or several if it is repeated |
+| `sacrist bench -- a b` | Passes `a b` to each benchmark |
 | `sacrist clean` | Deletes the `build/` directory of the package |
 | `sacrist cache` | Shows the space that the [clones and the builds](#the-cache) of dependencies take |
 | `sacrist cache --prune 30d` | Deletes those that were not used for 30 days |
 | `sacrist --help`, `sacrist <command> --help` | Shows the commands, or the options of one |
 
 The options of sacrist come before the first argument of the program, and
-whatever comes after it is for the program. `--verbose` and `--locked` may come
-before the command too, as in `sacrist -v build`. The name of an option cannot
-be cut: `--rel` is an error.
+whatever comes after it is for the program. `test` and `bench` take the
+arguments of the tests and of the benchmarks after `--` alone. `--verbose` and
+`--locked` may come before the command too, as in `sacrist -v build`. The name of
+an option cannot be cut: `--rel` is an error.
 
-`build`, `run` and `clean` work from the package root and from any directory
-below it.
-`run` returns the exit code of the program. A command that fails prints lines
-that start with `error:` and returns a status that is not zero.
+`build`, `run`, `test`, `bench` and `clean` work from the package root and from
+any directory below it. `run` returns the exit code of the program. A command
+that fails prints lines that start with `error:` and returns a status that is not
+zero.
 
 `sacrist clean` deletes `build/` and nothing else: the dependencies stay in
 [the cache](#the-cache), and the `compile_commands.json` link stays for the next
@@ -246,25 +307,52 @@ look for it in `compile_commands.json`.
 All of it goes to stderr, so with `sacrist run -v` stdout still has only what the
 program prints. The option changes nothing in what is built.
 
+#### Where the time of a build goes
+
+`sacrist build --timings` builds the package and writes a report of what took
+how long, a page to open in a browser:
+
+```
+timing report saved to /home/me/hello/build/timings/sacrist-timing-20270101T173850Z.html
+```
+
+The last report is also in `build/timings/sacrist-timing.html`. It has:
+
+- a timeline, with what ran at the same time;
+- the dependencies, and which ones came from [the cache](#the-cache);
+- each source and each link, with the time that Clang took to read the source
+  and to optimize it;
+- the headers and the templates that took the longest in all the sources
+  together, and in how many sources each one is.
+
+The report is one file that loads nothing, so it can be sent to somebody else.
+
+To measure a whole build, the option compiles every source of the package again,
+without [ccache](#compiler-cache), in a directory of its own that it then
+deletes. The usual build, its binaries and `compile_commands.json` stay as they
+were. The dependencies are the exception: they come from the cache, or are built
+and stay there for the next build. `--release` measures a build in release.
+
+If the build fails, the report has what was done until then, without what
+failed. There is none if nothing was compiled before that, or if the build was
+interrupted. `sacrist clean` deletes the reports with the rest of `build/`.
+
 The sections below describe one thing each: [profiles](#profiles),
 [the standard and its library](#standard-and-standard-library),
 [the editor](#editor), [the library](#library), [binaries](#binaries),
-[dependencies](#dependencies), [the environment](#environment),
-[warnings](#warnings), [errors as values](#errors-as-values),
-[the manifest](#manifest), [debugging](#debugging) and
-[the compiler cache](#compiler-cache).
-
-A package that `sacrist new` creates has the [strict preset](#strict-preset):
-it is built with libc++ and without exceptions, its build fails on any compiler
-warning of a long list, and its program stops at the mistakes that the compiler
-cannot see.
+[unit tests](#unit-tests), [integration tests](#integration-tests),
+[benchmarks](#benchmarks), [dependencies](#dependencies),
+[the environment](#environment), [warnings](#warnings), [presets](#presets),
+[errors as values](#errors-as-values), [the manifest](#manifest),
+[debugging](#debugging) and [the compiler cache](#compiler-cache).
 
 ### Profiles
 
-`build` and `run` use the `debug` profile: no optimization, with debug
+`build`, `run` and `test` use the `debug` profile: no optimization, with debug
 information and assertions (`-O0 -g`). With `--release` they use the `release`
-profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). Each profile has
-its own directory below `build/`, so switching between them recompiles nothing.
+profile: optimized and with `NDEBUG` defined (`-O3 -DNDEBUG`). `bench` always
+uses `release`. Each profile has its own directory below `build/`, so switching
+between them recompiles nothing.
 
 The `[profile.debug]` and `[profile.release]` tables of `sacrist.toml` take one
 key so far, `hardening`, which sets how much the standard library checks in
@@ -285,9 +373,10 @@ hardening = "fast"   # "none", "fast", "extensive" or "debug"
 The value `"debug"` is a mode of the standard library and not the `debug`
 profile: either profile can have it. With the strict preset, it is the default
 of the `debug` profile, and `"extensive"` is that of `release`. Without the
-preset, a profile that does not set `hardening` has what the standard library
-does by itself. With libstdc++, `"debug"` changes the layout of the containers:
-code that was built without it cannot be given a container of the package.
+strict preset, a profile that does not set `hardening` has what the standard
+library does by itself. With libstdc++, `"debug"` changes the layout of the
+containers: code that was built without it cannot be given a container of the
+package.
 
 ### Standard and standard library
 
@@ -297,7 +386,7 @@ The `[package]` table of `sacrist.toml` sets both:
 [package]
 name = "hello"
 version = "0.1.0"
-edition = "2027"    # see "Strict preset"
+edition = "2027"    # see "Presets"
 cxx = 23            # 98, 11, 14, 17, 20, 23 or 26; 23 if left out
 stdlib = "libc++"   # or "libstdc++"
 ```
@@ -306,12 +395,16 @@ Without `stdlib`, a package with the [strict preset](#strict-preset) gets
 libc++, and any other package gets libstdc++.
 
 GNU extensions are off: the compiler gets `-std=c++23`, not `-std=gnu++23`. A
-change to either field takes effect on the next build.
+change to either field takes effect on the next build. The sources that
+`sacrist new` writes need C++17 or later, and so does GoogleTest.
 
 ### Editor
 
 Each build leaves a `compile_commands.json` link in the package root, which
-points to the commands of the profile built last.
+points to the commands of the profile built last. Those of the
+[unit tests](#unit-tests), the [integration tests](#integration-tests) and the
+[benchmarks](#benchmarks) are among them, but if they need a library of their
+own, only once `sacrist test` or `sacrist bench` has built it in that profile.
 [clangd](https://clangd.llvm.org) finds it by itself and then sees the same
 flags as the build. `sacrist new` lists the link in `.gitignore`. A
 `compile_commands.json` of your own, a file or a link that points outside
@@ -322,9 +415,9 @@ flags as the build. `sacrist new` lists the link in `.gitignore`. A
 ```
 hello/
 ├── sacrist.toml
-├── include/hello/    # public headers: #include "hello/greeting.h"
+├── include/hello/    # public headers: #include "hello/hello.h"
 └── src/
-    ├── greeting.cpp  # the library, with its private headers
+    ├── hello.cpp     # the library, with its private headers
     └── main.cpp      # the binary, linked to the library
 ```
 
@@ -336,8 +429,9 @@ build.
 - Sources are `.cpp`, `.cc`, `.cxx` and `.c` files. A `.cppm` is an error: C++
   modules are not supported.
 - `src/main.cpp`, whatever is in `src/bin/`, the binaries declared in
-  `[[bin]]` and the tests, named `*_test.cpp` (or `.cc`, `.cxx`, `.c`), are
-  not part of the library. Neither are hidden files and directories.
+  `[[bin]]` and the [unit tests](#unit-tests), named `*_test.cpp` (or `.cc`,
+  `.cxx`, `.c`), are not part of the library. Neither are hidden files and
+  directories.
 - The path of a source, from the package root, cannot have a `;`, a `\`, a
   `$`, a `|` or a line break: CMake and Ninja cannot carry them.
 - The public headers go in `include/<package>/`, with the hyphens of the
@@ -369,6 +463,58 @@ The library is written to the directory of the profile, `build/debug/` or
 `build/release/`, next to the binaries, as `lib<package>.a` or
 `lib<package>.so`. A build removes from the directory of its profile the
 binaries and the library that the package no longer produces.
+
+#### A package that is a library
+
+```sh
+sacrist new --lib shapes
+```
+
+It creates what [`sacrist new`](#a-first-package) does, without `src/main.cpp`:
+
+```
+shapes/
+├── .git/
+├── .gitignore
+├── sacrist.toml
+├── sacrist.lock
+├── include/shapes/
+│   └── shapes.h           # the public header
+├── src/
+│   ├── shapes.cpp         # the library
+│   └── shapes_test.cpp    # a unit test of the library
+└── bench/
+    └── shapes_bench.cpp   # a benchmark of the library
+```
+
+`sacrist build` builds `build/debug/libshapes.a`, and `sacrist test` and
+`sacrist bench` work as in any package. `sacrist run` is an error, as there is
+no binary to run. Nothing in `sacrist.toml` says that the package is a library:
+add a `src/main.cpp`, and it has a binary too.
+
+Another package can use the library once it is committed and has a tag, here
+`v0.1.0`. sacrist does not read the `sacrist.toml` of a dependency yet, so for
+now that package needs a [recipe](#libraries-without-a-cmake-package), which
+names each source of the library:
+
+```toml
+[dependencies]
+shapes = { git = "../shapes", tag = "v0.1.0" }
+```
+
+```cmake
+# cmake/shapes.cmake
+add_library(shapes ${shapes_SOURCE_DIR}/src/shapes.cpp)
+target_include_directories(shapes PUBLIC ${shapes_SOURCE_DIR}/include)
+```
+
+```cpp
+#include <iostream>
+
+#include "shapes/shapes.h"
+
+int main() { std::cout << shapes::Hello("shapes") << "\n"; }
+```
 
 ### Binaries
 
@@ -432,8 +578,268 @@ library.
 
 `sacrist run` runs the binary of a package that has only one. With several,
 `--bin <name>` chooses one; without it, or with a name that no binary has,
-`run` fails and lists the binaries of the package. `--bin` and `--release` go
-together: `sacrist run --release --bin client`.
+`run` fails and lists the binaries of the package. It runs one, so `--bin` given
+twice is an error. `--bin` and `--release` go together:
+`sacrist run --release --bin client`.
+
+### Unit tests
+
+The sources in `src/` and its subdirectories whose name ends in `_test`, such as
+`hello_test.cpp`, are the unit tests of the package. `sacrist test` builds all of
+them as one binary and runs it. The one that `sacrist new` writes is this:
+
+```cpp
+#include "hello/hello.h"
+
+#include <gtest/gtest.h>
+
+namespace hello {
+namespace {
+
+TEST(HelloTest, GreetsByName) { EXPECT_EQ(Hello("world"), "Hello, world!"); }
+
+}  // namespace
+}  // namespace hello
+```
+
+The framework is a library like any other, which the package names in
+[`[dev-dependencies]`](#dependencies-for-tests-and-benchmarks). That of a new
+package is GoogleTest, with its `main`.
+
+- The tests include the headers of `src/`, the private ones too, and those of
+  `include/`. They are linked to the library of the package, to its
+  `[dependencies]` and to the
+  [`[dev-dependencies]` for tests](#dependencies-for-tests-and-benchmarks).
+- They are not linked to `src/main.cpp`, nor to any other source of a binary:
+  what is to be tested goes in the library. `sacrist test` only builds the
+  binaries for the [integration tests](#running-the-binaries).
+- One of the tests, or a library, has to have the `main`. The tests fail if it
+  returns anything but 0.
+- The tests run in the root of the package, wherever sacrist is started. What
+  they print goes to stdout, and what the build prints to stderr.
+- If the tests fail, `sacrist test` returns a status that is not zero. An error
+  gives the status of their binary, or the signal that stopped it, as when a test
+  crashes.
+- A package with no tests is not an error: `sacrist test` says so, and builds
+  nothing.
+- `sacrist build` and `sacrist run` do not build the tests, so a test that does
+  not compile is not in their way.
+- The warnings of [`[lints]`](#warnings) are on in the tests too, as errors where
+  the package has them as errors. The [strict preset](#strict-preset) leaves out
+  one of them there, `global-constructors`.
+
+The binary is `build/debug/<package>.test` or `build/release/<package>.test`, to
+start by hand or in a debugger. If [clangd](#editor) does not find the headers of
+the framework, run `sacrist test` in the profile that was built last, with
+`--release` or without it: that is what builds the framework. It is needed once
+for each profile, and again when something changes in the `[dependencies]` or the
+`[dev-dependencies]` for tests, or `sacrist cache --prune` deletes one of them.
+
+### Integration tests
+
+```
+hello/
+├── sacrist.toml
+├── include/hello/
+├── src/
+└── tests/
+    ├── common/
+    │   └── files.h       # for the tests that include it
+    ├── roundtrip.cpp     # the test roundtrip
+    └── server/           # the test server, made of every source here
+        ├── main.cpp
+        └── client.cpp
+```
+
+An integration test uses the library of the package as another package does. Each
+source in `tests/` is a test with the name of the file, and so is each directory
+there with a `main.cpp`, by the rules of [`src/bin/`](#binaries), with two
+differences:
+
+- A name may end in `_test`: `tests/parse_test.cpp` is the test `parse_test`.
+- A source that a `[[bin]]` table declares is a binary and not a test, and is not
+  part of the test whose directory it is in.
+
+Each test is a program of its own, with its own `main` or that of a library.
+`sacrist new` writes none, but the GoogleTest of a new package is for them too:
+
+```cpp
+// tests/roundtrip.cpp
+#include <gtest/gtest.h>
+
+#include "hello/message.h"
+
+TEST(Message, SurvivesARoundTrip) {
+  EXPECT_EQ(hello::Decode(hello::Encode("one")), "one");
+}
+```
+
+- A test finds the public headers, in `include/`, and not those in `src/`. It is
+  linked to the library of the package, to its `[dependencies]` and to the
+  [`[dev-dependencies]` for tests](#dependencies-for-tests-and-benchmarks).
+- As with the unit tests, the [warnings](#warnings) of the package apply, the
+  tests run in the root of the package, and `sacrist build` and `sacrist run` do
+  not build them.
+- `sacrist test` runs the unit tests first, then the integration tests one by
+  one, in the order of their names. If one of those to run does not compile, none
+  runs: `sacrist test --lib` still
+  [runs the unit tests](#choosing-the-tests-to-run).
+- One that fails does not keep the others from running. With more than one to
+  run, the last line names those that failed:
+
+  ```
+  error: 2 of 4 test binaries failed: unit tests, roundtrip
+  ```
+
+- Ctrl-C stops the test that is running, and the others do not run.
+- Anything else in `tests/` is left alone, such as files of data, scripts, and a
+  directory with no `main.cpp`. Such a directory can have headers that several
+  tests share: `tests/roundtrip.cpp` includes `"common/files.h"`, and
+  `tests/server/main.cpp` includes `"../common/files.h"`. A source there is part
+  of no test, so what the tests share has to be in the headers.
+
+A test is built as `<package>.test.<name>` in `build/debug/` or `build/release/`,
+so it may have the name of a binary, of a benchmark or of the package.
+
+#### Running the binaries
+
+An integration test can run the [binaries](#binaries) of the package, which is
+how a command-line tool is tested. `sacrist test` builds them first, in the same
+profile, and each test has a macro with the path of each one:
+
+```cpp
+// tests/cli.cpp
+#include <cstdlib>
+
+int main() { return std::system(SACRIST_BIN_EXE_hello) == 0 ? 0 : 1; }
+```
+
+- The macro is `SACRIST_BIN_EXE_<name>`, with the name of the binary as it is
+  written, but for each `-`, which becomes `_`: that of `port-scan` is
+  `SACRIST_BIN_EXE_port_scan`. A mistake in the name does not compile.
+- It is a string literal with the absolute path, so the test also works when it
+  is started by hand, in a debugger, or from another directory. A shell, such as
+  that of `std::system`, splits a path with a space in it, unless it is quoted:
+  `"'" SACRIST_BIN_EXE_hello "' --version"`.
+- All the binaries are built, also with `--test <name>`, and if one does not
+  compile, no test runs. `sacrist test --lib` is the way out: it runs the
+  [unit tests alone](#choosing-the-tests-to-run), and does not build the
+  binaries. Nor does `sacrist test` in a package with no integration test.
+- A change in a binary does not compile the tests again. One that is added,
+  removed or renamed does.
+- Two binaries whose macros would be the same, such as `a-b` and `a_b`, are an
+  error of `sacrist test`. The other commands, and `sacrist test --lib`, go on
+  without the integration tests, which [clangd](#editor) then does not know.
+- A package may have binaries and integration tests alone, with no library.
+- The unit tests and the benchmarks do not have the macros.
+
+### Choosing the tests to run
+
+```sh
+sacrist test Hello                 # the tests with Hello in their names
+sacrist test 'Greeting.*'          # those that a GoogleTest filter matches
+sacrist test --lib                 # the unit tests
+sacrist test --test roundtrip      # one integration test
+sacrist test -- --gtest_list_tests # flags of the framework
+```
+
+- The name of a test is `<suite>.<test>`, as in `Greeting.SaysHello`. A filter
+  with a `*`, a `?`, a `:` or a `-` is one in the
+  [syntax of GoogleTest](https://google.github.io/googletest/advanced.html#running-a-subset-of-the-tests),
+  which has to match the whole name. Quote it, or the shell may change it.
+- A filter cannot start with `-`. To leave tests out, write `'*-Slow.*'`. To run
+  the test with exactly one name, write
+  `sacrist test -- --gtest_filter=Greeting.SaysHello`.
+- Every test binary is built and runs with the filter. In one where no test
+  matches, GoogleTest says that it ran none, and that is not a failure: after a
+  mistake in the filter, `sacrist test` succeeds.
+- `--lib` builds and runs the [unit tests](#unit-tests) alone. Nothing in
+  `tests/` is in their way, be it a test that does not compile or one whose name
+  is refused, and neither is a [binary](#running-the-binaries) that does not
+  compile. In a package without unit tests, `test` says so and succeeds.
+- `--test <name>` builds and runs one [integration test](#integration-tests),
+  with the [binaries](#running-the-binaries) of the package, so another test that
+  does not compile is not in its way. With a name that none has, `test` fails,
+  builds nothing, and lists those of the package.
+- `--test` can be repeated, and goes with `--lib`:
+  `sacrist test --lib --test roundtrip --test server` runs the unit tests and
+  these two. What is chosen runs in the same order as without a choice, and
+  once, even if it is named twice.
+- A filter goes with a choice: `sacrist test --test roundtrip Message`.
+- Whatever follows `--` is passed to each test binary that runs, as it is and
+  after the filter.
+
+The filter is for GoogleTest: each binary gets it as `--gtest_filter`. One with
+another framework, or with a `main` of its own, may refuse that argument or
+ignore it. For these, use the flags of the framework, after `--`.
+
+### Benchmarks
+
+```
+hello/
+├── sacrist.toml
+├── include/hello/
+├── src/
+└── bench/
+    ├── hello_bench.cpp  # the benchmark hello_bench
+    └── sort/            # the benchmark sort, made of every source here
+        ├── main.cpp
+        └── data.cpp
+```
+
+Each source in `bench/` is a benchmark with the name of the file, and so is each
+directory there with a `main.cpp`, by the rules of [`src/bin/`](#binaries). A
+benchmark is a program of its own. `sacrist bench` builds them in the `release`
+profile, always, and runs them one by one, in the order of their names:
+
+- `--bench <name>` builds and runs one of them, and can be repeated to choose
+  several. They run in the same order, each one once. With a name that no
+  benchmark has, `bench` fails, builds nothing, and lists those of the package.
+- Whatever follows `--` is passed to each benchmark that runs, as it is.
+- They run in the root of the package, wherever `sacrist bench` is called from.
+- If one does not compile, none of them runs. One that fails when it runs does
+  not keep the others from running: `bench` then names those that failed, and
+  returns a status that is not zero.
+- Ctrl-C stops the benchmark that is running, and the others do not run. One
+  that handles the signal has the time that it needs, to print what it has.
+- A package with no benchmarks is not an error: `bench` says that there are none.
+
+A benchmark is linked to the library of the package, to its
+[dependencies](#dependencies) and to the
+[dev-dependencies for `bench`](#dependencies-for-tests-and-benchmarks). It finds
+the public headers, in `include/`, and not those in `src/`. The
+[warnings](#warnings) of the package apply to it.
+
+It is built as `build/release/<name>.bench`, so it may have the name of a binary.
+`sacrist build`, `sacrist run` and `sacrist test` do not build the benchmarks,
+and leave those files where they are. `bench` does not build the binaries of the
+package. It compiles nothing again that a build in `release` has compiled, and
+the other way round.
+
+The one that `sacrist new` writes uses Google Benchmark, which has the `main`:
+
+```cpp
+#include <benchmark/benchmark.h>
+
+#include "hello/hello.h"
+
+namespace hello {
+namespace {
+
+void BM_Hello(benchmark::State& state) {
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(Hello("world"));
+  }
+}
+
+BENCHMARK(BM_Hello);
+
+}  // namespace
+}  // namespace hello
+```
+
+`sacrist bench -- --benchmark_filter=Hello` runs the benchmarks with a name that
+has `Hello` in it.
 
 ### Dependencies
 
@@ -471,13 +877,42 @@ library and the binaries of the package.
     the builds after it that same one, as with the default branch.
 - The name of the dependency is the name of its CMake package: with `fmt`,
   sacrist looks for the package that `find_package(fmt)` finds, and links the
-  target `fmt::fmt`. A library that installs no CMake package with that name
-  needs a recipe: see
-  [Libraries without a CMake package](#libraries-without-a-cmake-package).
+  target `fmt::fmt`. A library that installs no CMake package needs a recipe:
+  see [Libraries without a CMake package](#libraries-without-a-cmake-package).
+- `provides` names the CMake packages of a library that installs them under
+  other names. See
+  [Naming the CMake packages](#naming-the-cmake-packages).
 - `targets` names the CMake targets to link, in place of that one. See
   [Choosing the targets](#choosing-the-targets).
+- `options` sets CMake options of the library. See
+  [Setting the CMake options](#setting-the-cmake-options).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says.
+
+#### Naming the CMake packages
+
+GoogleTest installs a CMake package named `GTest`, for `find_package(GTest)`.
+Either name the dependency `GTest`, or give it any name and set `provides`:
+
+```toml
+[dependencies]
+googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest"] }
+```
+
+The list has the exact names, at least one and none twice, and the library has
+to install every one of them. Without `targets`, the target to link is still
+`<name>::<name>`, with the name of the dependency. When a name is missing, the
+error lists those that the library has:
+
+```
+error: dependency googletest: the library installs no CMake package named googletest: name those to use in provides (available: "GTest")
+```
+
+The order does not count, even if one of the CMake packages needs another.
+Two dependencies cannot provide the same CMake package, and one cannot provide
+the name of another. A library with a
+[recipe](#libraries-without-a-cmake-package) takes no `provides`: its CMake
+package has the name of the dependency.
 
 #### Choosing the targets
 
@@ -506,6 +941,67 @@ A target that the CMake package of the library brings from elsewhere, such as
 `Threads::Threads`, can be named too, although the list leaves it out. So can
 a target of a dependency that comes before this one in the manifest, but not
 of one that comes after it.
+
+#### Setting the CMake options
+
+A library is built with the defaults of its CMake options. `options` sets
+others, as `-D` does in the command line of CMake. Google Benchmark, for
+example, needs GoogleTest to be configured, unless its tests are off:
+
+```toml
+[dependencies]
+benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], options = { BENCHMARK_ENABLE_TESTING = false } }
+```
+
+- A value is a boolean, which CMake gets as `ON` or `OFF`, a number or a string.
+  A number with a fraction stays as it is written: `1.10` is not `1.1`. A string
+  is never CMake code, and one such as `"a;b"` is a list for CMake. It has no
+  line break and no other control character.
+- The name of an option has only letters, digits and the characters
+  `_ - . + /`. Write one with a `.`, a `+` or a `/` in quotes.
+- After a change of the options, the next build builds the library again. The old
+  build stays, for when they change back and for other projects. The order of the
+  options does not count, and [the lockfile](#the-lockfile) does not have them.
+- A [recipe](#libraries-without-a-cmake-package) gets the options too, as
+  variables, and so does a library that it adds with `add_subdirectory`.
+- A variable that the library sets itself, with a plain `set`, hides the option,
+  and there is no warning. A relative path for a variable that the library
+  declares as a `PATH` or a `FILEPATH` starts from its build directory, as with
+  `-D`.
+- The options of CMake that are known to break what the package and its libraries
+  have to share are an error that says why. They are those of the compilers and
+  the other tools, the flags, link-time optimization, the C++ standard, the build
+  type, `CMAKE_POSITION_INDEPENDENT_CODE`, `BUILD_SHARED_LIBS`, the install
+  prefix, the package registries and `CMAKE_PROJECT_TOP_LEVEL_INCLUDES`, which
+  hardens the library. sacrist does not know them all, nor what the options of a
+  library mean: one may still break the build.
+
+  ```
+  error: /home/me/hello/sacrist.toml: [dependencies.fmt]: options has BUILD_SHARED_LIBS, which an option cannot set: dependencies are built as static libraries
+  ```
+
+- `CMAKE_INSTALL_LIBDIR` and the like take a relative path with no `..`, such as
+  `"lib64"`. A library that would install files outside its directory in the cache
+  is an error, whatever its options are called.
+- An option that the library does not use is a warning, and the build goes on:
+
+  ```
+  warning: dependency benchmark does not use the option BENCHMARK_ENABLE_TESTNG
+  ```
+
+  It may have a mistake in its name, or the library may only look at it in some
+  cases, such as on another system. The warning comes after `building <name>` or
+  `reusing the build of <name>`, when the package gets a build of the library
+  that it did not have, and is not repeated in the builds after that. To see it
+  again, run `sacrist clean` and build. The variables of CMake itself, whose
+  names start with `CMAKE_`, are never in it.
+
+When the library cannot be configured or built, or installs no CMake package, the
+error has the options:
+
+```
+error: dependency benchmark: CMake could not configure the library with the options BENCHMARK_ENABLE_TESTING = true
+```
 
 #### Libraries without a CMake package
 
@@ -590,6 +1086,37 @@ error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: 
 After a change to the recipe, or to a file in `cmake/<name>/`, the next build
 builds the library again. Two projects with the same recipe share the build.
 
+#### Dependencies for tests and benchmarks
+
+`[dev-dependencies]` names the libraries that only the tests and the benchmarks
+of the package need, with the keys of `[dependencies]` and one more, `for`.
+`sacrist new` writes these two:
+
+```toml
+[dev-dependencies]
+googletest = { git = "https://github.com/google/googletest", tag = "v1.17.0", provides = ["GTest"], targets = ["GTest::gtest_main"], for = ["test"] }
+benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targets = ["benchmark::benchmark_main"], options = { BENCHMARK_ENABLE_TESTING = false }, for = ["bench"] }
+```
+
+They can be changed or taken out like any other. Google Benchmark has to be
+1.9.5 or later: 1.9.4 does not build with Clang 22. Its option is there because
+it needs GoogleTest unless
+[its own tests are off](#setting-the-cmake-options).
+
+- The library and the binaries of the package are not linked to them and do not
+  find their headers. `sacrist build` and `sacrist run` do not build them.
+- `for` says what needs the library: `["test"]`, `["bench"]` or both, which is
+  the default.
+- [`sacrist test`](#unit-tests) builds those for `"test"`, and links them to the
+  unit tests and to each [integration test](#integration-tests).
+  [`sacrist bench`](#benchmarks) builds those for `"bench"`, and links them to
+  each benchmark.
+- They are in [the lockfile](#the-lockfile) with the others. A build that does
+  not need one only clones it to find out its commit, when the lockfile does not
+  have it.
+- A library is in one of the two tables, and not in both: tests and benchmarks
+  have those of `[dependencies]` too.
+
 #### How a library is built
 
 Each library is built by itself, apart from the package, with CMake and Ninja.
@@ -670,11 +1197,12 @@ built again.
 
 #### The lockfile
 
-The first build writes `sacrist.lock`, beside `sacrist.toml`, with the exact
-commit of each dependency. Commit it to the repository of the package: every
-build after that, on any machine, uses those commits, even if a branch or a tag
-has moved. A build that changes nothing in the file does not write it, and a
-commit that is already in `~/.sacrist` is used without reaching its repository.
+`sacrist.lock`, beside `sacrist.toml`, has the exact commit of each dependency.
+`sacrist new` writes it, and a build adds what it lacks. Commit it to the
+repository of the package: every build after that, on any machine, uses those
+commits, even if a branch or a tag has moved. A build that changes nothing in the
+file does not write it, and a commit that is already in `~/.sacrist` is used
+without reaching its repository.
 
 - After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
   `sacrist.toml`, or after one of them is added or taken out, the next build
@@ -684,9 +1212,9 @@ commit that is already in `~/.sacrist` is used without reaching its repository.
   `[[package]]` from `sacrist.lock` and build. Delete the file to do it for all
   of them. With `git` alone, that is the branch that is the default one by then.
   A tag that was cloned on this machine stays where it was.
-- With `--locked`, `sacrist build` and `sacrist run` fail if the file needs to
-  change, before anything is cloned, and say what would change. Use it in
-  continuous integration, where nobody commits the new file:
+- With `--locked`, `sacrist build`, `run`, `test` and `bench` fail if the file
+  needs to change, before anything is cloned, and say what would change. Use it
+  in continuous integration, where nobody commits the new file:
 
   ```
   error: /home/me/hello/sacrist.lock needs to change, which --locked does not allow. Without it, this command would:
@@ -707,15 +1235,15 @@ commit = "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
 | Key | Type | What it holds |
 | --- | --- | --- |
 | `version` | integer: `1` | The version of the format. sacrist refuses a file with one that it does not know |
-| `[[package]]` | array of tables | One for each dependency, sorted by name |
+| `[[package]]` | array of tables | One for each dependency, those of `[dev-dependencies]` included, sorted by name |
 | `name` | string | The name of the dependency |
 | `source` | table | `git` and, if there is one, the `tag`, `rev` or `branch`, as `sacrist.toml` has them |
 | `commit` | string | The whole hash of the commit, in lowercase |
 
 A file with anything else in it, such as the marks of a merge conflict, is an
 error: restore it, or delete it to lock every dependency again. So is a
-`commit` that is not the `rev` beside it, and one that the repository no longer
-has.
+`commit` that is not the `rev` beside it, and one that a build needs and the
+repository no longer has.
 
 `sacrist.lock` may be a symbolic link: sacrist writes the file that it points
 to.
@@ -751,7 +1279,8 @@ to.
   `CMAKE_PROGRAM_PATH`.
 - Building with another compiler, or with a compiler that was replaced at the
   same path, rebuilds the package from scratch. So does the first `.c` source
-  or the first dependency of a package that was built without one.
+  or the first dependency of a package that was built without one. A test and a
+  dev-dependency count too.
 
 ### Warnings
 
@@ -777,9 +1306,40 @@ deny = true
 A package with no `[lints]` table gets `all` and `extra`, not as errors. A
 change takes effect on the next build.
 
+### Presets
+
+`preset` in `[lints]` chooses how much is asked of the code. `sacrist new`
+writes `"default"`, or the one that `--preset` names:
+
+| | `preset = "default"` | `preset = "strict"` |
+| --- | --- | --- |
+| What for | Any C++ code, new or not | New code that is written to pass it, and has to be safe |
+| Warnings | `all` and `extra` | Nearly all those of Clang |
+| A warning is an error | No | Yes |
+| Standard library | libstdc++ | libc++ |
+| Exceptions | Yes | No |
+| The program stops at [what goes wrong](#what-stops-the-program) | No | Yes |
+
+- A package without a `preset` is built as one with `"default"`: to add the line
+  compiles nothing again. The one difference is `warnings`, which is then no
+  longer the whole list.
+- With either preset, `warnings` adds to its list, and a name that starts with
+  `no-` takes a warning out of it. So `everything` and `no-everything`, which
+  would replace the list, are refused:
+
+  ```toml
+  [lints]
+  preset = "default"
+  warnings = ["shadow", "no-unused-parameter"]
+  ```
+
+- `deny`, and `stdlib` and `exceptions` in `[package]`, win over the preset.
+- `edition` in `[package]` only changes the list of `"strict"`. What `all` and
+  `extra` hold is up to Clang.
+
 ### Strict preset
 
-`sacrist new` writes a manifest with the strict preset:
+The manifest that `sacrist new --preset strict` writes starts with this:
 
 ```toml
 [package]
@@ -797,15 +1357,12 @@ preset = "strict"
   enumerator, values that may be uninitialized or dangling, indexing and
   arithmetic on raw pointers, data used without its lock where the code is
   annotated for it, unused results, shadowed names, unreachable code, global
-  objects with a constructor or a destructor, and much more. `"strict"` is the
-  only preset.
+  objects with a constructor or a destructor, and much more.
 - `edition` chooses the version of the list. `"2027"` is the first and so far
   the only edition, and the one of a package that sets none. The list of an
   edition never changes: a warning that a newer Clang brings comes with a new
   edition, which a package moves to when it is ready.
-- `warnings` now adds to the list of the preset, and a name that starts with
-  `no-` takes a warning out of it. This switches one warning off and keeps the
-  rest:
+- `warnings` can switch one warning of the list off everywhere and keep the rest:
 
   ```toml
   [lints]
@@ -813,10 +1370,15 @@ preset = "strict"
   warnings = ["no-global-constructors"]
   ```
 
-  Beside a preset, `warnings` refuses `everything` and `no-everything`: the
-  list of the preset is fixed, and what `-Weverything` means is not.
-- `deny = false` leaves the warnings of the preset as warnings. With a preset,
-  the default is `true`.
+- The [unit tests](#unit-tests), the [integration tests](#integration-tests) and
+  the [benchmarks](#benchmarks) are built without `global-constructors`, and
+  with every other warning of the list: the `TEST` of GoogleTest, the
+  `BENCHMARK` of Google Benchmark, and what other frameworks have like them,
+  keep each test or benchmark in a global object. In the library and in the
+  binaries, such an object is still an error.
+  `warnings = ["global-constructors"]` makes it one in the tests and the
+  benchmarks too.
+- `deny = false` leaves the warnings of the preset as warnings.
 - Two warnings are left out of the list because a package cannot always
   satisfy them, and can be switched on by name: `weak-vtables`, which
   header-only code cannot pass, and `thread-safety-negative`, which reaches
@@ -1005,24 +1567,28 @@ all the tables and keys that it takes:
 | --- | --- | --- | --- | --- |
 | `[package]` | `name` | string | required | The name of the package, of its library and of the binary of `src/main.cpp` |
 | `[package]` | `version` | string | none | The version of the package |
-| `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes what a preset of `[lints]` turns on |
+| `[package]` | `edition` | string: `"2027"` | `"2027"` | The edition, which fixes the warnings of the strict preset |
 | `[package]` | `cxx` | integer: `98`, `11`, `14`, `17`, `20`, `23` or `26` | `23` | The C++ standard |
-| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with a preset | The C++ standard library |
-| `[package]` | `exceptions` | boolean | `true`; `false` with a preset | Whether the C++ code may use `throw` and `try` |
+| `[package]` | `stdlib` | string: `"libstdc++"` or `"libc++"` | `"libstdc++"`; `"libc++"` with the strict preset | The C++ standard library |
+| `[package]` | `exceptions` | boolean | `true`; `false` with the strict preset | Whether the C++ code may use `throw` and `try` |
 | `[package]` | `rtti` | boolean | `true` | Whether the C++ code may use `dynamic_cast` and `typeid` |
 | `[package.metadata]` | any | any | none | Nothing: it belongs to other tools, and sacrist does not read it |
 | `[lib]` | `type` | string: `"static"` or `"shared"` | `"static"` | The type of the library |
 | `[lib]` | `whole-archive` | boolean | `false` | Whether a binary keeps what it refers to nothing of: every object of a static library and, with the strict preset, the shared library |
 | `[[bin]]` | `name` | string | required | The name of a binary |
 | `[[bin]]` | `path` | string | the source in `src/main.cpp` or `src/bin/` that the `name` has | The source of the binary, from the package root |
-| `[lints]` | `preset` | string: `"strict"` | none | The preset: a fixed list of compiler warnings, as errors, the checks that stop the program, and the defaults of `stdlib` and `exceptions` |
+| `[lints]` | `preset` | string: `"default"` or `"strict"` | none, which builds as `"default"` | The [preset](#presets): the list of compiler warnings, whether they are errors, the checks that stop the program, and the defaults of `stdlib` and `exceptions` |
 | `[lints]` | `warnings` | array of strings | `["all", "extra"]`; `[]` with a preset | The compiler warnings, by their names without `-W`. With a preset, they come on top of its list |
-| `[lints]` | `deny` | boolean | `false`; `true` with a preset | Whether a warning is an error |
-| `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with a preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
+| `[lints]` | `deny` | boolean | `false`; `true` with the strict preset | Whether a warning is an error |
+| `[profile.debug]`, `[profile.release]` | `hardening` | string: `"none"`, `"fast"`, `"extensive"` or `"debug"` | none; with the strict preset, `"debug"` in the `debug` profile and `"extensive"` in `release` | How much the standard library checks in the profile |
 | `[dependencies]` | `<name>` | table | none | A library that the package uses. The name follows the rule of the name of a package |
 | `[dependencies.<name>]` | `git` | string | required | The URL or the path of the git repository |
 | `[dependencies.<name>]` | `tag`, `rev` or `branch` | string | the default branch of the repository | The tag, the hash of the commit or the branch to build. Only one may be set |
+| `[dependencies.<name>]` | `provides` | array of strings | `["<name>"]` | The names of the CMake packages that the library installs, at least one |
 | `[dependencies.<name>]` | `targets` | array of strings | `["<name>::<name>"]` | The CMake targets of the library to link, at least one |
+| `[dependencies.<name>]` | `options` | table of booleans, numbers and strings | `{}` | The CMake options of the library, by their names |
+| `[dev-dependencies]` | `<name>` | table | none | A library that only the tests and the benchmarks use. It has the keys of `[dependencies.<name>]`, and `for` |
+| `[dev-dependencies.<name>]` | `for` | array with `"test"`, `"bench"` or both | `["test", "bench"]` | What uses the library |
 
 `[dependencies.fmt]` is the same table as `fmt = { ... }` in `[dependencies]`:
 TOML has both ways to write it, and errors use the first.
@@ -1045,17 +1611,17 @@ error: /home/me/hello/sacrist.toml: unknown table [lint]: did you mean [lints]?
 ```
 
 The lines follow the order `[package]`, `[lib]`, `[[bin]]`, `[lints]`,
-`[profile]`, `[dependencies]` and then what sacrist does not know, and for
-each table what its keys hold comes before what only the rest of the package
-shows, such as a `path` that does not exist.
+`[profile]`, `[dependencies]`, `[dev-dependencies]` and then what sacrist does
+not know, and for each table what its keys hold comes before what only the rest
+of the package shows, such as a `path` that does not exist.
 
 - Invalid TOML is reported with its line and column, as in
   `sacrist.toml:3:6: invalid TOML`, or as `at the end of the file` for what
   does not end, and by itself: nothing else can be checked until it is fixed.
 - A table or a key that is not in the list above is an error, with the closest
   name that is. Only `[package.metadata]` holds whatever is put there.
-- The tables planned for later versions, `[dev-dependencies]`, `[override]`
-  and `[workspace]`, are reported as not supported yet.
+- The tables planned for later versions, `[override]` and `[workspace]`, are
+  reported as not supported yet.
 - `[[bin]] #2` is the second `[[bin]]` table of the file.
 - What an error quotes from the manifest is written as TOML would have it, in
   one line, with control characters as escapes such as `\u001b`. A long name
@@ -1089,13 +1655,15 @@ before the program runs:
 
 ### Compiler cache
 
-When [ccache](https://ccache.dev) is in `PATH`, `sacrist build` and
-`sacrist run` compile through it, with nothing to configure: C++ and C
+When [ccache](https://ccache.dev) is in `PATH`, `sacrist build`, `run`, `test` and
+`bench` compile through it, with nothing to configure: C++ and C
 sources, in the `debug` and the `release` profile. A build then takes
 from the cache the objects that were already compiled from the same sources:
 after the `build` directory was deleted, or in another clone or worktree of the
-same package. Without ccache, the build is the same, only slower, and the
-objects are byte for byte the same.
+same package. Only the integration tests of a package with binaries are compiled
+again in each clone, because they have
+[the paths of these](#running-the-binaries). Without ccache, the build is the
+same, only slower, and the objects are byte for byte the same.
 
 sacrist needs ccache 4.11 or later, and was tested with 4.12.3. It checks the
 `ccache` it finds together with the other tools. One that is older, fails or

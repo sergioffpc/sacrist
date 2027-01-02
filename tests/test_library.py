@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 import helpers
+import pytest
 
 _GREETING_H = """\
 #pragma once
@@ -88,29 +89,19 @@ int main() {
 
 
 def _new_package(
-    tmp_path: pathlib.Path, name: str = "hello", warnings: str = ""
+    tmp_path: pathlib.Path, name: str = "hello", preset: str = "default"
 ) -> pathlib.Path:
-    """Creates a package with `sacrist new`.
+    """Creates a package with a `src/main.cpp`.
 
     Args:
         tmp_path: The directory to create the package in.
         name: The name of the package.
-        warnings: The value of `warnings` in `[lints]`, on top of the strict
-            preset that `sacrist new` writes. Nothing by default.
+        preset: The preset of the package.
 
     Returns:
         The root of the package.
     """
-    created = helpers.sacrist("new", name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    package = tmp_path / name
-    if warnings:
-        manifest = (package / "sacrist.toml").read_text(encoding="utf-8")
-        # The `[lints]` table is the last one that `sacrist new` writes.
-        assert manifest.endswith('[lints]\npreset = "strict"\n'), manifest
-        with (package / "sacrist.toml").open("a", encoding="utf-8") as file:
-            file.write(f"warnings = {warnings}\n")
-    return package
+    return helpers.hello_world(tmp_path, name, preset=preset)
 
 
 def _write(package: pathlib.Path, path: str, content: str) -> None:
@@ -121,8 +112,9 @@ def _write(package: pathlib.Path, path: str, content: str) -> None:
 
 
 # A source that registers itself does so in the constructor of a global,
-# which the strict preset refuses: a package with one switches that off.
-_REGISTERING = '["no-global-constructors"]'
+# which the strict preset refuses: a strict package with one switches that off.
+# The `[lints]` table is the last one of the manifest.
+_REGISTERING = 'warnings = ["no-global-constructors"]\n'
 
 
 def _registering_source(name: str) -> str:
@@ -318,10 +310,13 @@ def test_headers_alone_build_and_the_first_source_needs_no_manifest_change(
     assert (package / "sacrist.toml").read_text(encoding="utf-8") == manifest
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_whole_archive_keeps_a_source_that_only_registers_itself(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    package = _new_package(tmp_path, warnings=_REGISTERING)
+    package = _new_package(tmp_path, preset=preset)
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(_REGISTERING)
     _write(package, "include/hello/registry.h", _REGISTRY_H)
     _write(package, "src/registry.cpp", _REGISTRY_CC)
     _write(package, "src/plugin.cpp", _registering_source("plugin"))
@@ -344,7 +339,7 @@ def test_whole_archive_keeps_a_source_that_only_registers_itself(
 def test_tests_and_the_binaries_in_src_bin_stay_out_of_the_library(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path, warnings=_REGISTERING)
+    package = _new_package(tmp_path)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write("\n[lib]\nwhole-archive = true\n")
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -451,7 +446,7 @@ def test_public_headers_in_the_package_directory_give_no_warning(
 def test_a_source_added_after_a_build_is_picked_up(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path, warnings=_REGISTERING)
+    package = _new_package(tmp_path)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write("\n[lib]\nwhole-archive = true\n")
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -471,7 +466,7 @@ def test_a_source_added_after_a_build_is_picked_up(
 def test_a_source_removed_after_a_build_is_picked_up(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path, warnings=_REGISTERING)
+    package = _new_package(tmp_path)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
         manifest.write("\n[lib]\nwhole-archive = true\n")
     _write(package, "include/hello/registry.h", _REGISTRY_H)
@@ -571,11 +566,13 @@ def test_a_shared_library_is_linked_with_lld(tmp_path: pathlib.Path) -> None:
     assert "LLD" in comment
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_whole_archive_changes_nothing_in_a_shared_library(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    package = _new_package(tmp_path, warnings=_REGISTERING)
+    package = _new_package(tmp_path, preset=preset)
     with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(_REGISTERING)
         manifest.write('\n[lib]\ntype = "shared"\nwhole-archive = true\n')
     _write(package, "include/hello/registry.h", _REGISTRY_H)
     _write(package, "src/registry.cpp", _REGISTRY_CC)
@@ -731,8 +728,7 @@ def test_the_lints_apply_to_the_sources_of_the_library(
     tmp_path: pathlib.Path,
 ) -> None:
     package = _new_package(tmp_path)
-    # Without the preset that `sacrist new` writes: the warnings of a
-    # package that sets none.
+    # Without a preset: the warnings of a package that sets none.
     _write(package, "sacrist.toml", '[package]\nname = "hello"\n')
     # The unused variable is reported by the `all` warnings, and the unused
     # parameter by the `extra` ones. Clang reports neither by default.

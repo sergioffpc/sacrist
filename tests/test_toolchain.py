@@ -38,7 +38,7 @@ def _env(
     fakes = fakes or {}
     bin_dir = tmp_path / "toolbox"
     bin_dir.mkdir()
-    for tool in _TOOLS:
+    for tool in {*_TOOLS, *fakes}:
         if tool in fakes:
             helpers.script(bin_dir / tool, fakes[tool])
         elif tool not in without:
@@ -48,15 +48,15 @@ def _env(
     return env | {"PATH": str(bin_dir)} | variables
 
 
-def _new_package(tmp_path: pathlib.Path) -> pathlib.Path:
+def _new_package(
+    tmp_path: pathlib.Path, preset: str = "default"
+) -> pathlib.Path:
     """Creates the hello-world package.
 
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", "hello", cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    return tmp_path / "hello"
+    return helpers.hello_world(tmp_path, preset=preset)
 
 
 def _clang_without_lld(tmp_path: pathlib.Path) -> pathlib.Path:
@@ -82,7 +82,7 @@ def test_the_tools_alone_in_the_path_are_enough(tmp_path: pathlib.Path) -> None:
     ("tool", "name", "minimum"),
     [
         ("clang++", "Clang", "sacrist needs Clang 22"),
-        ("cmake", "CMake", "CMake 3.25 or later"),
+        ("cmake", "CMake", "CMake 4.2.3 or later"),
         ("ninja", "Ninja", "Ninja 1.11 or later"),
     ],
 )
@@ -138,9 +138,9 @@ def test_every_missing_tool_is_reported_in_one_message(
     [
         (
             "cmake",
-            "cmake version 3.24.4",
-            "CMake 3.24.4 is too old",
-            "CMake 3.25 or later",
+            "cmake version 4.2.2",
+            "CMake 4.2.2 is too old",
+            "CMake 4.2.3 or later",
         ),
         (
             "clang++",
@@ -182,7 +182,7 @@ def test_the_oldest_supported_cmake_passes_the_check(
     package = _new_package(tmp_path)
     # The real CMake, but for the version that it states.
     oldest = (
-        'case "$1" in --version) echo "cmake version 3.25.0"; exit 0;; esac\n'
+        'case "$1" in --version) echo "cmake version 4.2.3"; exit 0;; esac\n'
         f'exec {helpers.real("cmake")} "$@"'
     )
 
@@ -469,6 +469,69 @@ def test_a_second_build_does_not_ask_the_tools_again(
     assert _probes(log) == []
 
 
+@pytest.mark.parametrize("options", [(), ("--locked",)])
+def test_git_is_not_needed_when_there_is_nothing_to_clone(
+    tmp_path: pathlib.Path, options: tuple[str, ...]
+) -> None:
+    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    package = tmp_path / "hello"
+    env = helpers.without(tmp_path, "git")
+
+    # The lockfile has the commits of the two libraries, and `run` needs none.
+    ran = helpers.sacrist("run", *options, cwd=package, env=env)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "Hello, world!\n"
+
+
+@pytest.mark.parametrize("command", ["run", "test", "bench"])
+def test_git_is_needed_for_what_may_have_to_be_cloned(
+    tmp_path: pathlib.Path, command: str
+) -> None:
+    created = helpers.sacrist("new", "hello", cwd=tmp_path)
+    assert created.returncode == 0, created.stderr
+    package = tmp_path / "hello"
+    if command == "run":
+        # Without the lockfile, `run` clones the libraries for their commits.
+        helpers.unlock(package)
+
+    refused = helpers.sacrist(
+        command, cwd=package, env=helpers.without(tmp_path, "git")
+    )
+
+    assert refused.returncode == 1
+    assert "git was not found" in refused.stderr
+    assert not (package / "build").exists()
+
+
+def test_to_need_git_or_not_does_not_have_the_tools_asked_again(
+    tmp_path: pathlib.Path,
+) -> None:
+    helpers.greet(tmp_path)
+    package = _new_package(tmp_path)
+    helpers.write(package, "src/main_test.cpp", "int main() { return 0; }\n")
+    with (package / "sacrist.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(
+            '\n[dev-dependencies]\ngreet = { git = "../greet", tag = "v1" }\n'
+        )
+    log = tmp_path / "calls.log"
+    tools = (*_TOOLS, "git")
+    env = _env(tmp_path, fakes={tool: _logging(tool, log) for tool in tools})
+    env["PATH"] += os.pathsep + os.environ["PATH"]
+    tested = helpers.sacrist("test", cwd=package, env=env)
+    assert tested.returncode == 0, tested.stderr
+    assert "git: --version" in _probes(log)
+    log.write_text("")
+
+    for command in ("run", "test", "run"):
+        again = helpers.sacrist(command, cwd=package, env=env)
+        assert again.returncode == 0, again.stderr
+
+    # The key of a library in the cache has what the compiler says of itself.
+    assert set(_probes(log)) <= {"clang++: --version"}
+
+
 def test_a_tool_that_changed_is_checked_again(tmp_path: pathlib.Path) -> None:
     package = _new_package(tmp_path)
     log = tmp_path / "calls.log"
@@ -585,7 +648,7 @@ def _write(package: pathlib.Path, path: str, content: str) -> None:
 def test_a_strict_package_is_told_that_libcxx_is_missing_before_the_build(
     tmp_path: pathlib.Path, lines: str, reason: str
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, "strict")
     env = _env(tmp_path, CXX=_clang_without_libcxx(tmp_path, lines))
 
     built = helpers.sacrist("build", cwd=package, env=env)
@@ -606,7 +669,7 @@ def test_a_strict_package_is_told_that_libcxx_is_missing_before_the_build(
 def test_a_missing_libcxx_is_reported_with_the_other_missing_tools(
     tmp_path: pathlib.Path,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, "strict")
     env = _env(
         tmp_path,
         without=("cmake", "ninja"),
@@ -639,15 +702,20 @@ def test_a_missing_libcxx_is_reported_with_the_other_missing_tools(
             "include/hello/zero.h",
             "#pragma once\n\ninline int Zero() { return 0; }\n",
         ),
-        # Without the preset, libc++ is not looked for: a static library
+        # Without the strict preset, libc++ is not looked for: a static library
         # that includes nothing of it builds.
         (
             _NOT_STRICT_WITH_LIBCXX,
             "src/zero.cpp",
             "int Zero() { return 0; }\n",
         ),
+        (
+            _NOT_STRICT_WITH_LIBCXX + '\n[lints]\npreset = "default"\n',
+            "src/zero.cpp",
+            "int Zero() { return 0; }\n",
+        ),
     ],
-    ids=["libstdc++", "C alone", "header-only", "not strict"],
+    ids=["libstdc++", "C alone", "header-only", "no preset", "default"],
 )
 def test_a_package_that_does_not_need_libcxx_builds_without_it(
     tmp_path: pathlib.Path, manifest: str, source: str, content: str
@@ -697,7 +765,7 @@ def test_a_check_without_libcxx_does_not_count_for_a_package_that_needs_it(
 def test_the_check_of_libcxx_is_remembered_until_a_library_of_it_changes(
     tmp_path: pathlib.Path, removed: str
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, "strict")
     log = tmp_path / "calls.log"
     # They stand in for the libraries: the compiler says that they are
     # there, and links nothing with libc++ without one of them.

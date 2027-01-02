@@ -137,18 +137,18 @@ def _write_greeting(package: pathlib.Path, greeting: str) -> None:
     )
 
 
-def _new_package(parent: pathlib.Path) -> pathlib.Path:
+def _new_package(parent: pathlib.Path, preset: str = "default") -> pathlib.Path:
     """Creates a package with a source and a header that it includes.
 
     Args:
         parent: The directory to create the package in.
+        preset: The preset of the package.
 
     Returns:
         The root of the package.
     """
     parent.mkdir(parents=True, exist_ok=True)
-    helpers.sacrist("new", "hello", cwd=parent)
-    package = parent / "hello"
+    package = helpers.hello_world(parent, preset=preset)
     helpers.write_main(package, _MAIN_CPP)
     _write_greeting(package, "Hello")
     return package
@@ -264,12 +264,16 @@ def test_a_build_after_the_build_directory_is_deleted_comes_from_the_cache(
     assert _objects(package) == objects
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_a_second_worktree_gets_every_object_from_the_cache(
-    tmp_path: pathlib.Path, path_with_ccache: str, path_without_ccache: str
+    tmp_path: pathlib.Path,
+    path_with_ccache: str,
+    path_without_ccache: str,
+    preset: str,
 ) -> None:
     env = _environment(path_with_ccache)
-    first = _new_package(tmp_path / "first")
-    second = _new_package(tmp_path / "some" / "where" / "second")
+    first = _new_package(tmp_path / "first", preset)
+    second = _new_package(tmp_path / "some" / "where" / "second", preset)
     _build(first, env)
     objects = _objects(first)
     assert _stats() == {"hits": 0, "misses": len(objects)}
@@ -320,10 +324,6 @@ def test_a_warning_from_the_cache_names_the_file_in_its_own_worktree(
         helpers.write_main(
             package, "int main() {\n  int unused = 0;\n  return 0;\n}\n"
         )
-        # The `[lints]` table is the last one that `sacrist new` writes:
-        # with its strict preset, a warning would be an error.
-        with (package / "sacrist.toml").open("a", encoding="utf-8") as file:
-            file.write("deny = false\n")
     _build(first, env)
 
     _zero_stats()
@@ -384,10 +384,14 @@ def test_without_ccache_the_build_succeeds_and_says_nothing_about_it(
     assert _stats() == {"hits": 0, "misses": 0}
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_the_objects_are_the_same_with_and_without_ccache_installed(
-    tmp_path: pathlib.Path, path_with_ccache: str, path_without_ccache: str
+    tmp_path: pathlib.Path,
+    path_with_ccache: str,
+    path_without_ccache: str,
+    preset: str,
 ) -> None:
-    package = _new_package(tmp_path)
+    package = _new_package(tmp_path, preset)
     _build(package, _environment(path_with_ccache))
     with_ccache = _objects(package)
     assert _stats() == {"hits": 0, "misses": len(with_ccache)}
@@ -693,12 +697,16 @@ def test_a_changed_c_source_is_compiled_again_after_a_cached_build(
     assert _stats() == {"hits": 1, "misses": 1}
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_a_release_build_in_a_second_checkout_comes_from_the_cache(
-    tmp_path: pathlib.Path, path_with_ccache: str, path_without_ccache: str
+    tmp_path: pathlib.Path,
+    path_with_ccache: str,
+    path_without_ccache: str,
+    preset: str,
 ) -> None:
     env = _environment(path_with_ccache)
-    first = _new_package(tmp_path / "first")
-    second = _new_package(tmp_path / "some" / "where" / "second")
+    first = _new_package(tmp_path / "first", preset)
+    second = _new_package(tmp_path / "some" / "where" / "second", preset)
     _build(first, env, "--release")
     objects = _objects(first)
     assert _stats() == {"hits": 0, "misses": len(objects)}
@@ -833,6 +841,30 @@ def test_every_binary_of_a_second_checkout_comes_from_the_cache(
     assert _stats() == {"hits": 5, "misses": 0}
 
 
+def test_a_test_runs_the_binaries_of_its_own_checkout(
+    tmp_path: pathlib.Path, path_with_ccache: str
+) -> None:
+    env = _environment(path_with_ccache)
+    packages = [_new_package(tmp_path / name) for name in ("first", "second")]
+    for package in packages:
+        helpers.write(package, "src/unit_test.cpp", "int main() {}\n")
+        helpers.write(
+            package,
+            "tests/path.cpp",
+            "#include <cstdio>\n\n"
+            "int main() { return std::puts(SACRIST_BIN_EXE_hello) < 0; }\n",
+        )
+
+        _zero_stats()
+        tested = helpers.sacrist("test", cwd=package, env=env)
+
+        assert tested.returncode == 0, tested.stderr
+        assert tested.stdout == f"{package}/build/debug/hello\n"
+    # The binary and the unit tests come from the first one. The integration
+    # test does not: the path in it is another.
+    assert _stats() == {"hits": 2, "misses": 1}
+
+
 def test_the_sources_of_every_target_are_compiled_through_ccache(
     tmp_path: pathlib.Path, path_without_ccache: str
 ) -> None:
@@ -926,8 +958,8 @@ def test_the_preset_comes_from_the_cache_in_a_second_checkout(
     tmp_path: pathlib.Path, path_with_ccache: str
 ) -> None:
     env = _environment(path_with_ccache)
-    first = _new_package(tmp_path / "first")
-    second = _new_package(tmp_path / "some" / "where" / "second")
+    first = _new_package(tmp_path / "first", "strict")
+    second = _new_package(tmp_path / "some" / "where" / "second", "strict")
     for package in (first, second):
         manifest = (package / "sacrist.toml").read_text(encoding="utf-8")
         assert 'preset = "strict"' in manifest

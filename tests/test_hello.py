@@ -3,6 +3,7 @@
 import pathlib
 
 import helpers
+import pytest
 
 
 def test_new_then_run_prints_the_program_output(tmp_path: pathlib.Path) -> None:
@@ -15,22 +16,61 @@ def test_new_then_run_prints_the_program_output(tmp_path: pathlib.Path) -> None:
     assert ran.stdout == "Hello, world!\n"
 
 
-def test_new_creates_a_manifest_a_main_and_a_gitignore(
+def _files(root: pathlib.Path) -> dict[str, str]:
+    """Returns the text of each file below a directory, by its path."""
+    return {
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_new_creates_these_files_and_no_other(
     tmp_path: pathlib.Path,
 ) -> None:
     helpers.sacrist("new", "--vcs", "none", "hello", cwd=tmp_path)
 
-    created = {
-        p.relative_to(tmp_path).as_posix()
-        for p in tmp_path.rglob("*")
-        if p.is_file()
-    }
-    assert created == {
-        "hello/sacrist.toml",
-        "hello/src/main.cpp",
+    created = _files(tmp_path)
+    assert set(created) == {
         "hello/.gitignore",
+        "hello/bench/hello_bench.cpp",
+        "hello/include/hello/hello.h",
+        "hello/sacrist.lock",
+        "hello/sacrist.toml",
+        "hello/src/hello.cpp",
+        "hello/src/hello_test.cpp",
+        "hello/src/main.cpp",
     }
-    assert 'name = "hello"' in (tmp_path / "hello" / "sacrist.toml").read_text()
+    assert 'name = "hello"' in created["hello/sacrist.toml"]
+
+
+@pytest.mark.parametrize(
+    ("args", "has_binary"),
+    [
+        (["--bin", "hello"], True),
+        (["hello", "--bin", "--bin"], True),
+        (["--lib", "hello"], False),
+        (["hello", "--lib", "--lib"], False),
+    ],
+)
+@pytest.mark.parametrize("preset", ["default", "strict"])
+def test_a_new_library_is_a_new_package_without_its_binary(
+    tmp_path: pathlib.Path, preset: str, args: list[str], has_binary: bool
+) -> None:
+    options = ("--vcs", "none", "--preset", preset)
+    usual, chosen = tmp_path / "usual", tmp_path / "chosen"
+    usual.mkdir()
+    chosen.mkdir()
+    helpers.sacrist("new", *options, "hello", cwd=usual)
+
+    created = helpers.sacrist("new", *options, *args, cwd=chosen)
+
+    assert created.returncode == 0, created.stderr
+    assert created.stderr == ""
+    expected = _files(usual)
+    if not has_binary:
+        del expected["hello/src/main.cpp"]
+    assert _files(chosen) == expected
 
 
 def test_new_refuses_to_overwrite_an_existing_directory(
@@ -85,10 +125,11 @@ def test_outside_a_package_the_error_says_no_manifest_was_found(
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.parametrize("preset", ["default", "strict"])
 def test_arguments_after_two_dashes_reach_the_program(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, preset: str
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
+    helpers.sacrist("new", "--preset", preset, "hello", cwd=tmp_path)
     package = tmp_path / "hello"
     helpers.write_main(
         package,
@@ -133,8 +174,7 @@ def test_run_returns_the_exit_code_of_the_program(
 def test_a_second_build_with_no_changes_recompiles_nothing(
     tmp_path: pathlib.Path,
 ) -> None:
-    helpers.sacrist("new", "hello", cwd=tmp_path)
-    package = tmp_path / "hello"
+    package = helpers.hello_world(tmp_path)
     helpers.sacrist("build", cwd=package)
     found = (p for p in (package / "build").rglob("*") if p.is_file())
     outputs = [p for p in found if p.suffix == ".o" or p.name == "hello"]

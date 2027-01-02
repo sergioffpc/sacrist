@@ -6,16 +6,20 @@ import pathlib
 import re
 import sys
 
+from sacrist import benchmarks as benchmarks_lib
 from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
 from sacrist import dependencies
 from sacrist import disk
+from sacrist import editions
 from sacrist import errors
 from sacrist import housekeeping
 from sacrist import manifest as manifest_lib
 from sacrist import new
 from sacrist import package as package_lib
 from sacrist import profiles
+from sacrist import programs
+from sacrist import tests as tests_lib
 from sacrist import usage
 
 # The seconds of each unit of an age. Minutes are of no use here, and `m` could
@@ -48,27 +52,37 @@ def main(argv: list[str] | None = None) -> int:
     command = commands[args.command]
     if unknown:
         command.error(f"unexpected argument '{unknown[0]}' found")
-    if after_separator[1:] and args.command != "run":
+    # argparse takes one such as `-1` for an argument, and not for an option.
+    if args.command == "test" and (args.filter or "").startswith("-"):
+        command.error(f"unexpected argument '{args.filter}' found")
+    if args.command == "run" and len(args.bin) > 1:
+        command.error(
+            "`sacrist run` can run at most one binary, but --bin was given "
+            "more than once"
+        )
+    if after_separator[1:] and args.command not in ("run", "test", "bench"):
         command.error(f"`sacrist {args.command}` takes no arguments after `--`")
 
     try:
         if args.command == "new":
-            new.new_package(args.path, new.Vcs(args.vcs))
+            new.new_package(args.path, new.Vcs(args.vcs), args.preset, args.lib)
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
-            build_lib.build(
-                package, args.profile, binaries, args.locked, args.verbose
+            build = (
+                build_lib.build_and_report if args.timings else build_lib.build
             )
+            build(package, args.profile, binaries, args.locked, args.verbose)
         elif args.command == "run":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            name = args.bin[0] if args.bin else None
             # A binary that cannot be chosen fails before anything is built.
             # A package with no binary is built first: it has a library.
             if binaries:
-                binaries_lib.select(binaries, args.bin)
+                binaries_lib.select(binaries, name)
             outputs = build_lib.build(
                 package, args.profile, binaries, args.locked, args.verbose
             )
-            binary = outputs[binaries_lib.select(binaries, args.bin).name]
+            binary = outputs[binaries_lib.select(binaries, name).name]
             # A `--` after the first argument of the program is one of them.
             program_args = (
                 [*args.program_args, *after_separator]
@@ -80,6 +94,50 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
             sys.stderr.flush()
             os.execv(binary, [str(binary), *program_args])
+        elif args.command == "test":
+            package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            # One that cannot be chosen fails before anything is built.
+            tests = tests_lib.choose(package, binaries, args.lib, args.test)
+            if not tests:
+                print(
+                    "no tests to run: the package has no *_test.cpp in src/"
+                    + ("" if args.lib else " and no test in tests/"),
+                    file=sys.stderr,
+                )
+                return 0
+            targets = tests_lib.targets(package, tests, binaries)
+            outputs = build_lib.build(
+                package,
+                args.profile,
+                binaries,
+                args.locked,
+                args.verbose,
+                build_lib.Goal(package_lib.Purpose.TEST, targets),
+            )
+            test_args = after_separator[1:]
+            if args.filter is not None:
+                test_args.insert(0, tests_lib.filter_argument(args.filter))
+            programs.run(package, tests, outputs, test_args, "test binaries")
+        elif args.command == "bench":
+            package, binaries = binaries_lib.load(pathlib.Path.cwd())
+            benchmarks = benchmarks_lib.find(package)
+            # One that cannot be chosen fails before anything is built.
+            chosen = benchmarks_lib.select(benchmarks, args.bench)
+            if not chosen:
+                print("no benchmarks to run: bench/ has none", file=sys.stderr)
+                return 0
+            targets = tuple(benchmark.target for benchmark in chosen)
+            outputs = build_lib.build(
+                package,
+                profiles.Profile.RELEASE,
+                binaries,
+                args.locked,
+                args.verbose,
+                build_lib.Goal(package_lib.Purpose.BENCH, targets),
+            )
+            programs.run(
+                package, chosen, outputs, after_separator[1:], "benchmarks"
+            )
         elif args.command == "clean":
             package, manifest = package_lib.read_package(pathlib.Path.cwd())
             manifest.check()
@@ -148,12 +206,28 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
         default=new.Vcs.GIT.value,
         help="The repository to create, unless the directory is in one",
     )
+    template = options.add_mutually_exclusive_group()
+    template.add_argument(
+        "--bin",
+        action="store_true",
+        help="Use a binary (application) template [default]",
+    )
+    template.add_argument(
+        "--lib", action="store_true", help="Use a library template"
+    )
+    options.add_argument(
+        "--preset",
+        metavar="<PRESET>",
+        choices=editions.PRESETS,
+        default=editions.DEFAULT_PRESET,
+        help="The preset of the warnings and the checks of the package",
+    )
     _add_help(options)
 
     build_parser = command(
         "build", "[OPTIONS]", "Build the package and its dependencies"
     )
-    _add_options(build_parser)
+    _add_options(build_parser, has_timings=True)
 
     run_parser = command(
         "run",
@@ -168,7 +242,63 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
         help="The arguments of the program",
     )
     program_args.required = False
-    _add_options(run_parser, has_bin=True)
+    _add_options(
+        run_parser,
+        target=("--bin", "The binary to run, when the package has several"),
+    )
+
+    test_parser = command(
+        "test",
+        "[OPTIONS] [FILTER] [-- [ARGS]...]",
+        "Build the package and run its tests",
+    )
+    arguments = test_parser.add_argument_group("Arguments")
+    arguments.add_argument(
+        "filter",
+        metavar="[FILTER]",
+        nargs="?",
+        help="A part of the names of the tests to run, or a GoogleTest filter",
+    )
+    # Only the help needs it, as in `bench`.
+    test_args = arguments.add_argument(
+        "test_args",
+        metavar="[ARGS]...",
+        nargs=argparse.SUPPRESS,
+        help="The arguments of each test binary",
+    )
+    test_args.required = False
+    _add_options(
+        test_parser,
+        target=("--test", "Test only the specified integration test"),
+        has_lib=True,
+    )
+    bench_parser = command(
+        "bench",
+        "[OPTIONS] [-- [ARGS]...]",
+        "Build the benchmarks in release and run them",
+    )
+    # Only the help needs it: nothing but what follows `--` is for them.
+    bench_args = bench_parser.add_argument_group("Arguments").add_argument(
+        "bench_args",
+        metavar="[ARGS]...",
+        nargs=argparse.SUPPRESS,
+        help="The arguments of each benchmark",
+    )
+    bench_args.required = False
+    options = bench_parser.add_argument_group("Options")
+    _add_verbose(options, default=argparse.SUPPRESS)
+    _add_help(options)
+    bench_parser.add_argument_group("Target Selection").add_argument(
+        "--bench",
+        metavar="<NAME>",
+        action="append",
+        default=[],
+        help="Benchmark only the specified benchmark",
+    )
+    _add_locked(
+        bench_parser.add_argument_group("Manifest Options"),
+        default=argparse.SUPPRESS,
+    )
 
     clean_parser = command(
         "clean", "[OPTIONS]", "Delete the build directory of the package"
@@ -206,24 +336,40 @@ def _age(text: str) -> int:
     return int(age[1]) * _UNITS[age[2]]
 
 
-def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:
+def _add_options(
+    parser: usage.Parser,
+    target: tuple[str, str] | None = None,
+    has_lib: bool = False,
+    has_timings: bool = False,
+) -> None:
     """Adds the options of a command that builds the package.
 
     Args:
         parser: The parser of the command.
-        has_bin: Whether the command takes one of the binaries.
+        target: The option that chooses what to run by its name, and the help
+            of the option, if the command has one. Its value is the list of
+            the names that the user gives.
+        has_lib: Whether the command can choose the unit tests too.
+        has_timings: Whether the command can report the time of the build.
     """
     options = parser.add_argument_group("Options")
     # Without a default, these two leave alone what came before the command.
     _add_verbose(options, default=argparse.SUPPRESS)
     _add_help(options)
-    if has_bin:
-        parser.add_argument_group("Target Selection").add_argument(
-            "--bin",
-            metavar="<NAME>",
-            help="The binary to run, when the package has several",
+    if target:
+        option, text = target
+        selection = parser.add_argument_group("Target Selection")
+        if has_lib:
+            selection.add_argument(
+                "--lib",
+                action="store_true",
+                help="Test only this package's library",
+            )
+        selection.add_argument(
+            option, metavar="<NAME>", action="append", default=[], help=text
         )
-    parser.add_argument_group("Compilation Options").add_argument(
+    options = parser.add_argument_group("Compilation Options")
+    options.add_argument(
         "-r",
         "--release",
         dest="profile",
@@ -232,6 +378,12 @@ def _add_options(parser: usage.Parser, has_bin: bool = False) -> None:
         default=profiles.Profile.DEBUG,
         help="Build in the release profile, with optimizations",
     )
+    if has_timings:
+        options.add_argument(
+            "--timings",
+            action="store_true",
+            help="Output a build timing report at the end of the build",
+        )
     _add_locked(
         parser.add_argument_group("Manifest Options"), default=argparse.SUPPRESS
     )

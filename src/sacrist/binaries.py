@@ -1,7 +1,7 @@
 """The binaries of a package: where they are, and their CMake targets."""
 
 import collections
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 import dataclasses
 import os
 import pathlib
@@ -16,14 +16,15 @@ from sacrist import package as package_lib
 
 @dataclasses.dataclass(frozen=True)
 class Binary:
-    """A binary of a package.
+    """A binary of a package, be it a test or a benchmark.
 
     Attributes:
-        name: The name of the binary, and of the file it is built as.
+        name: The name of the binary. The file of a test or of a benchmark has
+            another one.
         main: The source with its `main`.
         sources: The sources of the binary, with `main` among them.
         directory: The directory of the binary, for one that has a
-            directory in `src/bin/` to itself.
+            directory to itself, such as one in `src/bin/`.
     """
 
     name: str
@@ -91,20 +92,8 @@ def find(package: package_lib.Package) -> list[Binary]:
         found[package.main] = Binary(
             package.name, package.main, (package.main,)
         )
-    bin_dir = package.root / "src" / "bin"
-    entries = sorted(bin_dir.iterdir()) if bin_dir.is_dir() else []
-    for entry in entries:
-        if entry.is_dir() and _is_source(entry / "main.cpp", bin_dir):
-            sources = tuple(
-                path
-                for path in sorted(entry.rglob("*"))
-                if _is_source(path, bin_dir)
-            )
-            found[entry / "main.cpp"] = Binary(
-                entry.name, entry / "main.cpp", sources, entry
-            )
-        elif _is_source(entry, bin_dir):
-            found[entry] = Binary(entry.stem, entry, (entry,))
+    for binary in find_in(package.root / "src" / "bin", _is_source):
+        found[binary.main] = binary
 
     # A declaration with the path of a binary found above gives it its
     # name, so the names found are only checked for those that keep them.
@@ -127,30 +116,15 @@ def find(package: package_lib.Package) -> list[Binary]:
             if path:
                 by_path[path] = declaration
     conventions = {path: found[path] for path in found if path not in by_path}
-    for binary in conventions.values():
-        try:
-            package_lib.check_name(binary.name, "binary")
-        except errors.SacristError as error:
-            path = binary.directory or binary.main
-            raise errors.SacristError(
-                f"{_shown(package, path)}: {error}"
-            ) from error
-
-    by_name = collections.defaultdict(list)
-    for binary in conventions.values():
-        by_name[binary.name].append(_shown(package, binary.main))
-    for name, mains in sorted(by_name.items()):
-        if len(mains) > 1:
-            raise errors.SacristError(
-                f"{len(mains)} binaries are named {name}: "
-                + " and ".join(sorted(mains))
-            )
+    by_name = check_names(
+        package, list(conventions.values()), "binary", "binaries"
+    )
     declared: dict[str, Binary] = {}
     tables: dict[str, str] = {}
     for path, declaration in by_path.items():
         name = declaration.name
         if name in tables or name in by_name:
-            other = tables.get(name) or f"the binary in {by_name[name][0]}"
+            other = tables.get(name) or f"the binary in {by_name[name]}"
             _report_name(declaration, other)
             continue
         tables[name] = declaration.table.where
@@ -167,6 +141,77 @@ def find(package: package_lib.Package) -> list[Binary]:
         for source in binary.sources:
             library.check_path(_shown(package, source))
     return sorted(binaries, key=lambda binary: binary.name)
+
+
+def find_in(
+    directory: pathlib.Path, accepts: Callable[[pathlib.Path], bool]
+) -> list[Binary]:
+    """Finds the binaries of a directory where each entry may be one.
+
+    Args:
+        directory: The directory, such as `src/bin/`. It may not exist.
+        accepts: Whether a file there is a source of a binary, by its path.
+
+    Returns:
+        A binary for each source in it, named after the file, and for each
+        directory in it with a `main.cpp`, made of every source in that one
+        and below. The names are not checked. Hidden files and directories
+        are left out.
+    """
+
+    def is_source(path: pathlib.Path) -> bool:
+        parts = path.relative_to(directory).parts
+        is_hidden = any(part.startswith(".") for part in parts)
+        return accepts(path) and not is_hidden and path.is_file()
+
+    binaries = []
+    for entry in sorted(directory.iterdir()) if directory.is_dir() else []:
+        main = entry / "main.cpp"
+        if is_source(main):
+            # A link to a directory is as good as one.
+            sources = tuple(filter(is_source, sorted(entry.rglob("*"))))
+            binaries.append(Binary(entry.name, main, sources, entry))
+        elif is_source(entry):
+            binaries.append(Binary(entry.stem, entry, (entry,)))
+    return binaries
+
+
+def check_names(
+    package: package_lib.Package, binaries: list[Binary], kind: str, plural: str
+) -> dict[str, str]:
+    """Checks the names that binaries have from their files.
+
+    Args:
+        package: The package.
+        binaries: The binaries.
+        kind: What an error calls one of them, such as "binary".
+        plural: What it calls several.
+
+    Returns:
+        The path of the `main` of each binary, from the root, by its name.
+
+    Raises:
+        errors.SacristError: A name cannot name a binary, or two of them have
+            the same one.
+    """
+    for binary in binaries:
+        try:
+            package_lib.check_name(binary.name, kind)
+        except errors.SacristError as error:
+            path = binary.directory or binary.main
+            raise errors.SacristError(
+                f"{_shown(package, path)}: {error}"
+            ) from error
+    by_name = collections.defaultdict(list)
+    for binary in binaries:
+        by_name[binary.name].append(_shown(package, binary.main))
+    for name, mains in sorted(by_name.items()):
+        if len(mains) > 1:
+            raise errors.SacristError(
+                f"{len(mains)} {plural} are named {name}: "
+                + " and ".join(sorted(mains))
+            )
+    return {name: mains[0] for name, mains in by_name.items()}
 
 
 def select(binaries: list[Binary], name: str | None) -> Binary:
@@ -205,19 +250,25 @@ def select(binaries: list[Binary], name: str | None) -> Binary:
     )
 
 
-def has_c(binaries: list[Binary]) -> bool:
+def has_c(binaries: Sequence[Binary]) -> bool:
     """Returns whether any of the sources of the binaries is a C one."""
     return any(library.has_c(list(binary.sources)) for binary in binaries)
 
 
-def has_cxx(binaries: list[Binary]) -> bool:
+def has_cxx(binaries: Sequence[Binary]) -> bool:
     """Returns whether any of the sources of the binaries is a C++ one."""
     return any(library.has_cxx(list(binary.sources)) for binary in binaries)
+
+
+def target(package: package_lib.Package, binary: Binary) -> str:
+    """Returns the name of the CMake target of a binary in `cmake`."""
+    return f"{package.name}.bin.{binary.name}"
 
 
 def cmake(
     package: package_lib.Package,
     binaries: list[Binary],
+    output_dir: pathlib.Path,
     cc: pathlib.Path | None,
 ) -> str:
     """Returns the CMake code that defines the binaries of a package.
@@ -229,6 +280,7 @@ def cmake(
     Args:
         package: The package.
         binaries: The binaries.
+        output_dir: The directory that they are written to, below the root.
         cc: The C compiler. It is only needed for binaries with C sources.
 
     Returns:
@@ -237,53 +289,103 @@ def cmake(
     Raises:
         ValueError: A binary has C sources and there is no C compiler.
     """
-    src = cmake_lib.quoted((package.root / "src").as_posix())
-    lines = []
-    if has_c(binaries):
-        if cc is None:
-            raise ValueError("a binary with C sources needs a C compiler")
-        lines += ["", *cmake_lib.enable_c(cc)]
+    root = cmake_lib.quoted(package.root.as_posix())
+    lines = enable_c(binaries, cc)
     for binary in binaries:
-        target = f"{package.name}.bin.{binary.name}"
-        include = src
-        if binary.directory:
-            include += f" {cmake_lib.quoted(binary.directory.as_posix())}"
-        lines += ["", f"add_executable({target}"]
-        lines += [
-            f"  {cmake_lib.quoted(source.as_posix())}"
-            for source in binary.sources
-        ]
-        link = library.link_item(package)
-        lines += [
-            ")",
-            f"set_target_properties({target} PROPERTIES",
-            f'  OUTPUT_NAME "{binary.name}"',
-            ")",
-            f"target_include_directories({target} PRIVATE {include})",
-            f"target_link_libraries({target} PRIVATE {link})",
-            *dependencies.link(package, target),
-        ]
+        # CMake gives Ninja a rule named as the output, and has others of its
+        # own with names that a binary may have, such as `all` and `clean`. With
+        # the directories in the name of the output, the two never meet.
+        output = (output_dir / binary.name).relative_to(package.root)
+        lines += define(
+            package,
+            binary,
+            target(package, binary),
+            output.as_posix(),
+            [package.root / "src"],
+        )
+        lines.append(
+            f"set_target_properties({target(package, binary)} PROPERTIES "
+            f"RUNTIME_OUTPUT_DIRECTORY {root})"
+        )
     return "".join(f"{line}\n" for line in lines)
 
 
-def _is_source(path: pathlib.Path, bin_dir: pathlib.Path) -> bool:
-    """Returns whether a path is a source of a binary in `src/bin/`.
+def enable_c(binaries: Sequence[Binary], cc: pathlib.Path | None) -> list[str]:
+    """Returns the CMake lines that the C sources of binaries need, if any.
 
     Args:
-        path: The path, in `bin_dir` or below.
-        bin_dir: The `src/bin/` of the package.
+        binaries: The binaries.
+        cc: The C compiler. It is only needed for binaries with C sources.
 
     Returns:
-        Whether the path is a source file that is not a test, with nothing
-        hidden between `bin_dir` and it.
+        The lines.
+
+    Raises:
+        ValueError: A binary has C sources and there is no C compiler.
     """
-    return (
-        path.suffix in library.SOURCE_SUFFIXES
-        and not path.stem.endswith("_test")
-        and not any(
-            part.startswith(".") for part in path.relative_to(bin_dir).parts
-        )
-        and path.is_file()
+    if not has_c(binaries):
+        return []
+    if cc is None:
+        raise ValueError("a binary with C sources needs a C compiler")
+    return ["", *cmake_lib.enable_c(cc)]
+
+
+def define(
+    package: package_lib.Package,
+    binary: Binary,
+    target: str,
+    output: str,
+    include: list[pathlib.Path],
+    purpose: package_lib.Purpose | None = None,
+    options: Sequence[str] = (),
+) -> list[str]:
+    """Returns the CMake lines that define a binary and what it is linked to.
+
+    Args:
+        package: The package.
+        binary: The binary.
+        target: The name of its CMake target.
+        output: The name of the file that it is built as, which may start with
+            directories.
+        include: Its include directories, besides its own directory and those
+            that it gets from the library.
+        purpose: What the binary is for, if it is a test or a benchmark. It is
+            linked to the dev-dependencies for that, and may register itself.
+        options: Flags of the compiler, besides those of the package.
+
+    Returns:
+        The lines.
+    """
+    if binary.directory:
+        include = [*include, binary.directory]
+    registering = package.lints.registering_flags if purpose else ()
+    flags = " ".join(map(cmake_lib.quoted, (*registering, *options)))
+    return [
+        "",
+        f"add_executable({target}",
+        *(f"  {cmake_lib.quoted(path.as_posix())}" for path in binary.sources),
+        ")",
+        f"set_target_properties({target} PROPERTIES",
+        f'  OUTPUT_NAME "{output}"',
+        ")",
+        f"target_include_directories({target} PRIVATE "
+        + " ".join(cmake_lib.quoted(path.as_posix()) for path in include)
+        + ")",
+        f"target_link_libraries({target} PRIVATE {library.link_item(package)})",
+        *dependencies.link(package, target, purpose),
+        # After the flags of the preset, which every target has.
+        *(
+            [f"target_compile_options({target} PRIVATE {flags})"]
+            if flags
+            else []
+        ),
+    ]
+
+
+def _is_source(path: pathlib.Path) -> bool:
+    """Returns whether a file in `src/bin/` is a source, and not a test."""
+    return path.suffix in library.SOURCE_SUFFIXES and not path.stem.endswith(
+        "_test"
     )
 
 

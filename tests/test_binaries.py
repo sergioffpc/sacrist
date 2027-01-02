@@ -72,15 +72,15 @@ int Port() { return 8080; }
 """
 
 
-def _new_package(tmp_path: pathlib.Path, name: str = "hello") -> pathlib.Path:
-    """Creates a package with `sacrist new`.
+def _new_package(
+    tmp_path: pathlib.Path, name: str = "hello", preset: str = "default"
+) -> pathlib.Path:
+    """Creates a package with a `src/main.cpp`.
 
     Returns:
         Its root.
     """
-    created = helpers.sacrist("new", name, cwd=tmp_path)
-    assert created.returncode == 0, created.stderr
-    return tmp_path / name
+    return helpers.hello_world(tmp_path, name, preset=preset)
 
 
 def _write(package: pathlib.Path, path: str, content: str) -> None:
@@ -257,19 +257,11 @@ def test_run_with_bin_gives_the_program_its_arguments_and_exit_code(
     _write(
         package,
         "src/bin/echo.cpp",
-        "#include <cstddef>\n"
         "#include <iostream>\n"
-        "#include <span>\n"
         "\n"
         "int main(int argc, char** argv) {\n"
-        # The strict preset refuses to index a pointer, and to make a span
-        # of one outside a region marked as unsafe.
-        "#pragma clang unsafe_buffer_usage begin\n"
-        "  const std::span<char*> arguments(\n"
-        "      argv, static_cast<std::size_t>(argc));\n"
-        "#pragma clang unsafe_buffer_usage end\n"
-        "  for (const char* argument : arguments.subspan(1)) {\n"
-        '    std::cout << argument << "\\n";\n'
+        "  for (int i = 1; i < argc; ++i) {\n"
+        '    std::cout << argv[i] << "\\n";\n'
         "  }\n"
         "  return 3;\n"
         "}\n",
@@ -281,6 +273,36 @@ def test_run_with_bin_gives_the_program_its_arguments_and_exit_code(
 
     assert ran.returncode == 3, ran.stderr
     assert ran.stdout == "--bin\nx\n"
+
+
+def test_run_with_bin_given_twice_is_an_error_and_builds_nothing(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(tmp_path)
+    _write(package, "src/bin/client.cpp", _main("I am the client"))
+
+    for args in (
+        ["--bin", "client", "--bin", "hello"],
+        ["--bin=client", "--bin=hello"],
+        ["--bin", "client", "--bin=client"],
+    ):
+        ran = helpers.sacrist("run", *args, cwd=package)
+        assert ran.returncode == 2
+        assert ran.stdout == ""
+        assert ran.stderr == (
+            "error: `sacrist run` can run at most one binary, but --bin was "
+            "given more than once\n\n"
+            "Usage: sacrist run [OPTIONS] [ARGS]...\n\n"
+            "For more information, try '--help'.\n"
+        )
+    assert not (package / "build").exists()
+
+    # After the first argument of the program, it is one of them.
+    ran = helpers.sacrist(
+        "run", "--bin", "client", "one", "--bin", "hello", cwd=package
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "I am the client\n"
 
 
 def test_run_with_an_unknown_bin_fails_and_lists_the_binaries(
@@ -727,8 +749,8 @@ def test_a_bin_table_with_a_path_that_is_no_source_is_refused(
         assert not (package / "build" / "debug" / "report").exists(), path
 
 
-# The main of a binary that says its name and how it was built. The strict
-# preset that `sacrist new` writes builds with libc++, which it does not name.
+# The main of a binary that says its name and how it was built. It names the
+# standard library that is not the default one.
 _BUILD_MAIN = """\
 #include <iostream>
 
@@ -740,8 +762,8 @@ int main() {{
 #ifdef __OPTIMIZE__
             << " optimized"
 #endif
-#ifdef __GLIBCXX__
-            << " libstdc++"
+#ifdef _LIBCPP_VERSION
+            << " libc++"
 #endif
             << " " << __FILE__ << "\\n";
   return 0;
@@ -814,7 +836,7 @@ def test_every_binary_is_built_with_the_standard_library_of_the_manifest(
     manifest = package / "sacrist.toml"
     manifest.write_text(
         manifest.read_text(encoding="utf-8").replace(
-            "[package]\n", '[package]\nstdlib = "libstdc++"\n'
+            "[package]\n", '[package]\nstdlib = "libc++"\n'
         ),
         encoding="utf-8",
     )
@@ -823,20 +845,20 @@ def test_every_binary_is_built_with_the_standard_library_of_the_manifest(
 
     assert built.returncode == 0, built.stderr
     debug = package / "build" / "debug"
-    assert _output(debug / "hello") == "hello libstdc++ src/main.cpp\n"
-    assert _output(debug / "client") == "client libstdc++ src/bin/client.cpp\n"
+    assert _output(debug / "hello") == "hello libc++ src/main.cpp\n"
+    assert _output(debug / "client") == "client libc++ src/bin/client.cpp\n"
     assert _output(debug / "server") == (
-        "server libstdc++ src/bin/server/main.cpp\n"
+        "server libc++ src/bin/server/main.cpp\n"
     )
-    assert _output(debug / "report") == "report libstdc++ tools/report.cpp\n"
+    assert _output(debug / "report") == "report libc++ tools/report.cpp\n"
 
 
 def test_the_lints_apply_to_the_sources_of_every_binary(
     tmp_path: pathlib.Path,
 ) -> None:
     unused = "int main() {\n  int unused = 0;\n  return 0;\n}\n"
-    # The strict preset that `sacrist new` writes makes a warning an error.
-    package = _new_package(tmp_path)
+    # The strict preset makes a warning an error.
+    package = _new_package(tmp_path, preset="strict")
     _write(package, "src/bin/client.cpp", unused)
     _write(package, "src/bin/server/main.cpp", unused)
     _write(package, "tools/report.cpp", unused)

@@ -7,6 +7,18 @@ import subprocess
 import helpers
 import pytest
 
+# What `sacrist new` writes, with a repository or without it.
+_FILES = {
+    ".gitignore",
+    "bench/hello_bench.cpp",
+    "include/hello/hello.h",
+    "sacrist.lock",
+    "sacrist.toml",
+    "src/hello.cpp",
+    "src/hello_test.cpp",
+    "src/main.cpp",
+}
+
 
 def _git(*args: str, cwd: pathlib.Path) -> str:
     """Runs git. The test fails if git does.
@@ -70,11 +82,7 @@ def test_inside_a_repository_new_creates_no_other(
         outer.resolve()
     )
     assert _git("ls-files", cwd=outer) == ""
-    assert set(_files(package)) == {
-        ".gitignore",
-        "sacrist.toml",
-        "src/main.cpp",
-    }
+    assert set(_files(package)) == _FILES
     assert _files(package) == _files(tmp_path / "hello")
 
 
@@ -121,11 +129,7 @@ def test_without_git_new_warns_and_creates_the_package(
     assert created.stderr == (
         "warning: created no git repository: git is not in PATH\n"
     )
-    assert set(_files(tmp_path / "hello")) == {
-        ".gitignore",
-        "sacrist.toml",
-        "src/main.cpp",
-    }
+    assert set(_files(tmp_path / "hello")) == _FILES
     assert not (tmp_path / "hello" / ".git").exists()
 
 
@@ -173,11 +177,7 @@ def test_vcs_none_creates_the_package_without_a_repository(
     assert created.returncode == 0, created.stderr
     assert created.stderr == ""
     assert not (tmp_path / "hello" / ".git").exists()
-    assert set(_files(tmp_path / "hello")) == {
-        ".gitignore",
-        "sacrist.toml",
-        "src/main.cpp",
-    }
+    assert set(_files(tmp_path / "hello")) == _FILES
 
 
 def test_vcs_git_creates_a_repository_as_the_default_does(
