@@ -606,6 +606,12 @@ def _warnings(lints: Mapping[str, Any]) -> list[str]:
     replaced = "preset" not in lints and "warnings" in lints
     flags = [] if strict or replaced else ["-Wall", "-Wextra"]
     flags += [f"-W{name}" for name in lints.get("warnings", [])]
+    # The last of two equal ones counts.
+    flags = [
+        flag
+        for number, flag in enumerate(flags)
+        if flag not in flags[number + 1 :]
+    ]
     return [*flags, "-Werror"] if lints.get("deny", strict) else flags
 
 
@@ -872,6 +878,10 @@ def test_what_sacrist_locks_is_what_it_reads(
 @hypothesis.example(text=_with_names("a" * 64, "b" * 64))
 # CMake takes a directory with that name for one that it did not find.
 @hypothesis.example(text=_with_names("x-NOTFOUND", "y-NOTFOUND"))
+# CMake would only give the compiler the first of two equal flags.
+@hypothesis.example(
+    text=f"{_START}[lints]\nwarnings = ['shadow', 'no-shadow', 'shadow']\n"
+)
 def test_cmake_and_ninja_take_the_project(
     parent: pathlib.Path, text: str
 ) -> None:
@@ -901,8 +911,7 @@ def test_cmake_and_ninja_take_the_project(
         assert set(commands) == sources
         for source, command in commands.items():
             start = 0
-            # CMake only gives the compiler the first of two equal flags.
-            for warning in dict.fromkeys(said["warnings"]):
+            for warning in said["warnings"]:
                 start = command.index(warning, start) + 1
             if not source.endswith(".c"):
                 assert said["flags"] <= set(command)

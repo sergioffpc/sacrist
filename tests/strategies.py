@@ -209,7 +209,10 @@ MANIFEST: Mapping[str, Mapping[str, st.SearchStrategy[Any]]] = {
     "[[bin]]": {"name": NAMES, "path": _PATHS},
     "[lints]": {
         "preset": st.sampled_from(editions.PRESETS),
-        "warnings": st.lists(_WARNINGS, max_size=4),
+        # Some are switched on, off and on again.
+        "warnings": st.lists(
+            _WARNINGS | st.sampled_from(("shadow", "no-shadow")), max_size=4
+        ),
         "deny": st.booleans(),
     },
     "[profile.debug]": _HARDENING,

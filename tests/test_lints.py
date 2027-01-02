@@ -1,8 +1,10 @@
 """End-to-end tests of the `[lints]` table: the compiler warnings."""
 
+import json
 import pathlib
 
 import helpers
+import pytest
 
 # The unused variable is reported by the `all` warnings, and the unused
 # parameter by the `extra` ones. Clang reports neither by default.
@@ -231,3 +233,58 @@ def test_only_deny_decides_whether_warnings_are_errors(
         assert "deny" in built.stderr, lints
         assert "Traceback" not in built.stderr, lints
         assert not (package / "build").exists(), lints
+
+
+# The last entry of each list decides whether the variable is reported.
+@pytest.mark.parametrize("preset", [None, "default", "strict"])
+@pytest.mark.parametrize(
+    ("warnings", "is_on"),
+    [
+        (["shadow", "no-shadow"], False),
+        (["shadow", "no-shadow", "shadow"], True),
+        (["no-shadow", "shadow"], True),
+        (["no-shadow", "shadow", "no-shadow"], False),
+    ],
+)
+def test_the_last_entry_of_a_warning_counts(
+    tmp_path: pathlib.Path,
+    warnings: list[str],
+    is_on: bool,
+    preset: str | None,
+) -> None:
+    package = _new_package(
+        tmp_path,
+        "[lints]\ndeny = false\n"
+        + (f'preset = "{preset}"\n' if preset else "")
+        + f"warnings = {json.dumps(warnings)}\n",
+    )
+    helpers.write_main(
+        package,
+        "int main() {\n"
+        "  const int value = 0;\n"
+        "  {\n"
+        "    const int value = 1;\n"
+        "    (void)value;\n"
+        "  }\n"
+        "  return value;\n"
+        "}\n",
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert ("[-Wshadow]" in built.stderr) == is_on, built.stderr
+
+
+def test_a_warning_of_the_default_preset_can_be_switched_on_again(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _new_package(
+        tmp_path,
+        '[lints]\npreset = "default"\nwarnings = ["no-all", "all"]\n',
+    )
+
+    built = helpers.sacrist("build", cwd=package)
+
+    assert built.returncode == 0, built.stderr
+    assert "[-Wunused-variable]" in built.stderr

@@ -1358,7 +1358,8 @@ deny = true
   the `-W` of the flag: `"shadow"` switches `-Wshadow` on and
   `"no-unused-parameter"` switches `-Wunused-parameter` off. The list replaces
   the default, `["all", "extra"]`, so keep those two in it to add to them. An
-  empty list leaves only the warnings that the compiler has on by itself.
+  empty list leaves only the warnings that the compiler has on by itself. The
+  order counts: the last entry of a warning decides whether it is on.
 - `deny = true` turns the warnings into errors, so that a build with a warning
   fails. The default is `false`. It is the only way to do so, and it covers
   every warning: `warnings` refuses `error`, `no-error` and their

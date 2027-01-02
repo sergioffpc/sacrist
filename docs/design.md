@@ -1391,6 +1391,10 @@ as a dependency.
   warning on, and a name that starts with `no-` switches one off. The compiler
   gets the names of the manifest after those of the preset, and the later one
   wins. Without a preset, `warnings` is the whole list.
+- So the last entry of a warning counts: `["shadow", "no-shadow", "shadow"]`
+  switches it on. CMake only keeps the first of two equal flags, so sacrist
+  leaves out every entry that comes again later. To the compiler, those change
+  nothing. A list with no repeated entry stays as it is.
 - `everything` and `no-everything` are refused beside each preset: they would
   replace its list by all that the installed compiler has, or switch it all
   off. For `"strict"`, that would undo a list that is fixed. That of `"default"`
