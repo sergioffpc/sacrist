@@ -65,7 +65,9 @@ In the devcontainer, `sacrist` is in `PATH` and runs the code of the checkout
 that the container was created with, from any directory: a change to the code
 takes effect at once. In another worktree, `uv run sacrist` runs the code of
 that worktree. Outside the devcontainer, `uv tool install --editable .` gives
-the same command.
+the same command. Run it again, inside the devcontainer or outside it, when the
+`dependencies` in `pyproject.toml` change: until then, the command ends with a
+`ModuleNotFoundError`.
 
 Enable the git hooks once per clone:
 

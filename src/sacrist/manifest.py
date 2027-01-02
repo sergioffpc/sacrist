@@ -301,11 +301,12 @@ class Table:
 class Manifest:
     """The manifest of a package, as its tables are read."""
 
-    def __init__(self, path: pathlib.Path) -> None:
+    def __init__(self, path: pathlib.Path, text: str | None = None) -> None:
         """Parses the manifest.
 
         Args:
             path: The file.
+            text: What to read in place of its content, if anything.
 
         Raises:
             ManifestError: The file is not valid TOML.
@@ -317,9 +318,10 @@ class Manifest:
         # are unknown.
         self._tables: dict[str, str] = {}
         try:
-            # Python would make a line break of a carriage return alone, which
-            # TOML does not allow.
-            text = path.read_bytes().decode("utf-8")
+            if text is None:
+                # Python would make a line break of a carriage return alone,
+                # which TOML does not allow.
+                text = path.read_bytes().decode("utf-8")
         except UnicodeDecodeError as error:
             raise ManifestError(
                 [f"{path}: the file is not UTF-8 text"]
