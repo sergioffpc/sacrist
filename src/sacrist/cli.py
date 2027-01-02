@@ -11,6 +11,7 @@ from sacrist import binaries as binaries_lib
 from sacrist import build as build_lib
 from sacrist import dependencies
 from sacrist import disk
+from sacrist import edit
 from sacrist import editions
 from sacrist import errors
 from sacrist import housekeeping
@@ -66,6 +67,24 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "new":
             new.new_package(args.path, new.Vcs(args.vcs), args.preset, args.lib)
+        elif args.command == "add":
+            # The command line takes one of them at most.
+            references = [
+                (kind, value)
+                for kind in package_lib.ReferenceKind
+                if (value := getattr(args, kind.value)) is not None
+            ]
+            edit.add(
+                pathlib.Path.cwd(),
+                args.name,
+                args.git,
+                references[0] if references else None,
+                args.dev,
+                args.locked,
+                args.verbose,
+            )
+        elif args.command == "remove":
+            edit.remove(pathlib.Path.cwd(), args.name, args.dev, args.locked)
         elif args.command == "build":
             package, binaries = binaries_lib.load(pathlib.Path.cwd())
             build = (
@@ -223,6 +242,56 @@ def _parsers() -> tuple[usage.Parser, dict[str, usage.Parser]]:
         help="The preset of the warnings and the checks of the package",
     )
     _add_help(options)
+
+    add_parser = command(
+        "add",
+        "[OPTIONS] <DEP> --git <URL>",
+        "Add a dependency to the manifest",
+    )
+    add_parser.add_argument_group("Arguments").add_argument(
+        "name", metavar="<DEP>", help="The name of the dependency to add"
+    )
+    options = add_parser.add_argument_group("Options")
+    _add_verbose(
+        options,
+        default=argparse.SUPPRESS,
+        text="Show the commands of git and all that they print",
+    )
+    _add_help(options)
+    source = add_parser.add_argument_group("Source")
+    source.add_argument(
+        "--git",
+        metavar="<URL>",
+        required=True,
+        help="The URL or the path of the git repository",
+    )
+    reference = source.add_mutually_exclusive_group()
+    for kind, text in (
+        (package_lib.ReferenceKind.BRANCH, "The branch to build"),
+        (package_lib.ReferenceKind.TAG, "The tag to build"),
+        (package_lib.ReferenceKind.REV, "The hash of the commit to build"),
+    ):
+        reference.add_argument(
+            f"--{kind.value}", metavar=f"<{kind.name}>", help=text
+        )
+    _add_dev(add_parser, "Add to [dev-dependencies]")
+    _add_locked(
+        add_parser.add_argument_group("Manifest Options"),
+        default=argparse.SUPPRESS,
+    )
+
+    remove_parser = command(
+        "remove", "[OPTIONS] <DEP>", "Remove a dependency from the manifest"
+    )
+    remove_parser.add_argument_group("Arguments").add_argument(
+        "name", metavar="<DEP>", help="The name of the dependency to remove"
+    )
+    _add_help(remove_parser.add_argument_group("Options"))
+    _add_dev(remove_parser, "Remove from [dev-dependencies]")
+    _add_locked(
+        remove_parser.add_argument_group("Manifest Options"),
+        default=argparse.SUPPRESS,
+    )
 
     build_parser = command(
         "build", "[OPTIONS]", "Build the package and its dependencies"
@@ -389,14 +458,25 @@ def _add_options(
     )
 
 
-def _add_verbose(group: argparse._ArgumentGroup, default: bool | str) -> None:
-    """Adds `--verbose`, with its value when it is not given."""
+def _add_dev(parser: usage.Parser, text: str) -> None:
+    """Adds `--dev`, which chooses a table of the manifest, with its help."""
+    parser.add_argument_group("Section").add_argument(
+        "--dev", action="store_true", help=text
+    )
+
+
+def _add_verbose(
+    group: argparse._ArgumentGroup,
+    default: bool | str,
+    text: str = "Show the commands of the build and all that they print",
+) -> None:
+    """Adds `--verbose`, with its value when it is not given, and its help."""
     group.add_argument(
         "-v",
         "--verbose",
         action="store_true",
         default=default,
-        help="Show the commands of the build and all that they print",
+        help=text,
     )
 
 
