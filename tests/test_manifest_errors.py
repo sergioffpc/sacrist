@@ -1,6 +1,8 @@
 """End-to-end tests of what sacrist says about a mistake in the manifest."""
 
 import pathlib
+import subprocess
+import sys
 
 import helpers
 
@@ -654,3 +656,33 @@ def test_input_that_does_not_end_is_reported_at_the_end_of_the_file(
         errors = _errors(tmp_path, manifest)
 
         assert errors == [f"at the end of the file: invalid TOML: {message}"]
+
+
+def _clean_soon(package: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    """Runs `sacrist clean`, which has half a minute to read the manifest.
+
+    Returns:
+        The finished process.
+    """
+    return subprocess.run(
+        [sys.executable, "-m", "sacrist", "clean"],
+        cwd=package,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_a_manifest_with_very_many_names_takes_no_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = helpers.hello_world(tmp_path)
+    targets = ", ".join(f'"target{number}"' for number in range(100_000))
+    helpers.set_dependencies(
+        package, f'x = {{ git = "../x", targets = [{targets}] }}'
+    )
+
+    cleaned = _clean_soon(package)
+
+    assert cleaned.returncode == 0, cleaned.stderr
