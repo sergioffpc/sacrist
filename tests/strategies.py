@@ -30,10 +30,10 @@ _Draw = st.DrawFn
 _LETTERS = string.ascii_letters
 _WORD = _LETTERS + string.digits + "_-"
 
-# Names that mean something to CMake, to Ninja or to the file system. None ends
-# in `-NOTFOUND`: CMake refuses the directory of a binary with such a name.
+# Names that mean something to CMake, to Ninja or to the file system.
 _NAMES_OF_OTHERS = (
     *("all", "clean", "help", "install", "test", "con", "ON", "NOTFOUND"),
+    *("x-NOTFOUND", "x-notfound"),
     *("PRIVATE", "PUBLIC", "INTERFACE", "TARGET", "REQUIRED", "CACHE"),
     *("CMakeLists", "sacrist", "hello", "main", "lib", "src"),
 )
@@ -48,8 +48,13 @@ def _text_of(first: str, rest: str, max_size: int = 20) -> st.SearchStrategy:
     )
 
 
-# What a package, a binary or a dependency can be called.
-NAMES = _text_of(_LETTERS, _WORD) | st.sampled_from(_NAMES_OF_OTHERS)
+# What a package, a binary or a dependency can be called. The last ones are as
+# long as a name can be.
+NAMES = (
+    _text_of(_LETTERS, _WORD)
+    | st.sampled_from(_NAMES_OF_OTHERS)
+    | st.sampled_from(_LETTERS).map(lambda letter: letter * 64)
+)
 
 # Whatever a string of TOML can hold.
 _STRINGS = st.text(st.characters(exclude_categories=["Cs"]), max_size=20)
@@ -206,7 +211,10 @@ MANIFEST: Mapping[str, Mapping[str, st.SearchStrategy[Any]]] = {
     "[[bin]]": {"name": NAMES, "path": _PATHS},
     "[lints]": {
         "preset": st.sampled_from(editions.PRESETS),
-        "warnings": st.lists(_WARNINGS, max_size=4),
+        # Some are switched on, off and on again.
+        "warnings": st.lists(
+            _WARNINGS | st.sampled_from(("shadow", "no-shadow")), max_size=4
+        ),
         "deny": st.booleans(),
     },
     "[profile.debug]": _HARDENING,

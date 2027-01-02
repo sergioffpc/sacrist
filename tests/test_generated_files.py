@@ -207,7 +207,7 @@ def test_any_manifest_is_used_or_refused(
 @hypothesis.example(long=Long(f"{_START}cxx = ", "9", 100_000))
 @hypothesis.example(long=Long(f"{_START}cxx = 0x", "f", 100_000))
 @hypothesis.example(long=Long(f"{_START}cxx = ", "[", 100_000, "]"))
-# The system refuses a directory with that name, for the clone.
+# The system had no directory with that name, for the clone.
 @hypothesis.example(
     long=Long(f"{_START}[dependencies.", "a", 300, "", "]\ngit = 'x'")
 )
@@ -307,6 +307,15 @@ def test_the_project_has_what_the_manifest_says_and_nothing_else(
 def _with_path(path: str) -> str:
     """Returns a manifest with the path of a binary, which has no quote."""
     return f"{_START}[[bin]]\nname = 'one'\npath = '{path}'\n"
+
+
+def _with_names(package: str, other: str) -> str:
+    """Returns a manifest with a name for the binary and the dependency."""
+    return (
+        f"[package]\nname = '{package}'\n"
+        f"[[bin]]\nname = '{other}'\n"
+        f"[dependencies.{other}]\ngit = 'x'\n"
+    )
 
 
 @strategies.settings(0.6)
@@ -495,7 +504,10 @@ def _said_by_cmake(calls: list[dict[str, Any]]) -> dict[str, Any]:
                 targets[arguments[0]] = arguments[1:]
             case "target_link_libraries":
                 # The first one is for what comes before the dependencies.
-                links.setdefault(arguments[0], []).extend(arguments[2:])
+                links.setdefault(arguments[0], []).extend(
+                    re.sub(r"^\$<TARGET_NAME:(.*-NOTFOUND)>$", r"\1", each)
+                    for each in arguments[2:]
+                )
             case "find_package":
                 said["packages"].append(arguments[0])
             case "sacrist_check_targets":
@@ -642,6 +654,12 @@ def _warnings(lints: Mapping[str, Any]) -> list[str]:
     replaced = "preset" not in lints and "warnings" in lints
     flags = [] if strict or replaced else ["-Wall", "-Wextra"]
     flags += [f"-W{name}" for name in lints.get("warnings", [])]
+    # The last of two equal ones counts.
+    flags = [
+        flag
+        for number, flag in enumerate(flags)
+        if flag not in flags[number + 1 :]
+    ]
     return [*flags, "-Werror"] if lints.get("deny", strict) else flags
 
 
@@ -904,6 +922,14 @@ def test_what_sacrist_locks_is_what_it_reads(
 # Ninja, which then has an idea of its own of the `$`.
 @hypothesis.example(text=_with_path("$<1:a>.cpp"))
 @hypothesis.example(text=_with_path("$a.cpp"))
+# Ninja looks for a file with both names in its name.
+@hypothesis.example(text=_with_names("a" * 64, "b" * 64))
+# CMake takes a directory with that name for one that it did not find.
+@hypothesis.example(text=_with_names("x-NOTFOUND", "y-NOTFOUND"))
+# CMake would only give the compiler the first of two equal flags.
+@hypothesis.example(
+    text=f"{_START}[lints]\nwarnings = ['shadow', 'no-shadow', 'shadow']\n"
+)
 def test_cmake_and_ninja_take_the_project(
     parent: pathlib.Path, text: str
 ) -> None:
@@ -933,8 +959,7 @@ def test_cmake_and_ninja_take_the_project(
         assert set(commands) == sources
         for source, command in commands.items():
             start = 0
-            # CMake only gives the compiler the first of two equal flags.
-            for warning in dict.fromkeys(said["warnings"]):
+            for warning in said["warnings"]:
                 start = command.index(warning, start) + 1
             if not source.endswith(".c"):
                 assert said["flags"] <= set(command)

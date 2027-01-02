@@ -42,6 +42,7 @@ class Lints:
         warnings: The names of the other warnings, without the `-W` of the
             flag: `all` and `extra`, unless the package has the strict
             preset or a list with no preset, and then those of the manifest.
+            Each one is there once, where it comes last.
         deny: Whether a warning is an error.
     """
 
@@ -123,9 +124,12 @@ def from_manifest(table: manifest.Table, edition: str) -> Lints:
     # Without a preset, the list of the manifest replaces that of sacrist.
     replaces = preset is None and listed is not None
     base = () if strict or replaces else editions.DEFAULT_WARNINGS
+    names = (*base, *(listed or ()))
     return Lints(
         preset=preset,
         strict_warnings=editions.strict_warnings(edition) if strict else (),
-        warnings=(*base, *(listed or ())),
+        # CMake drops a flag that is repeated, and keeps the first one. For the
+        # compiler, the last one counts, and those before it change nothing.
+        warnings=tuple(reversed(dict.fromkeys(reversed(names)))),
         deny=table.get("deny", strict),
     )

@@ -368,8 +368,11 @@ def define(
         f"set_target_properties({target} PROPERTIES",
         f'  OUTPUT_NAME "{output}"',
         ")",
+        # CMake refuses a directory whose name ends in `-NOTFOUND`, as one that
+        # it did not find. It does not see that before the `/`, which it drops:
+        # the compiler gets the same path with it and without it.
         f"target_include_directories({target} PRIVATE "
-        + " ".join(cmake_lib.quoted(path.as_posix()) for path in include)
+        + " ".join(cmake_lib.quoted(f"{path.as_posix()}/") for path in include)
         + ")",
         f"target_link_libraries({target} PRIVATE {library.link_item(package)})",
         *dependencies.link(package, target, purpose),
