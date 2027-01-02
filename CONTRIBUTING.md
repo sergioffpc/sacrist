@@ -38,6 +38,29 @@ created in temporary directories, and build them with the real toolchain. That
 takes about a second for each test, so `-n auto` runs as many at a time as the
 machine has cores. Leave it out to run a single file or to debug a test.
 
+`tests/test_generated_files.py` is different:
+[Hypothesis](https://hypothesis.readthedocs.io) generates manifests and
+lockfiles for it, valid and damaged ones, and most of the tools are stand-ins.
+The files are the same in each run. To try many more, and new ones each time,
+which takes some minutes:
+
+```sh
+uv run pytest tests/test_generated_files.py -n auto --hypothesis-profile=long
+```
+
+CI does that once a week, in the "Generated files" workflow. When a test fails,
+its output has the smallest input that fails, after "Failing test case":
+
+1. Add that input to the test, above its `def`, as in
+   `@hypothesis.example(text="...")`. The test now fails each time, in any
+   profile, and the example stays there once the mistake is fixed.
+2. If the output is no longer there, the same seed and the same commit give the
+   same files again: add `--hypothesis-seed=<number>` to the command above. The
+   command in the log of the workflow has its seed.
+
+A new key of the manifest or of the lockfile needs a strategy for its values in
+`tests/strategies.py`. A test fails until it has one, and says where it goes.
+
 In the devcontainer, `sacrist` is in `PATH` and runs the code of the checkout
 that the container was created with, from any directory: a change to the code
 takes effect at once. In another worktree, `uv run sacrist` runs the code of

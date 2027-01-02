@@ -16,3 +16,6 @@ compile_commands.json
 
 # Worktrees of Claude Code agents
 .claude/worktrees/
+
+# Hypothesis, which generates files for the tests
+.hypothesis/
