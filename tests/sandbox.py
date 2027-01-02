@@ -91,8 +91,9 @@ case $1 in
       case $argument in
         -DCMAKE_INSTALL_PREFIX=*) prefix=${argument#*=} ;;
         -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=*)
-          file=${argument#*=}
-          : > "${file%/*}/included" ;;
+          IFS=';'
+          for file in ${argument#*=}; do : > "${file%/*}/included"; done
+          unset IFS ;;
       esac
     done
     mkdir -p "$build"

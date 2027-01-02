@@ -135,6 +135,12 @@ def remove(start: pathlib.Path, name: str, is_dev: bool, locked: bool) -> None:
                 + _hint(name, names or {}, other, values.get(other, {}))
             )
         values[table] = {key: names[key] for key in names if key != name}
+        users = _users(values, name)
+        if users:
+            raise errors.SacristError(
+                f"{edited.manifest}: {name} is in the deps of "
+                f"{' and '.join(users)}: take it out of there first"
+            )
         text = _edited(
             edited.manifest,
             "remove",
@@ -271,6 +277,25 @@ def _values(text: str) -> dict[str, Any]:
         manifest_lib.TomlError: It is not TOML.
     """
     return manifest_lib.parsed(text, "manifest")
+
+
+def _users(values: Mapping[str, Any], name: str) -> list[str]:
+    """Returns the dependencies that have another one in their `deps`.
+
+    Args:
+        values: What the manifest holds, which may have mistakes.
+        name: The name of the other one.
+    """
+    users = []
+    for table in (_TABLE, _DEV_TABLE):
+        entries = values.get(table)
+        if not isinstance(entries, dict):
+            continue
+        for key, entry in entries.items():
+            deps = entry.get("deps") if isinstance(entry, dict) else None
+            if isinstance(deps, list) and name in deps:
+                users.append(key)
+    return users
 
 
 def _from_root(git: str, start: pathlib.Path, root: pathlib.Path) -> str:

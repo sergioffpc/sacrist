@@ -22,6 +22,7 @@ from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
 from sacrist import programs as programs_lib
+from sacrist import provider
 from sacrist import tests as tests_lib
 from sacrist import timings
 from sacrist import toolchain as toolchain_lib
@@ -57,7 +58,7 @@ _CMAKELISTS = """\
 {preamble}set(CMAKE_CXX_COMPILER {compiler})
 # CMake links its test of the compiler with lld too, not with the system's ld.
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
-project(sacrist LANGUAGES CXX)
+{provider}project(sacrist LANGUAGES CXX)
 
 set(CMAKE_BUILD_TYPE "")
 # The flags of the profile go to both languages. The standard library,
@@ -236,9 +237,14 @@ def build(
             )
             if recalled is not None:
                 found[each] = recalled
+    for others in found.values():
+        packages = packages | others
     cmakelists = _CMAKELISTS.format(
         preamble=cmake.PREAMBLE,
         compiler=cmake.quoted(toolchain.cxx.as_posix()),
+        provider=_provider_command(
+            project_dir, dependencies.provider(package, packages)
+        ),
         c_flags=cmake.quoted(_PROFILE_FLAGS[profile]),
         cxx_flags=cmake.quoted(
             " ".join((_PROFILE_FLAGS[profile], *_cxx_flags(package), *macros))
@@ -297,8 +303,6 @@ def build(
     # does not read its own file: CMake is then run as if for the first time,
     # and what was compiled stays.
     is_configured = _is_readable_by_ninja(build_dir, toolchain.environment)
-    for others in found.values():
-        packages = packages | others
     if packages or not is_configured:
         with recording.step(timings.Kind.SETUP, "CMake"):
             succeeded, output = process.output_of(
@@ -312,7 +316,7 @@ def build(
                 verbose,
             )
         if not succeeded:
-            if error := dependencies.missing_targets(
+            if error := dependencies.configure_error(
                 package, packages, build_dir, toolchain.environment
             ):
                 raise error
@@ -792,6 +796,27 @@ def _file_named_by_content(
     if file is not None and content is not None:
         _write_if_changed(file, content)
     return file
+
+
+def _provider_command(project_dir: pathlib.Path, code: str) -> str:
+    """Gives the generated project its dependency provider.
+
+    Args:
+        project_dir: The directory of the generated project, which exists.
+        code: The CMake code of the provider. Empty for a package without
+            dependencies.
+
+    Returns:
+        The CMake command that has the next `project()` include the code, or
+        nothing without it.
+    """
+    if not code:
+        return ""
+    file = project_dir / "provider" / provider.PROJECT
+    file.parent.mkdir(exist_ok=True)
+    _write_if_changed(file, code)
+    path = cmake.quoted(file.as_posix())
+    return f"set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES {path})\n"
 
 
 def _scope(project_dir: pathlib.Path, name: str, code: str) -> str:

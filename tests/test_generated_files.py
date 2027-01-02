@@ -51,7 +51,8 @@ _COMMANDS = frozenset(
         *("endblock", "execute_process", "file", "find_package", "foreach"),
         *("function", "get_filename_component", "get_property", "if"),
         *("get_target_property", "list", "message", "project"),
-        *("sacrist_check_targets", "set", "set_property"),
+        *("sacrist_check_targets", "sacrist_enter", "sacrist_leave"),
+        *("set", "set_property"),
         *("set_target_properties", "string", "target_compile_options"),
         *("target_include_directories", "target_link_libraries", "unset"),
     }
@@ -64,7 +65,8 @@ _READER = """\
 foreach(command IN ITEMS
     add_compile_options add_executable add_library add_link_options
     enable_language execute_process file find_package get_target_property
-    message project set_property set_target_properties target_compile_options
+    message project sacrist_enter sacrist_leave set_property
+    set_target_properties target_compile_options
     target_include_directories target_link_libraries)
   cmake_language(EVAL CODE "function(${command})\\nendfunction()")
 endforeach()
@@ -284,6 +286,14 @@ def _with_options(options: str) -> str:
     text=_with_options("A = true, B = false, C = 1_0.5, D = 1_000, E = 1.10"),
     command="build",
 )
+# Each one is built after those that it needs, whatever the order here.
+@hypothesis.example(
+    text=f"{_START}[dependencies]\n"
+    "a = { git = 'x', deps = ['c', 'b'] }\n"
+    "b = { git = 'x', deps = ['c'] }\n"
+    "c = { git = 'x' }\n",
+    command="build",
+)
 def test_the_project_has_what_the_manifest_says_and_nothing_else(
     parent: pathlib.Path, text: str, command: str
 ) -> None:
@@ -376,6 +386,40 @@ def _check_project(box: sandbox.Sandbox, text: str, command: str) -> None:
     for name, table in _dependencies(values).items():
         if name in expected["checked"] and "options" in table:
             _check_options(box, name, table["options"])
+    _check_deps(project, values, list(said["checked"]))
+
+
+def _check_deps(
+    project: pathlib.Path, values: Mapping[str, Any], order: list[str]
+) -> None:
+    """Checks what the project says of the `deps` of the dependencies.
+
+    Args:
+        project: The directory of the project.
+        values: What the manifest holds.
+        order: The dependencies, in the order in which the project finds them.
+    """
+    provider = project / "provider" / "provider.cmake"
+    said = {}
+    if provider.exists():
+        said = dict(
+            re.findall(
+                r"^set_property\(GLOBAL PROPERTY sacrist_deps_of_(\w\S*)"
+                r"(.*)\)$",
+                provider.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+        )
+    tables = _dependencies(values)
+    assert said == {
+        name: "".join(
+            f' "{each}"' for each in sorted(tables[name].get("deps", []))
+        )
+        for name in order
+    }
+    # Each one is found after those that it needs.
+    for index, name in enumerate(order):
+        assert {*tables[name].get("deps", [])} <= {*order[:index]}
 
 
 def _calls(box: sandbox.Sandbox, project: pathlib.Path) -> list[dict[str, Any]]:
@@ -458,6 +502,7 @@ def _said_by_cmake(calls: list[dict[str, Any]]) -> dict[str, Any]:
                 said["checked"][arguments[0]] = arguments[1:]
     flags = shlex.split(variables["CMAKE_CXX_FLAGS"][0])
     return said | {
+        "packages": sorted(said["packages"]),
         "cxx": variables["CMAKE_CXX_STANDARD"],
         "flags": {
             flag
@@ -528,7 +573,7 @@ def _said_by_manifest(
         "warnings": _warnings(values.get("lints", {})),
         "targets": targets,
         "links": {target: linked for target, linked in links.items() if linked},
-        "packages": packages,
+        "packages": sorted(packages),
         "checked": {
             each: _targets(each, table) for each, table in found.items()
         },

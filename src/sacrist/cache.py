@@ -484,6 +484,7 @@ def key(
     sources: pathlib.Path,
     recipe: dict[str, Any] | None,
     options: Mapping[str, str],
+    provider: str | None,
     shared: dict[str, Any],
 ) -> str:
     """Returns the key of the build of a library.
@@ -495,6 +496,9 @@ def key(
             None if it has no recipe.
         options: The value of each CMake option that the manifest sets for the
             library, by its name.
+        provider: The code of the dependency provider, for a library with
+            `deps`, or None for one without. It has the directory of each of
+            these in the cache, and so their keys.
         shared: What `shared_key` returns.
 
     Returns:
@@ -505,4 +509,7 @@ def key(
         # A library without any keeps the key that it had before there were
         # options, and its build.
         parts["options"] = dict(options)
+    if provider is not None:
+        # The same goes for one without `deps`.
+        parts["provider"] = provider
     return json.dumps(parts, sort_keys=True)

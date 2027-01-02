@@ -5,7 +5,7 @@ needs besides is in `cmake/<name>/`. sacrist generates a CMake project around
 it, which exports the targets that the recipe defines.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import dataclasses
 import hashlib
 import os
@@ -34,6 +34,10 @@ PACKAGE = "sacrist-package"
 # writes in <name>_PACKAGE_DIR is taken under the names that find_package looks
 # for, and under <name>-config.cmake too, which it only finds for a name in
 # lowercase.
+#
+# `@find@` and `@find_dependencies@` look for the deps of the library, for the
+# recipe and for whoever uses the library. They are nothing for a library
+# without any: its key has this text.
 _CMAKELISTS = f"""\
 {cmake.PREAMBLE}project(@name@_recipe LANGUAGES C CXX)
 
@@ -61,7 +65,7 @@ endfunction()
 get_filename_component(@name@_SOURCE_DIR ../source ABSOLUTE)
 set(@name@_PACKAGE_DIR "${{CMAKE_BINARY_DIR}}/{PACKAGE}")
 file(MAKE_DIRECTORY "${{@name@_PACKAGE_DIR}}")
-include("${{CMAKE_SOURCE_DIR}}/{_DIRECTORY}/@name@.cmake")
+@find@include("${{CMAKE_SOURCE_DIR}}/{_DIRECTORY}/@name@.cmake")
 
 function(sacrist_export)
   set(directory "${{CMAKE_BINARY_DIR}}/{PACKAGE}")
@@ -99,6 +103,7 @@ function(sacrist_export)
     return()
   endif()
   file(WRITE "${{lower}}"
+@find_dependencies@\
     "include(\\"\\${{CMAKE_CURRENT_LIST_DIR}}/${{included}}\\")\\n")
 endfunction()
 sacrist_export()
@@ -125,12 +130,16 @@ class Recipe:
         path: The path of the recipe from the root of the package.
     """
 
-    def __init__(self, root: pathlib.Path, name: str) -> None:
+    def __init__(
+        self, root: pathlib.Path, name: str, needed: Sequence[str]
+    ) -> None:
         """Reads a recipe and what it needs.
 
         Args:
             root: The root of the package.
             name: The name of the library.
+            needed: The names of the CMake packages that the library depends
+                on.
 
         Raises:
             errors.SacristError: A file cannot be read, or something is not
@@ -139,6 +148,12 @@ class Recipe:
         self.path = path_of(name)
         cmakelists = _CMAKELISTS.replace("@name@", name)
         cmakelists = cmakelists.replace("@lower@", name.lower())
+        find = "".join(f"find_package({each} REQUIRED)\n" for each in needed)
+        cmakelists = cmakelists.replace("@find@", find)
+        find = "".join(f'    "find_dependency({each})\\n"\n' for each in needed)
+        if needed:
+            find = f'    "include(CMakeFindDependencyMacro)\\n"\n{find}'
+        cmakelists = cmakelists.replace("@find_dependencies@", find)
         self._files = {"CMakeLists.txt": _File(cmakelists.encode())}
         try:
             for file in (root / self.path, *_files(root / _DIRECTORY / name)):
@@ -188,12 +203,13 @@ def path_of(name: str) -> str:
     return f"{_DIRECTORY}/{name}.cmake"
 
 
-def find(root: pathlib.Path, name: str) -> Recipe | None:
+def find(root: pathlib.Path, name: str, needed: Sequence[str]) -> Recipe | None:
     """Returns the recipe that a package has for a library.
 
     Args:
         root: The root of the package.
         name: The name of the library.
+        needed: The names of the CMake packages that the library depends on.
 
     Returns:
         The recipe, or None if there is none.
@@ -203,7 +219,9 @@ def find(root: pathlib.Path, name: str) -> Recipe | None:
             something is not a file.
     """
     # A link to a file that is gone is a mistake, and not the lack of a recipe.
-    return Recipe(root, name) if os.path.lexists(root / path_of(name)) else None
+    if not os.path.lexists(root / path_of(name)):
+        return None
+    return Recipe(root, name, needed)
 
 
 def _files(directory: pathlib.Path) -> Iterator[pathlib.Path]:

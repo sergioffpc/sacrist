@@ -583,6 +583,25 @@ def test_what_is_refused_before_anything_is_cloned(
     assert not any(helpers.home().iterdir())
 
 
+def test_remove_leaves_what_another_dependency_uses(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _package(
+        tmp_path,
+        f'{_PACKAGE}\n[dependencies]\none = {{ git = "../greet" }}\n'
+        'two = { git = "../greet", deps = ["one"] }\n\n'
+        '[dev-dependencies]\nthree = { git = "../greet", deps = ["one"] }\n',
+    )
+
+    assert _refusal(package, "remove", "one") == (
+        "error: sacrist.toml: one is in the deps of two and three: take it "
+        "out of there first\n"
+    )
+    _edit(package, "remove", "two")
+    _edit(package, "remove", "three", "--dev")
+    _edit(package, "remove", "one")
+
+
 def test_add_fails_without_the_commit(tmp_path: pathlib.Path) -> None:
     repository = helpers.greet(tmp_path)
     package = _package(tmp_path, _PACKAGE)

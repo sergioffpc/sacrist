@@ -182,6 +182,8 @@ _DEPENDENCY = {
     ),
     "targets": st.lists(_TARGETS, min_size=1, max_size=3, unique=True),
     "options": st.dictionaries(_OPTION_NAMES, _OPTION_VALUES, max_size=4),
+    # It gets the names of other dependencies, in `_add_deps`.
+    "deps": st.just([]),
 }
 
 # The keys of each table of the manifest, under the name that an error gives
@@ -308,6 +310,36 @@ def _dependencies(
     return tables
 
 
+def _add_deps(draw: _Draw, values: _Values) -> None:
+    """Draws the names in each `deps`, so that no dependency needs itself.
+
+    A `deps` that can have no name is taken out.
+
+    Args:
+        draw: Draws from a strategy.
+        values: What the manifest holds. Its tables are changed.
+    """
+    # Those of a table are in any order, whatever that of the manifest. Each
+    # one only needs some that come before it here.
+    purposes: dict[str, set[str]] = {}
+    for kind in DEPENDENCIES:
+        tables = values.get(kind, {})
+        for name in draw(st.permutations(list(tables))):
+            table = tables[name]
+            # Every build has those of `[dependencies]`.
+            own = {"build", "test", "bench"}
+            if kind == "dev-dependencies":
+                own = set(table.get("for", ("test", "bench")))
+            names = [each for each, those in purposes.items() if own <= those]
+            if "deps" in table and names:
+                table["deps"] = draw(
+                    st.lists(st.sampled_from(names), min_size=1, unique=True)
+                )
+            else:
+                table.pop("deps", None)
+            purposes[name] = own
+
+
 @st.composite
 def _manifest_values(draw: _Draw, whole: bool = False) -> _Values:
     """Draws what a manifest that sacrist accepts holds.
@@ -363,6 +395,7 @@ def _manifest_values(draw: _Draw, whole: bool = False) -> _Values:
                 table["provides"] = new
                 if not new:
                     del table["provides"]
+    _add_deps(draw, values)
     return values
 
 
