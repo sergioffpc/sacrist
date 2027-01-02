@@ -286,9 +286,9 @@ Every command, those of later versions included, follows the same rules.
 
 - The help has, in this order: what the command does, `Usage:`, `Arguments:`,
   `Options:` and then the options of each subject under a heading of their own:
-  `Package Selection:`, `Target Selection:`, `Compilation Options:` and
-  `Manifest Options:`. That of sacrist ends with `Commands:`. An empty heading is
-  left out.
+  `Source:`, `Section:`, `Package Selection:`, `Target Selection:`,
+  `Compilation Options:` and `Manifest Options:`. That of sacrist ends with
+  `Commands:`. An empty heading is left out.
 - Each argument has one line, with a description that starts with a capital and
   has no full stop. The name of a value is in capitals, as in `--bin <NAME>`.
   What is optional is in `[ ]`, and `...` is for what can be repeated. The
@@ -407,7 +407,9 @@ A mistake in the manifest is an error before CMake runs:
 - `sacrist update [name]` resolves again what the manifest says. A tag that has
   moved is only accepted when the name is given explicitly.
 - `sacrist update --list` shows the latest tags, without choosing one.
-- `--locked`, on the commands that build, fails if the lockfile needs to change.
+- `--locked`, on the commands that build and on
+  [`add` and `remove`](#adding-and-removing), fails if the lockfile needs to
+  change.
 - A sacrist package inside a workspace fetched from git is found by name.
   Packages of the same repository come from the same commit.
 - A `path` that leaves the repository of a package fetched from git is an error.
@@ -469,6 +471,85 @@ How a build uses it:
   removed, the file stays, with the `version` alone.
 - `--locked` compares the file with the manifest, before anything is cloned, and
   the error lists each entry that would be added, changed or removed.
+
+### Adding and removing
+
+`sacrist add <name> --git <url>` and `sacrist remove <name>` edit the manifest,
+in `[dependencies]` or, with `--dev`, in `[dev-dependencies]`, and bring the
+lockfile up to date. They build nothing.
+
+- `add` takes at most one of `--tag`, `--rev` and `--branch`. There is no option
+  for the other keys of a dependency, nor for `path` and `system`.
+- A name is added once. One that is in any of the two tables is an error that
+  shows its entry: `add` never changes one.
+- `remove` looks in one table, and says so if the name is in the other. To take
+  a dependency from a table that the user did not name could be a surprise. One
+  that is in the [`deps`](#transitive-dependencies) of another is an error.
+- A relative path in `--git` starts from the directory that the user is in, where
+  the shell completes it. The manifest gets it from the root of the package, with
+  a `./` if it would be the address of a server without it, as `host:name` is. In
+  the root, and for a URL, it is written as it was given.
+- `add` finds the commit as a build does, with the clone and its checkout, so
+  that the next build needs nothing else. It does so for every dependency that
+  the lockfile lacks, and leaves the file that a build would. A tag or a commit
+  that is in the clone needs no access to the repository.
+- `remove` has to work without the network. It keeps the entries that count, and
+  leaves what is not locked to the next build.
+- With `--locked`, the lockfile that the command would leave is compared with the
+  one that is there, before anything is cloned. If they differ, it is an error,
+  and the manifest does not change either.
+
+What is written, and when:
+
+- What the manifest becomes is read first by the code that reads it for a build.
+  So neither command leaves a mistake, be it a new one or one that was there. To
+  remove a dependency with a mistake in it is a way to fix the manifest. The
+  sources are not looked at, as in `clean`.
+- Nothing is written before every commit is known. The manifest is then written
+  first, and put back if the lockfile cannot be written. If it cannot be put back
+  either, it stays changed, and the error says so.
+- An interruption, or another signal that asks sacrist to end, waits until both
+  are written. If sacrist is killed between the two, the next build finds a
+  lockfile that lacks an entry or has one too many, which is nothing new to it.
+- Each file is written under another name and then renamed, as
+  [the lockfile](#the-lockfile) is. It keeps its permissions, and a link stays.
+- One `add` or `remove` at a time edits a package: it has an exclusive lock of
+  flock(2) on the root directory, from before it reads the manifest until both
+  files are written. That leaves no file behind. Whoever waits for it says so in
+  one line, as for [the locks of the cache](#locks), and then reads what the
+  other one wrote. A network file system may have no such lock for a directory.
+  The command goes on without it, where the cache would fail: a package cannot be
+  moved elsewhere as the cache can.
+- An editor and a build do not take that lock, and a clone may take minutes. So
+  both files are read again right before the first one is written, and if one is
+  not what it was, it is an error and neither is written. A change in the instant
+  between that and the writing is not seen.
+
+The text is changed in place, in `toml_edit.py`:
+
+- tomlkit, the only dependency that sacrist has at run time, finds where things
+  are. tomllib, which reads the manifest for everything else, gives no positions.
+- No text comes from tomlkit: the characters outside the edit are those that were
+  there, the ends of the lines and a missing one at the end of the file included.
+  A new line ends as the one before it, and has the indent of the entry before
+  it.
+- So a file that tomlkit does not write back as it was is an error, as the places
+  would be wrong: it brings together the `[[bin]]` tables that have another table
+  between them. This sees a comment or a space that moved, which are nothing to
+  tomllib.
+- All the dependencies in a line, as in `dependencies = { ... }`, are an error
+  too: tomlkit would have to write that line, and it does not keep its spaces.
+- What tomllib reads in the new text has to be what it read in the old one, in
+  the same order, with the one change. This sees a place that is wrong, which the
+  check before does not.
+- `pyproject.toml` has an upper bound for tomlkit, as the code changes the
+  `Container.body` of its documents. Every minor version has to be tried first.
+- A new dependency is the last of its table, because the order can count: its
+  `targets` may name a target of one that comes before it. It has the form of the
+  one before it, a line or a header of its own.
+- A comment inside what is removed, or beside it, goes too. One above or below
+  stays, as it may be about what follows or about several dependencies. So does
+  a table that is left empty.
 
 ### One configuration
 
@@ -2186,8 +2267,9 @@ from `sacrist-tidy` and needs no cache.
 ## Installation
 
 sacrist and `sacrist-fuzz` are Python packages, installed with `uv tool install`
-or `pipx install`. `sacrist install --git` builds a C++ package and copies its
-binaries to `~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache.
+or `pipx install`, which also install [tomlkit](#adding-and-removing).
+`sacrist install --git` builds a C++ package and copies its binaries to
+`~/.sacrist/bin`. It refuses binaries linked to a `.so` in the cache.
 
 ## Plan
 

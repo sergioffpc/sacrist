@@ -352,11 +352,11 @@ def is_commit_of(
 
 
 def check_name(name: str, kind: str = "package") -> None:
-    """Checks that a name can name a package or a binary.
+    """Checks that a name can name a package, a binary or a dependency.
 
     Args:
         name: The name to check.
-        kind: What the name is for, "package" or "binary".
+        kind: What the name is for, "package", "binary" or "dependency".
 
     Raises:
         errors.SacristError: The name is not valid.
@@ -367,14 +367,36 @@ def check_name(name: str, kind: str = "package") -> None:
         )
 
 
+def find_root(start: pathlib.Path) -> pathlib.Path:
+    """Finds the root of the package that a directory belongs to.
+
+    Args:
+        start: The directory to search from.
+
+    Returns:
+        The nearest directory, from this one upwards, with a manifest.
+
+    Raises:
+        errors.SacristError: There is none.
+    """
+    start = start.resolve()
+    for directory in (start, *start.parents):
+        if (directory / MANIFEST_NAME).is_file():
+            return directory
+    raise errors.SacristError(
+        f"could not find {MANIFEST_NAME} in {start} or any parent directory"
+    )
+
+
 def read_package(
-    start: pathlib.Path,
+    start: pathlib.Path, text: str | None = None
 ) -> tuple[Package, manifest_lib.Manifest]:
     """Reads the package that a directory belongs to.
 
     Args:
-        start: The directory to search from. The root of the package is the
-            nearest directory, from this one upwards, with a manifest.
+        start: The directory to search from, as `find_root` does.
+        text: What to read in place of the content of the manifest, if
+            anything.
 
     Returns:
         The package and its manifest. The mistakes found in the manifest
@@ -384,17 +406,8 @@ def read_package(
     Raises:
         errors.SacristError: No manifest was found, or it is not TOML.
     """
-    start = start.resolve()
-    root = next(
-        (d for d in (start, *start.parents) if (d / MANIFEST_NAME).is_file()),
-        None,
-    )
-    if root is None:
-        raise errors.SacristError(
-            f"could not find {MANIFEST_NAME} in {start} or any parent directory"
-        )
-
-    manifest = manifest_lib.Manifest(root / MANIFEST_NAME)
+    root = find_root(start)
+    manifest = manifest_lib.Manifest(root / MANIFEST_NAME, text)
     package = manifest.table("package", _PACKAGE_KEYS, required=True)
     package_name = _name(package) or ""
     edition = package.get("edition", editions.DEFAULT)

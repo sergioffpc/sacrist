@@ -16,13 +16,15 @@ Options:
   -h, --help     Print help
 
 Commands:
-  new    Create a package in a new directory
-  build  Build the package and its dependencies
-  run    Build the package and run its binary
-  test   Build the package and run its tests
-  bench  Build the benchmarks in release and run them
-  clean  Delete the build directory of the package
-  cache  Show the space that cloned and built dependencies take
+  new     Create a package in a new directory
+  add     Add a dependency to the manifest
+  remove  Remove a dependency from the manifest
+  build   Build the package and its dependencies
+  run     Build the package and run its binary
+  test    Build the package and run its tests
+  bench   Build the benchmarks in release and run them
+  clean   Delete the build directory of the package
+  cache   Show the space that cloned and built dependencies take
 
 See 'sacrist <command> --help' for more information on a specific command.
 """
@@ -43,6 +45,49 @@ one [default: git] [possible values: git, none]
       --preset <PRESET>  The preset of the warnings and the checks of the \
 package [default: default] [possible values: default, strict]
   -h, --help             Print help
+"""
+
+_ADD_HELP = """\
+Add a dependency to the manifest
+
+Usage: sacrist add [OPTIONS] <DEP> --git <URL>
+
+Arguments:
+  <DEP>  The name of the dependency to add
+
+Options:
+  -v, --verbose  Show the commands of git and all that they print
+  -h, --help     Print help
+
+Source:
+      --git <URL>        The URL or the path of the git repository
+      --branch <BRANCH>  The branch to build
+      --tag <TAG>        The tag to build
+      --rev <REV>        The hash of the commit to build
+
+Section:
+      --dev  Add to [dev-dependencies]
+
+Manifest Options:
+      --locked  Assert that `sacrist.lock` will remain unchanged
+"""
+
+_REMOVE_HELP = """\
+Remove a dependency from the manifest
+
+Usage: sacrist remove [OPTIONS] <DEP>
+
+Arguments:
+  <DEP>  The name of the dependency to remove
+
+Options:
+  -h, --help  Print help
+
+Section:
+      --dev  Remove from [dev-dependencies]
+
+Manifest Options:
+      --locked  Assert that `sacrist.lock` will remain unchanged
 """
 
 _BUILD_HELP = """\
@@ -155,6 +200,8 @@ or 4w
         (["-h"], _HELP),
         (["--help"], _HELP),
         (["new", "--help"], _NEW_HELP),
+        (["add", "--help"], _ADD_HELP),
+        (["remove", "-h"], _REMOVE_HELP),
         (["build", "--help"], _BUILD_HELP),
         (["run", "-h"], _RUN_HELP),
         (["test", "--help"], _TEST_HELP),
@@ -198,6 +245,22 @@ def test_the_help(
             ["new", "--lib", "hello", "--bin"],
             "argument --bin: not allowed with argument --lib",
             "sacrist new [OPTIONS] <PATH>",
+        ),
+        (
+            ["add", "greet", "--tag", "v1"],
+            "the following arguments are required: --git",
+            "sacrist add [OPTIONS] <DEP> --git <URL>",
+        ),
+        # Without any, it is the default branch. Two are one too many.
+        (
+            ["add", "greet", "--git", "../greet", "--tag", "v1", "--rev", "1"],
+            "argument --rev: not allowed with argument --tag",
+            "sacrist add [OPTIONS] <DEP> --git <URL>",
+        ),
+        (
+            ["remove", "greet", "other"],
+            "unexpected argument 'other' found",
+            "sacrist remove [OPTIONS] <DEP>",
         ),
         (
             ["run", "--bin"],

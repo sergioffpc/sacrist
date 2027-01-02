@@ -18,12 +18,12 @@ branch of the repository.
 from collections.abc import Mapping, Sequence
 import dataclasses
 import json
-import os
 import pathlib
 import re
 from typing import Any
 
 from sacrist import errors
+from sacrist import files
 from sacrist import manifest as manifest_lib
 from sacrist import package as package_lib
 
@@ -190,7 +190,7 @@ class Lockfile:
             for each in dependencies
         }
         if entries != self._entries:
-            _replace(self._path, _toml(entries))
+            files.replace(self._path, _toml(entries).encode("utf-8"))
             self._entries = entries
 
 
@@ -337,29 +337,3 @@ def _quoted(text: str) -> str:
     escapes.
     """
     return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
-
-
-def _replace(path: pathlib.Path, content: str) -> None:
-    """Writes a file, which has its old content until it has the new one.
-
-    Args:
-        path: The file. If it is a link, the file that it points to is
-            written, and the link stays.
-        content: The new content.
-
-    Raises:
-        errors.SacristError: The file cannot be written. It is as it was.
-    """
-    target = pathlib.Path(os.path.realpath(path))
-    temporary = target.with_name(f".{target.name}.{os.getpid()}")
-    try:
-        try:
-            temporary.write_text(content, encoding="utf-8", newline="\n")
-            temporary.replace(target)
-        finally:
-            temporary.unlink(missing_ok=True)
-    except OSError as error:
-        # The error of the system names the temporary file.
-        raise errors.SacristError(
-            f"could not write {path}: {error.strerror}"
-        ) from error

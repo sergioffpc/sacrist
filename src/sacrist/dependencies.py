@@ -382,6 +382,43 @@ def _entry_of(
     return builds / directory.relative_to(builds).parts[0]
 
 
+def resolve(
+    package: package_lib.Package,
+    lockfile: lockfile_lib.Lockfile,
+    verbose: bool,
+) -> dict[str, str]:
+    """Finds the commit of each dependency of a package, and builds nothing.
+
+    One that the lockfile lacks is cloned, as a build does.
+
+    Args:
+        package: The package.
+        lockfile: Its lockfile, which is not written.
+        verbose: Whether to show the commands of git and their output.
+
+    Returns:
+        The commit of each dependency, by its name.
+
+    Raises:
+        errors.SacristError: A dependency cannot be cloned or lacks what the
+            manifest asks for, git cannot be used, or there is no directory to
+            keep the clones in, as `home` says.
+    """
+    commits = {
+        each.name: lockfile.commit(each) for each in package.all_dependencies
+    }
+    if None in commits.values():
+        toolchain_lib.check_git()
+    environment = git_lib.without_repository(os.environ)
+    return {
+        each.name: commits[each.name]
+        or _sources(
+            each, None, package.root, home() / "git", environment, verbose
+        ).name
+        for each in package.all_dependencies
+    }
+
+
 def cmake(
     package: package_lib.Package,
     packages: Packages,
@@ -730,7 +767,7 @@ def _sources(
         errors.SacristError: As `_checkout` does.
     """
     url = dependency.git
-    if _is_path(url):
+    if is_path(url):
         url = os.path.normpath(root / url)
     entry = cache_lib.Entry(clones / f"{dependency.name}-{_digest(url)}")
     if locked is not None and (entry.directory / locked).is_dir():
@@ -1457,7 +1494,7 @@ def _create(path: pathlib.Path, fill: Callable[[pathlib.Path], None]) -> None:
         shutil.rmtree(temporary, ignore_errors=True)
 
 
-def _is_path(url: str) -> bool:
+def is_path(url: str) -> bool:
     """Returns whether git takes a URL for a path of this machine.
 
     That is one with no `:` before its first `/`, as in `host:path`.

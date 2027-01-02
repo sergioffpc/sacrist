@@ -289,6 +289,17 @@ def check(
     )
 
 
+def check_git() -> None:
+    """Checks that git can be used, for a command that needs no other tool.
+
+    Raises:
+        errors.SacristError: It is missing, too old or does not answer.
+    """
+    problem = _problem(_GIT, _locate(_GIT))
+    if problem:
+        raise errors.SacristError(problem)
+
+
 def _locate(tool: _Tool) -> pathlib.Path | None:
     """Returns the absolute path of a tool, or None if it is not found.
 

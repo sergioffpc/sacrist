@@ -255,6 +255,8 @@ the package is created without a repository, and a warning says why.
 | `sacrist new --lib <name>` | Creates it as a [library](#a-package-that-is-a-library), with no binary. `--bin` is the default |
 | `sacrist new --vcs none <name>` | Creates it without a git repository |
 | `sacrist new --preset strict <name>` | Creates it with the [strict preset](#strict-preset) |
+| `sacrist add <name> --git <url>` | Adds a [dependency](#adding-and-removing-dependencies) to `sacrist.toml` and to `sacrist.lock`. `--tag`, `--rev` or `--branch` chooses the commit, and `--dev` adds it to `[dev-dependencies]` |
+| `sacrist remove <name>` | Takes a dependency out of both files. `--dev` takes it from `[dev-dependencies]` |
 | `sacrist build` | Builds the library and every binary of the package, in `build/debug/` |
 | `sacrist build --release`, `sacrist build -r` | Builds them optimized, in `build/release/` |
 | `sacrist run` | Builds, then runs the binary of the package |
@@ -284,10 +286,10 @@ arguments of the tests and of the benchmarks after `--` alone. `--verbose` and
 `--locked` may come before the command too, as in `sacrist -v build`. The name of
 an option cannot be cut: `--rel` is an error.
 
-`build`, `run`, `test`, `bench` and `clean` work from the package root and from
-any directory below it. `run` returns the exit code of the program. A command
-that fails prints lines that start with `error:` and returns a status that is not
-zero.
+`add`, `remove`, `build`, `run`, `test`, `bench` and `clean` work from the
+package root and from any directory below it. `run` returns the exit code of the
+program. A command that fails prints lines that start with `error:` and returns a
+status that is not zero.
 
 `sacrist clean` deletes `build/` and nothing else: the dependencies stay in
 [the cache](#the-cache), and the `compile_commands.json` link stays for the next
@@ -852,6 +854,13 @@ package uses. Each one comes from a git repository, and `tag`, `rev` or
 fmt = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
 ```
 
+Write it by hand, or have sacrist do it, with
+[`sacrist add`](#adding-and-removing-dependencies):
+
+```sh
+sacrist add fmt --git https://github.com/fmtlib/fmt --tag 12.1.0
+```
+
 ```cpp
 #include <fmt/core.h>
 
@@ -890,6 +899,56 @@ library and the binaries of the package.
   [Libraries that use other libraries](#libraries-that-use-other-libraries).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says.
+
+#### Adding and removing dependencies
+
+`sacrist add` writes a dependency in `sacrist.toml` and its commit in
+[the lockfile](#the-lockfile), and `sacrist remove` takes it out of both:
+
+```sh
+sacrist add fmt --git https://github.com/fmtlib/fmt --tag 12.1.0
+sacrist add googletest --git https://github.com/google/googletest --dev
+sacrist remove fmt
+sacrist remove googletest --dev
+```
+
+- `--tag`, `--rev` and `--branch` are the keys of the same names, and only one
+  may be given. Without any, it is the default branch.
+- `--dev` is for [`[dev-dependencies]`](#dependencies-for-tests-and-benchmarks).
+  `remove` needs it too, to take a dependency out of that table.
+- Anything else, such as `targets`, `deps` or `for`, is added by hand.
+- `remove` leaves a dependency that another one has in its `deps`, and says which
+  one that is.
+- A path in `--git` may be relative to the directory that you are in. In
+  `sacrist.toml`, it is from the package root.
+- `add` clones the repository to find the commit, as a build does, and so it does
+  for any other dependency that the lockfile lacks. It builds nothing. `remove`
+  needs no network.
+- The rest of `sacrist.toml` stays as it is, with its comments. A new dependency
+  comes after the others, written as the last one is: in a line, or under a
+  header such as `[dependencies.fmt]`. What goes takes the comments in it and
+  beside it along. Those above and below it stay, and so does a table that is
+  left empty.
+- To add a name that is in one of the two tables is an error, which shows what is
+  there. To change a dependency, edit `sacrist.toml`.
+
+  ```
+  error: /home/me/hello/sacrist.toml: [dependencies] already has fmt = { git = "https://github.com/fmtlib/fmt", tag = "12.0.0" }
+  ```
+
+- With an error, both files stay as they were: when there is no such tag or the
+  repository cannot be reached, or when the new `sacrist.toml` would have
+  [a mistake](#manifest). One that is there already has to be fixed first, unless
+  it goes with the dependency that is removed. Only if the lockfile cannot be
+  written and `sacrist.toml` cannot be put back either, as on a disk that is
+  full by then, does the change stay in the latter, and the error says so.
+- Two of these commands in the same package wait for each other. If one of the two
+  files is changed by something else while `add` clones, be it an editor or a
+  build, it is left alone and the command has to be run again.
+- sacrist does not edit a file when it would have to change something else in it,
+  and says so. That is the case with `[[bin]]` tables that have another table
+  between them, and with all the dependencies in a line, as in
+  `dependencies = { fmt = { ... } }`.
 
 #### Naming the CMake packages
 
@@ -1266,11 +1325,13 @@ built again.
 #### The lockfile
 
 `sacrist.lock`, beside `sacrist.toml`, has the exact commit of each dependency.
-`sacrist new` writes it, and a build adds what it lacks. Commit it to the
-repository of the package: every build after that, on any machine, uses those
-commits, even if a branch or a tag has moved. A build that changes nothing in the
-file does not write it, and a commit that is already in `~/.sacrist` is used
-without reaching its repository.
+`sacrist new` writes it,
+[`add` and `remove`](#adding-and-removing-dependencies) change it with the
+manifest, and a build adds what it lacks. Commit it to the repository of the
+package: every build after that, on any machine, uses those commits, even if a
+branch or a tag has moved. A build that changes nothing in the file does not
+write it, and a commit that is already in `~/.sacrist` is used without reaching
+its repository.
 
 - After a change to the `git`, `tag`, `rev` or `branch` of a dependency in
   `sacrist.toml`, or after one of them is added or taken out, the next build
@@ -1281,8 +1342,9 @@ without reaching its repository.
   of them. With `git` alone, that is the branch that is the default one by then.
   A tag that was cloned on this machine stays where it was.
 - With `--locked`, `sacrist build`, `run`, `test` and `bench` fail if the file
-  needs to change, before anything is cloned, and say what would change. Use it
-  in continuous integration, where nobody commits the new file:
+  needs to change, before anything is cloned, and say what would change. So do
+  `add` and `remove`, which then leave `sacrist.toml` as it is too. Use it in
+  continuous integration, where nobody commits the new file:
 
   ```
   error: /home/me/hello/sacrist.lock needs to change, which --locked does not allow. Without it, this command would:
