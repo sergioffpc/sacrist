@@ -886,6 +886,8 @@ library and the binaries of the package.
   [Choosing the targets](#choosing-the-targets).
 - `options` sets CMake options of the library. See
   [Setting the CMake options](#setting-the-cmake-options).
+- `deps` names the other dependencies that the library itself uses. See
+  [Libraries that use other libraries](#libraries-that-use-other-libraries).
 - The headers of a dependency are system headers: they give no warnings,
   whatever `[lints]` says.
 
@@ -939,8 +941,9 @@ error: dependency shapes: the library exports no target to link named "shapes::s
 
 A target that the CMake package of the library brings from elsewhere, such as
 `Threads::Threads`, can be named too, although the list leaves it out. So can
-a target of a dependency that comes before this one in the manifest, but not
-of one that comes after it.
+a target of a dependency that is in the
+[`deps`](#libraries-that-use-other-libraries) of this one. Without `deps`, the
+other dependency has to come before this one in the manifest.
 
 #### Setting the CMake options
 
@@ -973,8 +976,8 @@ benchmark = { git = "https://github.com/google/benchmark", tag = "v1.9.5", targe
   the other tools, the flags, link-time optimization, the C++ standard, the build
   type, `CMAKE_POSITION_INDEPENDENT_CODE`, `BUILD_SHARED_LIBS`, the install
   prefix, the package registries and `CMAKE_PROJECT_TOP_LEVEL_INCLUDES`, which
-  hardens the library. sacrist does not know them all, nor what the options of a
-  library mean: one may still break the build.
+  hardens the library and finds its `deps`. sacrist does not know them all, nor
+  what the options of a library mean: one may still break the build.
 
   ```
   error: /home/me/hello/sacrist.toml: [dependencies.fmt]: options has BUILD_SHARED_LIBS, which an option cannot set: dependencies are built as static libraries
@@ -1001,6 +1004,56 @@ error has the options:
 
 ```
 error: dependency benchmark: CMake could not configure the library with the options BENCHMARK_ENABLE_TESTING = true
+```
+
+#### Libraries that use other libraries
+
+spdlog brings a copy of fmt, and can use another one. In a package that uses fmt
+too, both should use the same. `deps` names the dependencies of the package that
+a library uses, and its build then gets those:
+
+```toml
+[dependencies]
+spdlog = { git = "https://github.com/gabime/spdlog", tag = "v1.17.0", deps = ["fmt"], options = { SPDLOG_FMT_EXTERNAL = true } }
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+```
+
+- The order of the manifest does not matter: fmt is built before spdlog. After a
+  change to the commit or the options of fmt, the next build builds both again.
+- The list has the names of other dependencies, at least one and none twice, and
+  no two libraries can need each other. A library of `[dependencies]` cannot use
+  a [dev-dependency](#dependencies-for-tests-and-benchmarks).
+- Some libraries need an option to look for another one, as spdlog does. `deps`
+  does not set it.
+- A library that calls `find_package` gets the library in `deps` whose CMake
+  package has that name: see [Naming the CMake
+  packages](#naming-the-cmake-packages). It gets that one wherever it says to
+  search, and even if the machine has another. In another case, such as `FMT` for
+  `fmt`, the name may not be the same for CMake: it then counts as one that is
+  not in `deps`.
+- A library that downloads another with `FetchContent_MakeAvailable` gets the
+  one in `deps` in its place. The name that it fetches can be that of the
+  dependency or one of its `provides`, in upper or lower case. If it is another
+  name, which the other library does not install and so cannot be in `provides`,
+  give the dependency that name.
+- After such a download, only the targets that the other library installs are
+  there: `GTest::gtest_main`, but not `gtest_main`. For a library that uses
+  others, that sets `FETCHCONTENT_SOURCE_DIR_<NAME>` or that downloads in
+  another way, write a [recipe](#libraries-without-a-cmake-package).
+- What is not in `deps` is left to the library: it looks for it on the machine,
+  or downloads it, as its CMake code says. Nothing warns of it.
+
+A library that asks for a version that the other one does not have is an error:
+
+```
+error: dependency spdlog: the library asks for fmt 13, and fmt, in its deps, is 12.1.0
+```
+
+So are the mistakes in the list:
+
+```
+error: /home/me/hello/sacrist.toml: [dependencies.spdlog]: deps has "ftm", which is in neither [dependencies] nor [dev-dependencies]: did you mean fmt?
+error: /home/me/hello/sacrist.toml: [dependencies.spdlog]: deps has "fmt", which needs this one in turn: spdlog -> fmt -> spdlog
 ```
 
 #### Libraries without a CMake package
@@ -1065,10 +1118,14 @@ error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: 
 
 - A library with a recipe is used through it, even if the library installs a
   CMake package.
+- The CMake packages of the [`deps`](#libraries-that-use-other-libraries) of the
+  library are found before the recipe runs, so its targets can link to theirs,
+  such as `fmt::fmt`.
 - sacrist writes the CMake package. A recipe can write its config file instead,
   `<name>-config.cmake` in the directory `<name>_PACKAGE_DIR`, where the targets
   are in `<name>-targets.cmake`. It has to do so when a target links to one that
-  `find_package` brought, which the package has to find too:
+  a `find_package` in the recipe brought, which the package has to find too. The
+  file then calls `find_dependency` for the `deps` as well:
 
   ```cmake
   # cmake/sqlite3.cmake
@@ -1081,6 +1138,16 @@ error: dependency stb: the library has no CMakeLists.txt, so it needs a recipe: 
   find_dependency(Threads)
   include(${CMAKE_CURRENT_LIST_DIR}/sqlite3-targets.cmake)
   ]])
+  ```
+
+- Another library that has this one in its `deps` may ask for a version of it.
+  The recipe has to say which one it is, in `<name>-config-version.cmake`:
+
+  ```cmake
+  include(CMakePackageConfigHelpers)
+  write_basic_package_version_file(
+    ${sqlite3_PACKAGE_DIR}/sqlite3-config-version.cmake
+    VERSION 3.51.0 COMPATIBILITY SameMajorVersion)
   ```
 
 After a change to the recipe, or to a file in `cmake/<name>/`, the next build
@@ -1139,8 +1206,9 @@ implicit conversion that loses a value. A library whose `CMakeLists.txt` keeps
 sacrist from hardening it is an error, and builds with a
 [recipe](#libraries-without-a-cmake-package).
 
-What a library needs to find, such as another library, it looks for on the
-machine: dependencies of a dependency cannot be declared yet.
+What a library uses is built before it, if it is in its
+[`deps`](#libraries-that-use-other-libraries). Anything else it looks for on the
+machine.
 
 A library is built once. Another project that has the same dependency, at the
 same commit and with the same configuration, gets the build that is there, and
@@ -1154,7 +1222,7 @@ The clones and the builds are kept in `~/.sacrist`, outside the package:
 | Directory | What it holds |
 | --- | --- |
 | `~/.sacrist/git/<name>-<hash>/` | The clone of a repository, and the sources of each commit that was asked for |
-| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library. A package with the strict preset and one without it do not share a build |
+| `~/.sacrist/build/<name>-<hash>/` | The build of a library, with a copy of its sources, and what it installs. Another commit, recipe, profile, build of one of its `deps`, `cxx`, `stdlib`, `hardening` or compiler is another directory, and so is another version of the standard library. A package with the strict preset and one without it do not share a build |
 
 `SACRIST_HOME` names another directory in its place. It may be relative to the
 directory sacrist is started in. Its file system needs to have locks, which

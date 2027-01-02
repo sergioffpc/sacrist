@@ -531,7 +531,8 @@ with the other mistakes of the manifest. The error says why:
 | `CMAKE_POSITION_INDEPENDENT_CODE` | The library of the package may be a shared one |
 | `CMAKE_INSTALL_PREFIX`, `CMAKE_STAGING_PREFIX` | The library is built and installed in its entry of the cache |
 | `CMAKE_INSTALL_<NAME>DIR`, such as `CMAKE_INSTALL_LIBDIR`, and `CMAKE_<KIND>_OUTPUT_DIRECTORY`, with anything but a relative path with no `..` | The same: an absolute path, `~` or an expression of CMake could lead out of it. `lib64` is fine |
-| `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` | The [hardening](#the-dependencies-of-a-strict-package) goes through it |
+| `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` | The [hardening](#the-dependencies-of-a-strict-package) and the [dependency provider](#transitive-dependencies) go through it |
+| `FETCHCONTENT_SOURCE_DIR_<NAME>`, for what is in [`deps`](#transitive-dependencies) | The library would get other sources than those of the dependency |
 | The variables of the package registries | No library finds what another one registered |
 
 `<LANG>` is `C` or `CXX`. `BUILD_TESTING`, which sacrist sets too, may be set: the
@@ -632,7 +633,9 @@ builds it.
   library of the machine.
 - So a target that the CMake package brings from elsewhere, such as
   `Threads::Threads`, can be named in `targets`, and so can one of a dependency
-  that comes earlier in the manifest. One of a later dependency cannot.
+  that is found before. They are found in the order of the manifest, except that
+  the [`deps`](#transitive-dependencies) of each one come before it: to name a
+  target of a dependency that is in `deps` always works.
 - The error names the dependency and lists the targets to choose from. Only then
   does CMake run once more, with `--trace-expand`: it has no property that lists
   the aliases, nor one that says which package a target is from. The list has
@@ -710,14 +713,96 @@ installed: its CMake package is in its build directory.
 
 ### Transitive dependencies
 
-A third-party library has no `sacrist.toml`, so whoever consumes it declares its
-dependencies in `deps`. `provides` maps the names used in `find_package` and
-`FetchContent` to the package.
+A third-party library has no `sacrist.toml`, so whoever consumes it declares in
+`deps` which of the other dependencies it uses. Its build then gets the copies
+of the project, and not one of the machine or of the network:
 
-Every configure step runs with a sacrist dependency provider:
+```toml
+spdlog = { git = "https://github.com/gabime/spdlog", tag = "v1.17.0", deps = ["fmt"], options = { SPDLOG_FMT_EXTERNAL = true } }
+fmt    = { git = "https://github.com/fmtlib/fmt", tag = "12.1.0" }
+```
 
-- A declared request uses the copy already built, even if the project gives
-  `find_package` other places to search.
+- A library is built after its `deps`, whatever the order of the manifest, which
+  otherwise stays. Their keys are part of [its own](#the-key).
+- `deps` has the names of dependencies, at least one and none twice. A name that
+  is no other dependency of the package and a cycle are errors, found with the
+  other mistakes of the manifest.
+- What a library uses has to be there in every build that has the library. So
+  one of `[dependencies]` cannot name a dev-dependency, which a plain build does
+  not have, and a dev-dependency can only name another if that one is for the
+  same purposes, or more. sacrist could build it anyway, but the manifest would
+  then be wrong about which libraries reach the program.
+- The [lockfile](#the-lockfile) has nothing of `deps`, which say how a library
+  is built and not what was resolved.
+
+What a library asks for is matched by name:
+
+- `find_package` by the names of the CMake packages: those in `provides`, or the
+  name of the dependency. They are compared as CMake does: another case, as in
+  `find_package(FMT)`, only matches a copy whose file is `fmt-config.cmake`, in
+  lowercase. The names after `NAMES` count too.
+- `FetchContent` by the same names and that of the dependency, in any case, as
+  CMake takes them. `provides` stays the list of what the library installs, so
+  that a mistake in it is found. A name that is neither is not matched: call the
+  dependency by it, as in `googletest` with `provides = ["GTest"]`.
+
+A library with `deps`, or its [recipe](#recipes), is configured with a sacrist
+dependency provider, `cmake_language(SET_DEPENDENCY_PROVIDER)`, which answers
+what the library declares. It is in the file `provider/provider.cmake`, which
+`CMAKE_PROJECT_TOP_LEVEL_INCLUDES` has CMake include in the first `project()`,
+after that of the [hardening](#the-dependencies-of-a-strict-package). A library
+without `deps` has no provider, for now: its build, and its key, are those that
+it had before there were `deps`.
+
+- A declared `find_package` uses the copy already built, whatever the library
+  says of where to search: `HINTS`, `PATHS`, `NO_DEFAULT_PATH`, `MODULE`,
+  `CONFIGS`, `<name>_DIR`, or a `Find<name>.cmake` of its own. CMake looks first
+  in `CMAKE_FIND_PACKAGE_REDIRECTS_DIR`: the provider writes a config file there
+  that loads the one of the copy and deletes itself, and leaves the rest to
+  `find_package`. So the version, the components, `QUIET` and `REQUIRED` mean
+  what they always do. `<name>_DIR` is the directory of the copy, but
+  `<name>_CONFIG` names the file that was deleted. What a `Find<name>.cmake`
+  sets and the config file of the copy does not, such as `<NAME>_LIBRARIES`, is
+  not there.
+- If the copy does not have the version that is asked for, it is an error that
+  names both, also for a request that is optional: CMake would search the
+  machine. So it is for a copy that does not say its version, or whose version
+  file says that it does not suit the build. One with a [recipe](#recipes) has
+  to write `<name>-config-version.cmake`.
+- Each library only gets what it declares. While the config file of a copy is
+  loaded, what it asks for is looked up in the `deps` of that copy, and among
+  the CMake packages of that copy: one that `provides` has may look for another.
+- Before the config file of a copy, the provider finds the `deps` of the copy. A
+  library that fetches what it needs may install a config file that does not ask
+  for it.
+- A declared `FetchContent_MakeAvailable` finds the copy too, with the version
+  and the components after `FIND_PACKAGE_ARGS`. It only gets the names that the
+  installation exports: `GTest::gtest_main`, but not `gtest_main`.
+  `<name>_POPULATED` is true, and `<name>_SOURCE_DIR` and `<name>_BINARY_DIR`
+  are those of the copy in the cache, which others share: a library can read
+  them, and must not write there or add them with `add_subdirectory`.
+- What is not declared is left to CMake, which searches as if there were no
+  provider, on the machine and on the network. There is one case for which the
+  provider has to do something: CMake takes a request for answered if
+  `<name>_FOUND` is true when the provider returns, as an earlier request leaves
+  it. The provider then hides the variable, and writes a config file that gives
+  it back its value and calls `find_package` again with the same arguments, this
+  time past the provider. Three things are not the same after such a request.
+  `<name>_CONFIG` names that file. `<name>_FOUND` is `1` where it may have been
+  another true value. If nothing is found, CMake has a second warning, which
+  says that the file set `<name>_FOUND` to false.
+- A library with `deps` that sets `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` before its
+  `project()` does not get the provider. That is an error that asks for a
+  recipe.
+- Git submodules are cloned with the package.
+
+The project of the package has the provider too. It finds each dependency after
+its `deps`, and the config file of one that looks for another gets the same
+copy, even if CMake has a module for that name.
+
+Planned, for what is not declared. All the libraries then get the provider, and
+new keys:
+
 - An undeclared `FetchContent` or `find_package(... REQUIRED)` is an error, with
   the line to add.
 - An undeclared optional `find_package` counts as not found. CMake ignores a
@@ -729,15 +814,13 @@ Every configure step runs with a sacrist dependency provider:
   toolchain, and without it GoogleTest builds without thread support, with only a
   CMake warning, while its headers still claim to have it. Every other CMake
   module, such as `OpenSSL`, has to be declared.
-- Git submodules are cloned with the package.
-
-A `FetchContent` answered with an installed copy only gets the names that the
-installation exports: `GTest::gtest_main`, but not `gtest_main`.
 
 The provider does not see `ExternalProject`, `file(DOWNLOAD)`, `find_library`,
-`pkg-config`, `FetchContent_Populate` called directly,
-`FETCHCONTENT_SOURCE_DIR_<NAME>` or a `find_package` before the first `project()`.
-Those cases need a recipe.
+`pkg-config`, `FetchContent_Populate` called directly, a `find_package` before
+the first `project()`, or a `FetchContent` for which the library sets
+`FETCHCONTENT_SOURCE_DIR_<NAME>`: CMake then takes the sources from there and
+asks nobody. Those cases need a recipe. As an [option](#options) in the
+manifest, that variable is an error when it names one of the `deps`.
 
 ### System dependencies
 
@@ -778,9 +861,13 @@ sacrist generates a CMake project around the recipe:
   in the key: names that start with a dot, names that end with `~` and
   `__pycache__`. Anything else that is not a regular file, such as a named
   pipe, is an error.
-- It calls `find_package` for each of the library's `deps` before it includes the
-  recipe, and the `<name>-config.cmake` it writes calls `find_dependency` for the
-  same ones. Both use the CMake name of the package, as given in `provides`.
+- It calls `find_package` for each of the library's
+  [`deps`](#transitive-dependencies) before it includes the recipe, and the
+  `<name>-config.cmake` it writes calls `find_dependency` for the same ones.
+  Both use the CMake names of those dependencies: the ones in their `provides`,
+  or else the name of the dependency. That is also the name of a dependency with
+  a recipe of its own, which takes no `provides`: if a library looks for it by
+  another name, such as `SQLite3`, the dependency has to be called that.
 - It gives the recipe a function, `sacrist_list_targets(<variable>)`, that lists
   the targets defined so far, also in the directories that were added. A recipe
   whose targets already have a prefix, such as `fuzztest_domain`, uses it to set
@@ -801,10 +888,12 @@ directory, and sacrist looks nowhere else: a library may write a CMake package
 of its own in `CMAKE_BINARY_DIR`, and would win over the recipe there.
 Auxiliary files go in `cmake/<name>/`.
 
-Today a recipe has to ask by itself for what its targets link to, `Threads`
-included: with `find_package` in the recipe, and with `find_dependency` in a
-config file that it writes. How that becomes automatic is decided with
-[`deps`](#transitive-dependencies).
+For what is not in `deps`, `Threads` included, a recipe has to ask by itself:
+with `find_package` in the recipe, and with `find_dependency` in a config file
+that it writes. Such a config file is the whole of it: sacrist adds nothing for
+the `deps` there, and the recipe asks for them as for the rest. It may be loaded
+more than once in a project, by the package and by each library that uses it, so
+what it defines besides has to be guarded with `if(NOT TARGET ...)`.
 
 A recipe that has no library to export and writes no config file is an error.
 
@@ -828,10 +917,11 @@ warning.
   a [recipe](#recipes), the generated project is in `recipe/`, and there is no
   `install/`: the library is used from `build/`, and its CMake package is in
   `build/sacrist-package/`. For a strict package, `hardening/` has the files
-  that [harden the library](#the-dependencies-of-a-strict-package).
-  `unused-options` has the names of the [options that the library does not
-  use](#options-that-a-library-does-not-use), if there are any. The hash is that
-  of the [key](#the-key).
+  that [harden the library](#the-dependencies-of-a-strict-package). `provider/`
+  has what [answers a library with `deps`](#transitive-dependencies) when it
+  looks for what it uses. `unused-options` has the names of the [options that
+  the library does not use](#options-that-a-library-does-not-use), if there are
+  any. The hash is that of the [key](#the-key).
 - A build is only valid once its final marker, the empty file `complete`, is
   written, and while `install/`, or `build/sacrist-package/` with a recipe, is
   there. What is found without them is deleted, and the library is built from
@@ -858,14 +948,14 @@ warning.
 | [Options](#options) | The name and the value of each, as CMake gets them: their order does not count, and `true` is the same as `"ON"`. A dependency without options has nothing of them in its key |
 | Profile, standard, `stdlib`, `hardening` | What CMake is given to configure the library |
 | [Hardening of the strict preset](#the-dependencies-of-a-strict-package) | The content of the files in `hardening/`: the flags, and the list of what the sanitizers ignore. No path is in them, so strict projects share their builds |
+| [`deps`](#transitive-dependencies) | The code of the dependency provider, which has the directory in the cache of each library that this one needs, through several levels. The hash in its name is that of a key, so a change of one reaches all those above it. The order of the `deps` does not count. A dependency without `deps` is built without the provider, and has nothing of it in its key |
 | Clang, for C++ and for C | The path, size and modification time of its file, what `--version` prints, with the version and the target, and the content of each configuration file that it names there. The file alone is not enough: it may be a script, and a configuration file may give any flag |
 | lld | The path, size and modification time of its file |
 | Version of the standard library | The macros that Clang has after `#include <version>`. It can be updated without the compiler |
 | Environment | The variables below |
 
-The keys of the dependencies of a dependency join the key when they exist. The
-compilers are asked at every build of a package with dependencies, which takes
-some 20 ms.
+The compilers are asked at every build of a package with dependencies, which
+takes some 20 ms.
 
 The key does not cover:
 
@@ -939,6 +1029,10 @@ however it ends.
   that is checked out does not wait for a process that fetches: its directory
   got its name once it was whole, and whoever deletes it needs `lock` exclusive
   and takes the name away first.
+- The build of a library with [`deps`](#transitive-dependencies) refers to the
+  entries of those. A process takes them all, each one before the library that
+  uses it, as they are dependencies of the package too: what a library was built
+  with is in use for as long as the library is.
 - CMake and what it runs inherit `change.lock`. If sacrist alone is killed, the
   compiler may go on writing, and the next process waits until it stops.
 - A library may also leave a program running, such as a daemon, which has the
@@ -987,6 +1081,11 @@ ago or more, in the order above.
   in it was last written, which is the least that is known. If it stays, it gets
   no lock, which would make it a new one. If it goes, its new lock first gets the
   old time, for when the deletion is interrupted.
+- An entry knows nothing of those that refer to it, and each one goes at its own
+  age. The `deps` of a library are used by every build that uses the library,
+  and a moment before it, so one of them may go alone. The next build makes it
+  again: its directory has the same name, as the key is the same, and the
+  library that refers to it is not built again.
 - A build without `complete` has a lock, and goes at its age like any other.
 - What has a name that starts with a dot, in an entry that stays, is the leftover
   of a clone or of a deletion that was interrupted. It goes when nothing in it

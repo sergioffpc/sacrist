@@ -1,7 +1,8 @@
 """A sacrist package: its root directory and its manifest."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import dataclasses
+import difflib
 import enum
 import os
 import pathlib
@@ -130,6 +131,7 @@ _DEPENDENCY_KEYS = {
     "provides": _names_key("CMake packages"),
     "targets": _names_key("CMake targets"),
     "options": options_lib.key(),
+    "deps": _names_key("dependencies"),
 }
 _DEV_DEPENDENCY_KEYS = {
     **_DEPENDENCY_KEYS,
@@ -158,6 +160,7 @@ class Dependency:
         provides: The CMake packages that the manifest says it has. Empty
             when it says none.
         options: The CMake options of its build that the manifest sets.
+        deps: The names of the dependencies that its build uses.
         purposes: What uses it, for a dev-dependency. Empty for one of
             `[dependencies]`, which everything uses.
     """
@@ -169,6 +172,7 @@ class Dependency:
     chosen_targets: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
     options: tuple[options_lib.Option, ...] = ()
+    deps: tuple[str, ...] = ()
     purposes: tuple[Purpose, ...] = ()
 
     @property
@@ -284,6 +288,38 @@ def is_name(name: str) -> bool:
 def is_cmake_package(name: str) -> bool:
     """Returns whether `provides` takes a name for that of a CMake package."""
     return _CMAKE_PACKAGE.fullmatch(name) is not None
+
+
+def in_build_order(
+    dependencies: Sequence[Dependency],
+) -> tuple[Dependency, ...]:
+    """Returns some dependencies with the `deps` of each one before it.
+
+    Args:
+        dependencies: The dependencies, none of which needs itself. What one
+            names in `deps` and is not among them is ignored.
+
+    Returns:
+        The same ones. One that nothing names stays after those that came
+        before it.
+    """
+    by_name = {each.name: each for each in dependencies}
+    ordered: dict[str, Dependency] = {}
+    waiting = [(each, False) for each in reversed(dependencies)]
+    while waiting:
+        each, has_deps = waiting.pop()
+        if each.name in ordered:
+            continue
+        if has_deps:
+            ordered[each.name] = each
+            continue
+        waiting.append((each, True))
+        waiting += [
+            (by_name[name], False)
+            for name in reversed(each.deps)
+            if name in by_name
+        ]
+    return tuple(ordered.values())
 
 
 def show_reference(kind: ReferenceKind | None, reference: str) -> str:
@@ -440,6 +476,7 @@ def _dependencies(
                 "also use: only one of them may have it",
             )
     _check_provided([*tables.items(), *dev_tables.items()])
+    _check_deps(tables, dev_tables)
     return tuple(filter(None, used)), tuple(filter(None, dev))
 
 
@@ -504,6 +541,7 @@ def _dependency(
         targets,
         provides,
         options=options,
+        deps=tuple(table.get("deps", [])),
         purposes=purposes,
     )
 
@@ -535,6 +573,117 @@ def _check_provided(tables: list[tuple[str, manifest_lib.Table]]) -> None:
                 table.report(
                     "provides", f"has {shown}, which {where} provides too"
                 )
+
+
+def _check_deps(
+    tables: Mapping[str, manifest_lib.Table],
+    dev_tables: Mapping[str, manifest_lib.Table],
+) -> None:
+    """Reports what cannot be in the `deps` of a dependency.
+
+    Args:
+        tables: The table of each of `[dependencies]`, by its name.
+        dev_tables: The same for `[dev-dependencies]`. A dependency that is in
+            both is reported elsewhere.
+    """
+    # Every build has those of `[dependencies]`.
+    purposes = {
+        **{name: _purposes(table) for name, table in dev_tables.items()},
+        **dict.fromkeys(tables, tuple(Purpose)),
+    }
+    others = {**dev_tables, **tables}
+    uses: dict[str, list[str]] = {}
+    for name, table in [*tables.items(), *dev_tables.items()]:
+        names: list[str] = table.get("deps", [])
+        uses[name] = [each for each in names if each in purposes]
+        for each in names:
+            shown = manifest_lib.show(each)
+            if each == name:
+                table.report("deps", f"has {shown}, which is its own name")
+            elif each not in purposes:
+                close = difflib.get_close_matches(
+                    each, [other for other in purposes if other != name], n=1
+                )
+                hint = f": did you mean {close[0]}?" if close else ""
+                table.report(
+                    "deps",
+                    f"has {shown}, which is in neither [dependencies] nor "
+                    f"[dev-dependencies]{hint}",
+                )
+            elif name in tables and each not in tables:
+                table.report(
+                    "deps",
+                    f"has {shown}, which only tests and benchmarks have: move "
+                    "it to [dependencies]",
+                )
+            elif name not in tables and (
+                missing := [
+                    purpose.value
+                    for purpose in purposes[name]
+                    if purpose not in purposes[each]
+                ]
+            ):
+                table.report(
+                    "deps",
+                    f"has {shown}, which is not for "
+                    f"{manifest_lib.show(missing[0])} as this one is: add it "
+                    f"to the for of {dev_tables[each].where}",
+                )
+            elif names.count(each) > 1:
+                table.report("deps", f"has {shown} more than once")
+        _check_sources(table, {each: others[each] for each in uses[name]})
+    _check_cycles(uses, others)
+
+
+def _check_sources(
+    table: manifest_lib.Table, used: Mapping[str, manifest_lib.Table]
+) -> None:
+    """Reports the options that give a library other sources than its `deps`.
+
+    `FetchContent` takes them without asking anyone.
+
+    Args:
+        table: The table of the dependency.
+        used: The table of each of its `deps`, by its name.
+    """
+    for name, other in used.items():
+        names = {name, *other.get("provides", [])}
+        options = {f"FETCHCONTENT_SOURCE_DIR_{each.upper()}" for each in names}
+        for option in sorted(options & {*table.get("options", {})}):
+            table.report(
+                "options",
+                f"has {option}, which an option cannot set: the library uses "
+                f"{name}, which is in its deps",
+            )
+
+
+def _check_cycles(
+    uses: Mapping[str, list[str]], tables: Mapping[str, manifest_lib.Table]
+) -> None:
+    """Reports the dependencies that need each other, in `deps`.
+
+    Args:
+        uses: What each dependency uses, by its name. One that uses itself is
+            reported elsewhere.
+        tables: The table of each dependency, by its name.
+    """
+    reported: set[str] = set()
+    for name in uses:
+        # The shortest way from each dependency that this one needs.
+        ways = {each: [name, each] for each in uses[name] if each != name}
+        waiting = list(ways)
+        for each in waiting:
+            for other in uses[each]:
+                if other not in ways:
+                    ways[other] = [*ways[each], other]
+                    waiting.append(other)
+        if name in ways and reported.isdisjoint(ways[name]):
+            reported.update(ways[name])
+            tables[name].report(
+                "deps",
+                f"has {manifest_lib.show(ways[name][1])}, which needs this one "
+                f"in turn: {' -> '.join(ways[name])}",
+            )
 
 
 def _names(

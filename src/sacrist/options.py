@@ -48,7 +48,7 @@ _RESERVED = tuple(
         (r"CMAKE_(INSTALL|STAGING)_PREFIX", _IN_THE_CACHE),
         (
             r"CMAKE_PROJECT_TOP_LEVEL_INCLUDES",
-            "the hardening of the strict preset goes through it",
+            "what hardens the library and what finds its deps go through it",
         ),
         (r"CMAKE_EXPORT_(NO_)?PACKAGE_REGISTRY", _NO_REGISTRY),
         (r"CMAKE_FIND_USE_(SYSTEM_)?PACKAGE_REGISTRY", _NO_REGISTRY),

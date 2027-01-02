@@ -9,6 +9,8 @@ Everything is kept in the directory that `home` returns:
     build/<name>-<hash>/build       the CMake build directory of a library
     build/<name>-<hash>/install     what the library installs
     build/<name>-<hash>/hardening   what hardens it, for a strict package
+    build/<name>-<hash>/provider    what answers the library when it looks for
+                                    what it depends on
     build/<name>-<hash>/unused-options
                                     the options that it does not use, if any
 
@@ -19,6 +21,7 @@ from collections.abc import Callable, Sequence
 import contextlib
 import dataclasses
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -40,6 +43,7 @@ from sacrist import options as options_lib
 from sacrist import package as package_lib
 from sacrist import process
 from sacrist import profiles
+from sacrist import provider as provider_lib
 from sacrist import recipes
 from sacrist import timings
 from sacrist import toolchain as toolchain_lib
@@ -205,8 +209,9 @@ def build(
     other is not built, and is only cloned if the lockfile lacks its commit.
 
     Each library is built by itself, as a static one, and installed beside
-    its build. What git, CMake and the compiler say is only shown when they
-    fail, or with `verbose`.
+    its build. One with `deps` is built after them, and finds those builds. What
+    git, CMake and the compiler say is only shown when they fail, or with
+    `verbose`.
 
     The commits come from the lockfile of the package, which is written if
     the manifest asks for something else by now. That is done once every
@@ -286,13 +291,17 @@ def build(
         path.read_text(encoding="utf-8")
         for path in project.rglob("CMakeLists.txt")
     )
-    packages = {}
-    for dependency in needed:
+    packages: Packages = {}
+    for dependency in package_lib.in_build_order(needed):
         start = recording.now()
+        found = itertools.chain.from_iterable(
+            packages[name] for name in sorted(dependency.deps)
+        )
         packages[dependency.name], reused = _build(
             dependency,
             sources[dependency.name],
-            recipes.find(package.root, dependency.name),
+            recipes.find(package.root, dependency.name, tuple(found)),
+            _provider(package, packages, dependency),
             directory / "build",
             arguments,
             hardening_files,
@@ -305,6 +314,74 @@ def build(
     return packages
 
 
+def provider(package: package_lib.Package, packages: Packages) -> str:
+    """Returns the dependency provider of the generated project.
+
+    It answers the CMake package of a library that looks for its `deps`.
+
+    Args:
+        package: The package.
+        packages: The CMake packages of each dependency that the project has.
+
+    Returns:
+        The CMake code, for a file that the project has to include in its
+        `project()`. Empty for a project without dependencies.
+    """
+    return provider_lib.cmake(_copies(package, packages)) if packages else ""
+
+
+def _provider(
+    package: package_lib.Package,
+    packages: Packages,
+    dependency: package_lib.Dependency,
+) -> str | None:
+    """Returns the dependency provider of the isolated build of a library.
+
+    Args:
+        package: The package.
+        packages: The CMake packages of each dependency that is built, which
+            include the `deps` of the library.
+        dependency: The library.
+
+    Returns:
+        The CMake code. It has nothing of a dependency that the library does
+        not need, as the key of the build has the code. None for a library
+        without `deps`, which is built as if there were no provider.
+    """
+    if not dependency.deps:
+        return None
+    copies = {copy.name: copy for copy in _copies(package, packages)}
+    needed: dict[str, provider_lib.Copy] = {}
+    waiting = list(dependency.deps)
+    for name in waiting:
+        if name not in needed:
+            needed[name] = copies[name]
+            waiting += copies[name].deps
+    return provider_lib.cmake(needed.values(), dependency.name, dependency.deps)
+
+
+def _copies(
+    package: package_lib.Package, packages: Packages
+) -> list[provider_lib.Copy]:
+    """Returns the dependencies that are built, as the provider takes them."""
+    return [
+        provider_lib.Copy(
+            each.name, each.deps, packages[each.name], _entry_of(packages, each)
+        )
+        for each in package.all_dependencies
+        if each.name in packages
+    ]
+
+
+def _entry_of(
+    packages: Packages, dependency: package_lib.Dependency
+) -> pathlib.Path:
+    """Returns the directory of the cache with the build of a dependency."""
+    builds = home() / "build"
+    directory = next(iter(packages[dependency.name].values()))
+    return builds / directory.relative_to(builds).parts[0]
+
+
 def cmake(
     package: package_lib.Package,
     packages: Packages,
@@ -313,7 +390,8 @@ def cmake(
     """Returns the CMake code that finds some dependencies of a package.
 
     The code fails when a dependency lacks a target to link, and
-    `missing_targets` then returns the error.
+    `configure_error` then returns the error. Each one comes after its `deps`,
+    and asks the provider for them: see `provider`.
 
     Args:
         package: The package.
@@ -346,7 +424,7 @@ def cmake(
         # those of any other target that is defined from here on are too.
         "set_property(DIRECTORY PROPERTY SYSTEM ON)",
     ]
-    for dependency in wanted:
+    for dependency in package_lib.in_build_order(wanted):
         lines.append("")
         found = packages[dependency.name]
         # CMake remembers where a package was, and looks nowhere else. All of
@@ -356,12 +434,16 @@ def cmake(
             'CACHE PATH "" FORCE)'
             for name, directory in found.items()
         ]
+        lines.append(f"sacrist_enter({dependency.name})")
+        # The place is known: there is nothing to ask the provider, which would
+        # find the deps of the library once more.
         for name, directory in found.items():
             lines += [
-                f"find_package({name} CONFIG REQUIRED",
+                f"find_package({name} CONFIG REQUIRED BYPASS_PROVIDER",
                 f"  {_paths(directory)}",
                 "  NO_DEFAULT_PATH)",
             ]
+        lines.append("sacrist_leave()")
         targets = " ".join(dependency.targets)
         lines.append(f"sacrist_check_targets({dependency.name} {targets})")
     lines += [
@@ -493,7 +575,7 @@ def link(
     return lines
 
 
-def missing_targets(
+def configure_error(
     package: package_lib.Package,
     packages: Packages,
     build_dir: pathlib.Path,
@@ -510,9 +592,12 @@ def missing_targets(
 
     Returns:
         The error, if a dependency lacks a target to link. It lists those
-        to choose from, as far as they can be found out. None if CMake
+        to choose from, as far as they can be found out. So it is if one of
+        them asks for a version that another does not have. None if CMake
         failed for another reason.
     """
+    if error := _refused_version(build_dir):
+        return error
     report = build_dir / _MISSING_TARGETS
     if not report.is_file():
         return None
@@ -529,16 +614,13 @@ def missing_targets(
         verbose=False,
     )
     name, *missing = report.read_text(encoding="utf-8").split(";")
-    builds = home() / "build"
-    directory = next(iter(packages[name].values()))
-    entry = builds / directory.relative_to(builds).parts[0]
-    available = _defined_libraries(trace, entry)
-    trace.unlink()
-    report.unlink()
-
     (dependency,) = (
         each for each in package.all_dependencies if each.name == name
     )
+    available = _defined_libraries(trace, _entry_of(packages, dependency))
+    trace.unlink()
+    report.unlink()
+
     problem = "the library exports no target to link named " + " or ".join(
         map(manifest_lib.show, missing)
     )
@@ -550,6 +632,36 @@ def missing_targets(
         f"{problem} (available: {listed})"
         if listed
         else f"{problem} (sacrist found none to list)",
+    )
+
+
+def _refused_version(build_dir: pathlib.Path) -> errors.SacristError | None:
+    """Explains why the provider stopped a configure step, if it did.
+
+    Args:
+        build_dir: The CMake build directory.
+
+    Returns:
+        The error of a library that cannot use one of its `deps`, or another
+        package of its own. None if there is none.
+    """
+    report = build_dir / provider_lib.REFUSED_VERSION
+    if not report.is_file():
+        return None
+    asker, package, asked, name, version = report.read_text(
+        encoding="utf-8"
+    ).split(";")
+    report.unlink()
+    whose = "which is its own" if name == asker else "in its deps"
+    if not asked:
+        return errors.SacristError(
+            f"dependency {asker}: the library cannot use {package} of {name}, "
+            f"{whose}: its version file says that it does not suit the build"
+        )
+    return errors.SacristError(
+        f"dependency {asker}: the library asks for {package} {asked}, and "
+        f"{name}, {whose}, "
+        + (f"is {version}" if version else "does not say its version")
     )
 
 
@@ -813,6 +925,7 @@ def _build(
     dependency: package_lib.Dependency,
     sources: pathlib.Path,
     recipe: recipes.Recipe | None,
+    provider_code: str | None,
     builds: pathlib.Path,
     arguments: list[str],
     hardening_files: dict[str, str],
@@ -834,6 +947,7 @@ def _build(
         dependency: The dependency.
         sources: The directory of its sources.
         recipe: Its recipe, if the package has one.
+        provider_code: The dependency provider, for a library with `deps`.
         builds: The directory of the isolated builds.
         arguments: What CMake gets to configure any dependency.
         hardening_files: The content of each file that hardens any dependency,
@@ -864,6 +978,7 @@ def _build(
         sources,
         recipe.key() if recipe is not None else None,
         {option.name: option.value for option in dependency.options},
+        provider_code,
         shared_key,
     )
     entry = cache_lib.Entry(builds / f"{dependency.name}-{_digest(key)}")
@@ -903,6 +1018,7 @@ def _build(
                     prefix,
                     arguments,
                     _harden(entry.directory / "hardening", hardening_files),
+                    _write_provider(entry.directory, provider_code),
                     environment,
                     verbose,
                     lock,
@@ -1011,6 +1127,27 @@ def _harden(
     return directory / hardening.DEPENDENCY_PROJECT
 
 
+def _write_provider(
+    entry: pathlib.Path, code: str | None
+) -> pathlib.Path | None:
+    """Writes the dependency provider of a library, in its entry.
+
+    Args:
+        entry: The directory of the entry.
+        code: The CMake code, or None for a library without one.
+
+    Returns:
+        The file that the project of the library has to include, or None
+        without the code.
+    """
+    if code is None:
+        return None
+    project = entry / "provider" / provider_lib.PROJECT
+    project.parent.mkdir()
+    project.write_text(code, encoding="utf-8")
+    return project
+
+
 def _copy(source: str, target: str) -> None:
     """Copies a file of the sources of a library.
 
@@ -1032,6 +1169,7 @@ def _install(
     prefix: pathlib.Path,
     arguments: list[str],
     hardening_project: pathlib.Path | None,
+    provider_project: pathlib.Path | None,
     environment: dict[str, str],
     verbose: bool,
     lock: int,
@@ -1056,6 +1194,8 @@ def _install(
         arguments: What CMake gets to configure any dependency.
         hardening_project: The file that hardens the library, which its project
             has to include, if the package has the strict preset.
+        provider_project: The file with the dependency provider, which its
+            project has to include too, if the library has `deps`.
         environment: The environment to run CMake in.
         verbose: Whether to show the commands and their output.
         lock: The file descriptor of the lock of the entry. CMake and what it
@@ -1063,7 +1203,7 @@ def _install(
 
     Raises:
         errors.SacristError: CMake or the compiler failed, or the library did
-            not include what hardens it.
+            not include what hardens it or what finds its `deps`.
     """
     query = build_dir / _DESCRIPTIONS / "query" / "codemodel-v2"
     query.parent.mkdir(parents=True)
@@ -1085,6 +1225,12 @@ def _install(
             is_read,
         )
 
+    # CMake includes them in this order.
+    included = ";".join(
+        str(file)
+        for file in (hardening_project, provider_project)
+        if file is not None
+    )
     configured = run(
         "CMake could not configure the library"
         f"{_with_choices(dependency, recipe)}",
@@ -1094,8 +1240,8 @@ def _install(
         # The last value of a variable counts.
         *(option.argument for option in dependency.options),
         *(
-            [f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={hardening_project}"]
-            if hardening_project is not None
+            [f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={included}"]
+            if included
             else []
         ),
         is_read=bool(dependency.options),
@@ -1119,6 +1265,15 @@ def _install(
             dependency,
             "the hardening of the strict preset did not reach the library, "
             "which may set CMAKE_PROJECT_TOP_LEVEL_INCLUDES itself",
+        )
+    if (
+        provider_project is not None
+        and not provider_project.with_name(provider_lib.MARKER).is_file()
+    ):
+        raise _needs_recipe(
+            dependency,
+            "the library cannot find its deps: it may set "
+            "CMAKE_PROJECT_TOP_LEVEL_INCLUDES itself",
         )
     compile_all: list[str | pathlib.Path] = ["cmake", "--build", build_dir]
     if verbose:
@@ -1275,6 +1430,8 @@ def _run(
         command, environment, verbose, directory, lock, is_read
     )
     if not succeeded:
+        if directory and (error := _refused_version(directory)):
+            raise error
         if not verbose:
             sys.stderr.write(output)
         raise _error(dependency, problem)
