@@ -2313,7 +2313,7 @@ or `pipx install`, which also install [tomlkit](#adding-and-removing).
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
 | 0.7 Fuzz | `sacrist-fuzz` | A target finds a planted bug |
-| 0.9 Lint and format | `sacrist-tidy`, `sacrist-fmt` | A second worktree repeats the clang-tidy findings from the cache, with its own paths |
+| 0.8 Lint and format | `sacrist-tidy`, `sacrist-fmt` | A second worktree repeats the clang-tidy findings from the cache, with its own paths |
 
 ## Out of scope
 
