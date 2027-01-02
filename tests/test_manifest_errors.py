@@ -686,3 +686,20 @@ def test_a_manifest_with_very_many_names_takes_no_time(
     cleaned = _clean_soon(package)
 
     assert cleaned.returncode == 0, cleaned.stderr
+
+
+def test_a_manifest_with_very_many_mistakes_takes_no_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = helpers.hello_world(tmp_path)
+    targets = ", ".join(f'"{number} "' for number in range(100_000))
+    helpers.set_dependencies(
+        package, f'x = {{ git = "../x", targets = [{targets}] }}'
+    )
+
+    cleaned = _clean_soon(package)
+
+    assert cleaned.returncode == 1
+    lines = cleaned.stderr.splitlines()
+    assert len(lines) == 100_000
+    assert ': [dependencies.x]: targets has "99999 ", but' in lines[-1]

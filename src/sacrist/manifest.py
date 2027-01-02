@@ -234,6 +234,7 @@ class Table:
         self._where = where
         self._keys = keys
         self._given = frozenset(values or ())
+        self._reported: set[str] = set()
         self._values: dict[str, Any] = {}
         for key, value in (values or {}).items():
             if key in keys:
@@ -292,7 +293,8 @@ class Table:
                 What it says of the manifest is as `show` returns it.
         """
         problem = f"{self._where}: {show_name(key)} {message}"
-        if problem not in self._problems:
+        if problem not in self._reported:
+            self._reported.add(problem)
             self._problems.append(problem)
 
 
