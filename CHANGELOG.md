@@ -1,3 +1,26 @@
+## v0.3.0 (2027-01-01)
+
+### Added
+
+- run the unit tests alone with sacrist test --lib, and choose several tests or benchmarks by repeating --test or --bench
+- let the integration tests run the binaries of the package, which sacrist test builds before them, by the path in the macro SACRIST_BIN_EXE_<name>
+- ask for CMake 4.2.3 or later, the version of Ubuntu 26.04
+- create a library, with no binary, with sacrist new --lib
+- create a package with a library, a unit test and a benchmark, which sacrist test and sacrist bench run as they are
+- choose the tests that sacrist test runs, by a part of their names or a GoogleTest filter, by integration test with --test, or with the flags of the framework after --
+- warn about an option that a dependency does not use
+- build and run the integration tests of a package, the files in tests/ and the directories there with a main.cpp, with sacrist test
+- create a package with the default preset, and choose the strict one with sacrist new --preset strict
+- set the CMake options of a dependency with options
+- show where the time of a build goes with build --timings
+- run the benchmarks in bench/ with sacrist bench
+- build and run the unit tests of a package, the *_test.cpp files in src/, with sacrist test
+- declare what only tests and benchmarks use in [dev-dependencies], and name the CMake packages of a library with provides
+
+### Fixed
+
+- build binaries named all, clean, help, edit_cache or rebuild_cache, and recover from a build directory that Ninja cannot read
+
 ## v0.2.0 (2027-01-01)
 
 ### Added
