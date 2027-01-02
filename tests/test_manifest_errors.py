@@ -172,6 +172,10 @@ def test_a_value_of_the_wrong_type_says_what_was_found_and_what_is_accepted(
             "[package]: cxx is true, but must be one of 98, 11, 14, 17, 20, "
             "23 or 26"
         ),
+        '[package]\nname = "hello"\ncxx = 20.0\n': (
+            "[package]: cxx is 20.0, but must be one of 98, 11, 14, 17, 20, "
+            "23 or 26"
+        ),
         '[package]\nname = "hello"\nstdlib = ["libc++"]\n': (
             '[package]: stdlib is ["libc++"], but must be "libstdc++" or '
             '"libc++"'
@@ -320,7 +324,7 @@ def test_a_package_name_that_breaks_the_rule_is_refused(
         "but must have only letters, digits, '-' and '_', and start with a "
         "letter"
     )
-    for name in ("he llo", "9lives", "", "olá", "a.b", "-a"):
+    for name in ("he llo", "9lives", "", "olá", "a.b", "a$b", "-a"):
         errors = _errors(tmp_path, f'[package]\nname = "{name}"\n')
 
         assert errors == [f'[package]: name is "{name}", {rule}'], name

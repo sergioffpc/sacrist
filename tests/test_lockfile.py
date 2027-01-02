@@ -722,6 +722,11 @@ _COMMIT_RULE = "but must be the whole hash of a commit, in lowercase"
             f': [[package]] #1: commit is "{"0" * 39}", {_COMMIT_RULE}',
         ),
         (
+            # Longer than one hash and shorter than the other.
+            "version = 1\n" + _ENTRY.replace("0" * 40, "0" * 41),
+            f': [[package]] #1: commit is "{"0" * 41}", {_COMMIT_RULE}',
+        ),
+        (
             "version = 1\n" + _ENTRY.replace("{ git", '{ tag = "v1", git'),
             (
                 ": the source of [[package]] #1: only one of tag, rev and "
@@ -784,20 +789,21 @@ def test_a_lockfile_with_a_carriage_return_alone_is_an_error(
     assert "character '\\r'. Restore the file, or delete it" in error
 
 
+@pytest.mark.parametrize("version", [0, 2])
 def test_a_lockfile_of_another_version_is_refused(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, version: int
 ) -> None:
     _library(tmp_path, "one", "1")
     package = _package(tmp_path, 'one = { git = "../one", branch = "main" }')
     # What the rest of it means is not known.
-    content = "version = 2\nformat = 'new'\n"
+    content = f"version = {version}\nformat = 'new'\n"
     helpers.write(package, "sacrist.lock", content)
 
     assert helpers.errors(package) == [
         (
-            "sacrist.lock: the file has version 2 of the format, and this "
-            "sacrist only knows version 1. Use a newer sacrist, or delete the "
-            "file to lock every dependency again"
+            f"sacrist.lock: the file has version {version} of the format, and "
+            "this sacrist only knows version 1. Use a newer sacrist, or delete "
+            "the file to lock every dependency again"
         )
     ]
     assert _lock(package) == content
