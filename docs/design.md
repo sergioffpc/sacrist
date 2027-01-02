@@ -240,6 +240,9 @@ It has nothing else, because it is the first thing that a user reads.
   `hello::Hello`. A `-` in the name is a `_`, and several in a row are one,
   because C++ reserves a name with two together. The directory in `include/`
   keeps them all, as in any package.
+- The benchmark has the name of its file, which has to follow
+  [the rule of a name](#manifest) too. So the files and the namespace have only
+  the first 54 characters of a longer name, which leaves room for `_lib_bench`.
 - Some names cannot name all of that. The files and the namespace are then
   `<name>_lib`, and the directory in `include/` and the binary stay as they
   were. These are:
@@ -378,8 +381,22 @@ A mistake in the manifest is an error before CMake runs:
   `[package.metadata]` is the exception: nothing in it is ever an error.
 - A table that is planned for a later version, such as `[override]`, is
   an error that says it is not supported yet.
-- A package name has only letters, digits, `-` and `_`, and starts with a
-  letter. `sacrist new` applies the same rule.
+- A package name has only letters, digits, `-` and `_`, starts with a letter
+  and has at most 64 characters. `sacrist new` applies the same rule, and so do
+  the names of the dependencies, and those of the binaries, the tests and the
+  benchmarks, from the manifest or from a file.
+- The limit is one number for every name and every machine, so that a package
+  that builds on one of them builds on the others. A name ends up in the names
+  of files, which have 255 bytes at most on Linux, and sacrist, CMake and Ninja
+  add to it. The longest one that they make has two names in it:
+  `cmake_object_order_depends_target_<package>.bench.<benchmark>`, which Ninja
+  looks for in the build directory. That is 41 characters and the names, 169 at
+  most. A dependency is never beside another name, and its directory in
+  [the cache](#cache) has 17 characters more than its name.
+- Some file systems take less, such as eCryptfs, in an encrypted home directory,
+  with 143 bytes. Every file with one name in it fits there too. Those with two
+  do while the names have 102 characters together. A limit of 50 would make sure
+  of that, and would refuse names of tests that build everywhere else.
 
 ## Dependencies
 
@@ -398,6 +415,8 @@ A mistake in the manifest is an error before CMake runs:
   may have, is used as it is, as `git clone` does. A `HEAD` that points to no
   commit, as in an empty repository, is an error.
 - A `git` that is a path may be relative to the root of the package.
+- The name of a dependency follows [the rule of every name](#manifest), with its
+  limit of 64 characters. `sacrist add` checks it before it clones anything.
 - A tag or a commit that the clone has is not looked for again. A tag in the
   clone is never moved. For a commit that the clone does not have, the branches
   and the tags of the repository are fetched, and these tags are kept apart. A

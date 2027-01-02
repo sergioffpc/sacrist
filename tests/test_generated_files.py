@@ -205,7 +205,7 @@ def test_any_manifest_is_used_or_refused(
 @hypothesis.example(long=Long(f"{_START}cxx = ", "9", 100_000))
 @hypothesis.example(long=Long(f"{_START}cxx = 0x", "f", 100_000))
 @hypothesis.example(long=Long(f"{_START}cxx = ", "[", 100_000, "]"))
-# The system refuses a directory with that name, for the clone.
+# The system had no directory with that name, for the clone.
 @hypothesis.example(
     long=Long(f"{_START}[dependencies.", "a", 300, "", "]\ngit = 'x'")
 )
@@ -297,6 +297,15 @@ def test_the_project_has_what_the_manifest_says_and_nothing_else(
 def _with_path(path: str) -> str:
     """Returns a manifest with the path of a binary, which has no quote."""
     return f"{_START}[[bin]]\nname = 'one'\npath = '{path}'\n"
+
+
+def _with_names(package: str, other: str) -> str:
+    """Returns a manifest with a name for the binary and the dependency."""
+    return (
+        f"[package]\nname = '{package}'\n"
+        f"[[bin]]\nname = '{other}'\n"
+        f"[dependencies.{other}]\ngit = 'x'\n"
+    )
 
 
 @strategies.settings(0.6)
@@ -859,6 +868,8 @@ def test_what_sacrist_locks_is_what_it_reads(
 # Ninja, which then has an idea of its own of the `$`.
 @hypothesis.example(text=_with_path("$<1:a>.cpp"))
 @hypothesis.example(text=_with_path("$a.cpp"))
+# Ninja looks for a file with both names in its name.
+@hypothesis.example(text=_with_names("a" * 64, "b" * 64))
 def test_cmake_and_ninja_take_the_project(
     parent: pathlib.Path, text: str
 ) -> None:

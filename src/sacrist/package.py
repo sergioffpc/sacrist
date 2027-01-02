@@ -35,6 +35,10 @@ STDLIBS = (LIBSTDCXX, LIBCXX)
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NAME_RULE = "have only letters, digits, '-' and '_', and start with a letter"
 
+# CMake and Ninja put what they make of a name, or of two, in the name of a
+# file. `docs/design.md` says how this leaves room for it.
+LONGEST_NAME = 64
+
 # The hash of a commit, whole or cut, with SHA-1 or SHA-256.
 _HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 
@@ -277,9 +281,26 @@ class Package:
         return self.root / "src" / "main.cpp"
 
 
+def broken_rule(name: str) -> str | None:
+    """Says what is wrong with the name of a package or of a binary.
+
+    Args:
+        name: The name.
+
+    Returns:
+        What the name must do and does not, as it follows "must" in an error,
+        or None for a name that is valid.
+    """
+    if _NAME.fullmatch(name) is None:
+        return _NAME_RULE
+    if len(name) > LONGEST_NAME:
+        return f"have at most {LONGEST_NAME} characters"
+    return None
+
+
 def is_name(name: str) -> bool:
     """Returns whether a name can name a package or a binary."""
-    return _NAME.fullmatch(name) is not None
+    return broken_rule(name) is None
 
 
 def is_cmake_package(name: str) -> bool:
@@ -326,9 +347,9 @@ def check_name(name: str, kind: str = "package") -> None:
     Raises:
         errors.SacristError: The name is not valid.
     """
-    if not is_name(name):
+    if rule := broken_rule(name):
         raise errors.SacristError(
-            f"{name!r} is not a valid {kind} name: it must {_NAME_RULE}"
+            f"{name!r} is not a valid {kind} name: it must {rule}"
         )
 
 
@@ -436,11 +457,11 @@ def _dependencies(
         The dependencies and the dev-dependencies that have no mistake.
     """
     tables = manifest.chosen_tables(
-        "dependencies", _DEPENDENCY_KEYS, is_name, _NAME_RULE
+        "dependencies", _DEPENDENCY_KEYS, broken_rule
     )
     used = [_dependency(name, table) for name, table in tables.items()]
     dev_tables = manifest.chosen_tables(
-        "dev-dependencies", _DEV_DEPENDENCY_KEYS, is_name, _NAME_RULE
+        "dev-dependencies", _DEV_DEPENDENCY_KEYS, broken_rule
     )
     dev = [
         _dependency(name, table, _purposes(table))
@@ -589,7 +610,9 @@ def _name(table: manifest_lib.Table) -> str | None:
         The name, or None when the table has none that is valid.
     """
     name: str | None = table.get("name")
-    if name is None or is_name(name):
-        return name
-    table.report("name", f"is {manifest_lib.show(name)}, but must {_NAME_RULE}")
-    return None
+    if name is None:
+        return None
+    if rule := broken_rule(name):
+        table.report("name", f"is {manifest_lib.show(name)}, but must {rule}")
+        return None
+    return name

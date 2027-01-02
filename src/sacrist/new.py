@@ -129,6 +129,10 @@ int main() {
 # hide `<gtest/gtest.h>` and the like behind the header of the package.
 _TAKEN_FILES = ("benchmark", "gmock", "gtest", "main")
 
+# How much of the name of a package the files of its library have, so that the
+# longest one, the benchmark, can still name a binary.
+_LONGEST_START = package_lib.LONGEST_NAME - len("_lib_bench")
+
 _GITIGNORE = """\
 /build/
 /compile_commands.json
@@ -216,13 +220,16 @@ def _write_sources(path: pathlib.Path, sources: Mapping[str, str]) -> None:
 def _library_name(package: str) -> str:
     """Returns the name of the files and of the namespace of a library.
 
-    It is that of the package, unless it cannot name all of them.
+    It is that of the package, or the start of a long one, unless it cannot
+    name all of them.
 
     Args:
         package: The name of the package.
     """
     # Two `_` together are reserved for the compiler.
     name = re.sub("[-_]+", "_", package)
+    if len(name) > _LONGEST_START:
+        name = name[:_LONGEST_START].rstrip("_")
     if (
         name in _TAKEN_FILES
         or name.endswith("_test")

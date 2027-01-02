@@ -436,8 +436,7 @@ class Manifest:
         self,
         name: str,
         keys: Mapping[str, Key],
-        is_name: Callable[[str], bool],
-        rule: str,
+        broken_rule: Callable[[str], str | None],
     ) -> dict[str, Table]:
         """Returns the tables of a table whose names the manifest chooses.
 
@@ -445,8 +444,9 @@ class Manifest:
             name: The name of the table that holds them, such as
                 `dependencies`.
             keys: The keys that each of them takes.
-            is_name: Returns whether a name is one that a table may have.
-            rule: What a name must do, as it follows "must" in an error.
+            broken_rule: Returns what a name must do and does not, as it
+                follows "must" in an error, or None for one that a table may
+                have.
 
         Returns:
             Each table, by its name, in the order of the manifest. One with
@@ -463,7 +463,7 @@ class Manifest:
         tables = {}
         for child, value in values.items():
             shown = show_name(child)
-            if not is_name(child):
+            if rule := broken_rule(child):
                 self._problems.append(
                     f"{where}: {shown} is not a valid name: it must {rule}"
                 )

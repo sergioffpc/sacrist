@@ -213,7 +213,8 @@ hello/
 The files of the library and its namespace have the name of the package, with a
 `-` as a `_`: the function is `hello::Hello`. If a keyword, a macro, a function of
 the C library or another file has that name, they are called `<name>_lib`. In a
-package named `log`, the function is `log_lib::Hello`.
+package named `log`, the function is `log_lib::Hello`. Of a name with more than
+54 characters, they have the first 54.
 
 - `sacrist run` builds the library and the binary, `build/debug/hello`, and runs
   it: it prints `Hello, world!`.
@@ -1657,8 +1658,10 @@ TOML has both ways to write it, and errors use the first.
 be repeated, once for each binary that it declares.
 
 The name of a package has only letters (`a` to `z` and `A` to `Z`), digits,
-`-` and `_`, and starts with a letter. `sacrist new` refuses a directory whose
-name breaks the rule, and the name of a binary follows it too.
+`-` and `_`, starts with a letter and has at most 64 characters. `sacrist new`
+refuses a directory whose name breaks the rule. The names of the binaries, the
+tests, the benchmarks and the dependencies follow it too, whether the manifest
+gives them or a file does, as in `src/bin/<name>.cpp`.
 
 A mistake in the manifest is an error, found before anything is built. Every
 mistake is reported in the same run, each in a line that says where it is and

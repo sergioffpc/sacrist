@@ -211,6 +211,10 @@ _NAMES = (
     ("linux", "linux", "linux_lib"),
     ("errno", "errno", "errno_lib"),
     ("EOF", "EOF", "EOF_lib"),
+    # The name of the benchmark would be too long.
+    ("a" * 64, "a" * 64, "a" * 54),
+    (f"{'a' * 53}-{'b' * 10}", f"{'a' * 53}_{'b' * 10}", "a" * 53),
+    (f"{'a' * 49}_tests", f"{'a' * 49}_tests", f"{'a' * 49}_test_lib"),
 )
 
 # Those that a library alone is tried with too: both have the same sources.

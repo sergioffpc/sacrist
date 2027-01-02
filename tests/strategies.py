@@ -48,8 +48,13 @@ def _text_of(first: str, rest: str, max_size: int = 20) -> st.SearchStrategy:
     )
 
 
-# What a package, a binary or a dependency can be called.
-NAMES = _text_of(_LETTERS, _WORD) | st.sampled_from(_NAMES_OF_OTHERS)
+# What a package, a binary or a dependency can be called. The last ones are as
+# long as a name can be.
+NAMES = (
+    _text_of(_LETTERS, _WORD)
+    | st.sampled_from(_NAMES_OF_OTHERS)
+    | st.sampled_from(_LETTERS).map(lambda letter: letter * 64)
+)
 
 # Whatever a string of TOML can hold.
 _STRINGS = st.text(st.characters(exclude_categories=["Cs"]), max_size=20)
