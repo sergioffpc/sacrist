@@ -2313,7 +2313,6 @@ or `pipx install`, which also install [tomlkit](#adding-and-removing).
 | 0.5 Workspaces | members, `path`, `public`, `[override]`, `update`, `tree`, `sacrist.cmake` | A diamond conflict gives a readable error and the override resolves it |
 | 0.6 Plugins | named profiles, `--config`, `metadata`, `--message-format`, lookup of `sacrist-X` | A twenty-line plugin builds with ASan |
 | 0.7 Fuzz | `sacrist-fuzz` | A target finds a planted bug |
-| 0.8 Migration | A small project, with two packages and a system dependency | It builds and tests with sacrist alone |
 | 0.9 Lint and format | `sacrist-tidy`, `sacrist-fmt` | A second worktree repeats the clang-tidy findings from the cache, with its own paths |
 
 ## Out of scope
@@ -2332,9 +2331,8 @@ or `pipx install`, which also install [tomlkit](#adding-and-removing).
 1. The minimum version of Ninja is untested. See
    [Toolchain check](#toolchain-check).
 2. The exact specification of `sacrist.toml`.
-3. Which project to migrate in 0.8.
-4. Which version `sacrist install` belongs to.
-5. ccache 4.11 is the minimum according to its release notes, but only 4.12.3
+3. Which version `sacrist install` belongs to.
+4. ccache 4.11 is the minimum according to its release notes, but only 4.12.3
    was run. See [Toolchain check](#toolchain-check).
-6. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
+5. A crash of clang-tidy should not be cached, but with `CTCACHE_SAVE_OUTPUT`
    ctcache stores any result, crashes included.
