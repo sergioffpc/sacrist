@@ -270,10 +270,7 @@ def _values(text: str) -> dict[str, Any]:
     Raises:
         manifest_lib.TomlError: It is not TOML.
     """
-    # Any end of a line counts, as when the file is read.
-    return manifest_lib.parsed(
-        text.replace("\r\n", "\n").replace("\r", "\n"), "manifest"
-    )
+    return manifest_lib.parsed(text, "manifest")
 
 
 def _from_root(git: str, start: pathlib.Path, root: pathlib.Path) -> str:

@@ -1,5 +1,6 @@
 """A sacrist package: its root directory and its manifest."""
 
+import collections
 from collections.abc import Mapping
 import dataclasses
 import enum
@@ -566,14 +567,14 @@ def _names(
         The names, or none when the table has no valid array.
     """
     names: list[str] = table.get(key, [])
-    for name in names:
+    for name, times in collections.Counter(names).items():
         if not pattern.fullmatch(name):
             table.report(
                 key,
                 f"has {manifest_lib.show(name)}, but must have the names of "
                 f"{what}",
             )
-        elif names.count(name) > 1:
+        elif times > 1:
             table.report(key, f"has {manifest_lib.show(name)} more than once")
     return tuple(names)
 

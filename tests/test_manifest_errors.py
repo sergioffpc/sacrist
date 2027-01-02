@@ -1,6 +1,8 @@
 """End-to-end tests of what sacrist says about a mistake in the manifest."""
 
 import pathlib
+import subprocess
+import sys
 
 import helpers
 
@@ -170,6 +172,10 @@ def test_a_value_of_the_wrong_type_says_what_was_found_and_what_is_accepted(
             "[package]: cxx is true, but must be one of 98, 11, 14, 17, 20, "
             "23 or 26"
         ),
+        '[package]\nname = "hello"\ncxx = 20.0\n': (
+            "[package]: cxx is 20.0, but must be one of 98, 11, 14, 17, 20, "
+            "23 or 26"
+        ),
         '[package]\nname = "hello"\nstdlib = ["libc++"]\n': (
             '[package]: stdlib is ["libc++"], but must be "libstdc++" or '
             '"libc++"'
@@ -318,7 +324,7 @@ def test_a_package_name_that_breaks_the_rule_is_refused(
         "but must have only letters, digits, '-' and '_', and start with a "
         "letter"
     )
-    for name in ("he llo", "9lives", "", "olá", "a.b", "-a"):
+    for name in ("he llo", "9lives", "", "olá", "a.b", "a$b", "-a"):
         errors = _errors(tmp_path, f'[package]\nname = "{name}"\n')
 
         assert errors == [f'[package]: name is "{name}", {rule}'], name
@@ -640,6 +646,27 @@ def test_a_byte_order_mark_is_named(tmp_path: pathlib.Path) -> None:
     ]
 
 
+def test_a_carriage_return_is_only_part_of_a_line_break(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = helpers.hello_world(tmp_path)
+    path = package / "sacrist.toml"
+    text = '[package]\nname = "hello" # the name\rcxx = 20\n'
+    path.write_text(text, encoding="utf-8", newline="")
+
+    # Alone, it is not a line break for TOML: the rest would be hidden in what
+    # looks like a comment.
+    cleaned = helpers.sacrist("clean", cwd=package)
+
+    assert cleaned.returncode == 1
+    assert cleaned.stderr.startswith(f"error: {path}:2:26: invalid TOML: ")
+    assert cleaned.stderr.endswith("character '\\r'\n")
+
+    path.write_text(text.replace("\r", "\r\n"), encoding="utf-8", newline="")
+    cleaned = helpers.sacrist("clean", cwd=package)
+    assert cleaned.returncode == 0, cleaned.stderr
+
+
 def test_input_that_does_not_end_is_reported_at_the_end_of_the_file(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -654,3 +681,50 @@ def test_input_that_does_not_end_is_reported_at_the_end_of_the_file(
         errors = _errors(tmp_path, manifest)
 
         assert errors == [f"at the end of the file: invalid TOML: {message}"]
+
+
+def _clean_soon(package: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    """Runs `sacrist clean`, which has half a minute to read the manifest.
+
+    Returns:
+        The finished process.
+    """
+    return subprocess.run(
+        [sys.executable, "-m", "sacrist", "clean"],
+        cwd=package,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_a_manifest_with_very_many_names_takes_no_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = helpers.hello_world(tmp_path)
+    targets = ", ".join(f'"target{number}"' for number in range(100_000))
+    helpers.set_dependencies(
+        package, f'x = {{ git = "../x", targets = [{targets}] }}'
+    )
+
+    cleaned = _clean_soon(package)
+
+    assert cleaned.returncode == 0, cleaned.stderr
+
+
+def test_a_manifest_with_very_many_mistakes_takes_no_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = helpers.hello_world(tmp_path)
+    targets = ", ".join(f'"{number} "' for number in range(100_000))
+    helpers.set_dependencies(
+        package, f'x = {{ git = "../x", targets = [{targets}] }}'
+    )
+
+    cleaned = _clean_soon(package)
+
+    assert cleaned.returncode == 1
+    lines = cleaned.stderr.splitlines()
+    assert len(lines) == 100_000
+    assert ': [dependencies.x]: targets has "99999 ", but' in lines[-1]

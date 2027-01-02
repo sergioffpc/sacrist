@@ -1,9 +1,70 @@
-"""Keeps the tests away from the caches and the git of whoever runs them."""
+"""Keeps the tests away from the caches and the git of whoever runs them.
+
+It also has the settings of Hypothesis, for the tests that generate files.
+"""
 
 import os
 import pathlib
 
+import hypothesis
+from hypothesis import configuration
+from hypothesis.internal import constants_ast
+from hypothesis.internal.conjecture import providers
 import pytest
+
+# Hypothesis also generates the constants that it finds in the code which it
+# takes for local. Any change of `src/sacrist` would change the examples, and so
+# would the modules that a process has loaded, or the name of the directory. It
+# has no setting for that, so this takes the place of its function.
+_NO_CONSTANTS = constants_ast.Constants()
+
+
+def _without_local_constants() -> None:
+    """Keeps Hypothesis from generating the constants in the code.
+
+    Raises:
+        RuntimeError: This version of Hypothesis finds them in another way.
+    """
+    if hasattr(providers, "_get_local_constants"):
+        providers._get_local_constants = lambda: _NO_CONSTANTS
+        provider = providers.HypothesisProvider(None)
+        if getattr(provider, "_local_constants", None) is _NO_CONSTANTS:
+            return
+    raise RuntimeError(
+        f"Hypothesis {hypothesis.__version__} does not take the constants in "
+        "the code from where tests/conftest.py says, so the examples would "
+        "change with the code: find out how to leave them out"
+    )
+
+
+_without_local_constants()
+
+# The examples of each run of the tests are the same, on any machine: nothing
+# that failed before is kept on disk, and nothing depends on the time. They only
+# change with the test, the strategies, and the versions of Python and of
+# Hypothesis.
+hypothesis.settings.register_profile(
+    "same",
+    max_examples=60,
+    derandomize=True,
+    database=None,
+    deadline=None,
+    suppress_health_check=[hypothesis.HealthCheck.too_slow],
+)
+# What the weekly job of CI runs: other examples each time, and many more.
+hypothesis.settings.register_profile(
+    "long",
+    hypothesis.settings.get_profile("same"),
+    max_examples=10_000,
+    derandomize=False,
+)
+hypothesis.settings.load_profile("same")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _own_hypothesis(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Keeps what Hypothesis writes out of the checkout."""
+    configuration.set_hypothesis_home_dir(tmp_path_factory.mktemp("hypothesis"))
 
 
 @pytest.fixture(autouse=True)
