@@ -870,6 +870,8 @@ def test_what_sacrist_locks_is_what_it_reads(
 @hypothesis.example(text=_with_path("$a.cpp"))
 # Ninja looks for a file with both names in its name.
 @hypothesis.example(text=_with_names("a" * 64, "b" * 64))
+# CMake takes a directory with that name for one that it did not find.
+@hypothesis.example(text=_with_names("x-NOTFOUND", "y-NOTFOUND"))
 def test_cmake_and_ninja_take_the_project(
     parent: pathlib.Path, text: str
 ) -> None:

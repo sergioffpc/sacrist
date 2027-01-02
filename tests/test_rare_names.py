@@ -1,6 +1,9 @@
 """End-to-end tests of names that the file system or CMake may refuse."""
 
+import json
+import os
 import pathlib
+import shlex
 
 import helpers
 import pytest
@@ -163,3 +166,72 @@ def test_a_package_where_every_name_is_the_longest_is_built(
         ran = helpers.sacrist(*args, cwd=tmp_path)
 
         assert ran.returncode == 0, ran.stderr
+
+
+# CMake takes a directory with such a name for a variable that was not found.
+_NOT_FOUND = "x-NOTFOUND"
+
+
+def _include_directories(package: pathlib.Path) -> dict[str, list[str]]:
+    """Returns the include directories of each source that clangd knows.
+
+    Returns:
+        The directories as the compiler gets them, but for the root of the
+        package, by the path of the source from there.
+    """
+    entries = json.loads(
+        (package / "compile_commands.json").read_text(encoding="utf-8")
+    )
+    return {
+        os.path.relpath(entry["file"], package): [
+            argument.removeprefix(f"-I{package}/")
+            for argument in shlex.split(entry["command"])
+            if argument.startswith("-I")
+        ]
+        for entry in entries
+    }
+
+
+@pytest.mark.parametrize("name", [_NOT_FOUND, "x-notfound", "NOTFOUND", "x"])
+def test_a_binary_with_a_directory_of_any_name_finds_its_headers(
+    tmp_path: pathlib.Path, name: str
+) -> None:
+    _write_manifest(tmp_path, "")
+    for directory in ("src/bin", "tests", "bench"):
+        helpers.write(tmp_path, f"{directory}/{name}/own.h", "#pragma once\n")
+        helpers.write(
+            tmp_path,
+            f"{directory}/{name}/main.cpp",
+            f'#include "detail/more.h"\n{_MAIN}',
+        )
+        # Only the include directory leads from here to the other header.
+        helpers.write(
+            tmp_path,
+            f"{directory}/{name}/detail/more.h",
+            '#pragma once\n\n#include "own.h"\n',
+        )
+
+    for args in (["run", "--bin", name], ["test"], ["bench"]):
+        ran = helpers.sacrist(*args, cwd=tmp_path)
+
+        assert ran.returncode == 0, ran.stderr
+        # The path is the one that it always was.
+        assert _include_directories(tmp_path) == {
+            f"src/bin/{name}/main.cpp": ["src", f"src/bin/{name}"],
+            f"tests/{name}/main.cpp": [f"tests/{name}"],
+            f"bench/{name}/main.cpp": [f"bench/{name}"],
+        }
+
+
+def test_a_package_in_a_directory_named_as_what_is_not_found_is_built(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SACRIST_HOME", str(tmp_path / "home-NOTFOUND"))
+    helpers.greet(tmp_path)
+    package = helpers.new_package(
+        tmp_path, 'greet = { git = "../greet", tag = "v1" }', _NOT_FOUND
+    )
+    helpers.write(package, "src/some.cpp", "int Some() { return 1; }\n")
+
+    assert helpers.run(package) == "one\n"
+    assert (package / "build" / "debug" / f"lib{_NOT_FOUND}.a").is_file()

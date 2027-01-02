@@ -397,6 +397,11 @@ A mistake in the manifest is an error before CMake runs:
   with 143 bytes. Every file with one name in it fits there too. Those with two
   do while the names have 102 characters together. A limit of 50 would make sure
   of that, and would refuse names of tests that build everywhere else.
+- A name may end in `-NOTFOUND`, which is how CMake marks what it did not find:
+  it refuses to configure a project with such an include directory, as that of
+  `src/bin/x-NOTFOUND/main.cpp` is. So each include directory of a binary has a
+  `/` at its end in the generated project. CMake drops it, and the compiler gets
+  the path without it.
 
 ## Dependencies
 

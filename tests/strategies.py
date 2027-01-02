@@ -30,10 +30,10 @@ _Draw = st.DrawFn
 _LETTERS = string.ascii_letters
 _WORD = _LETTERS + string.digits + "_-"
 
-# Names that mean something to CMake, to Ninja or to the file system. None ends
-# in `-NOTFOUND`: CMake refuses the directory of a binary with such a name.
+# Names that mean something to CMake, to Ninja or to the file system.
 _NAMES_OF_OTHERS = (
     *("all", "clean", "help", "install", "test", "con", "ON", "NOTFOUND"),
+    *("x-NOTFOUND", "x-notfound"),
     *("PRIVATE", "PUBLIC", "INTERFACE", "TARGET", "REQUIRED", "CACHE"),
     *("CMakeLists", "sacrist", "hello", "main", "lib", "src"),
 )
