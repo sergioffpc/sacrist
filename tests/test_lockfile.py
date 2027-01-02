@@ -773,6 +773,17 @@ def test_a_lockfile_that_is_not_text_is_an_error(
     ]
 
 
+def test_a_lockfile_with_a_carriage_return_alone_is_an_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = _package(tmp_path, 'one = { git = "../one", branch = "main" }')
+    (package / "sacrist.lock").write_bytes(b"version = 1 # x\r")
+
+    (error,) = helpers.errors(package)
+    assert error.startswith("sacrist.lock:1:16: invalid TOML: ")
+    assert "character '\\r'. Restore the file, or delete it" in error
+
+
 def test_a_lockfile_of_another_version_is_refused(
     tmp_path: pathlib.Path,
 ) -> None:

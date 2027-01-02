@@ -317,7 +317,9 @@ class Manifest:
         # are unknown.
         self._tables: dict[str, str] = {}
         try:
-            text = path.read_text(encoding="utf-8")
+            # Python would make a line break of a carriage return alone, which
+            # TOML does not allow.
+            text = path.read_bytes().decode("utf-8")
         except UnicodeDecodeError as error:
             raise ManifestError(
                 [f"{path}: the file is not UTF-8 text"]

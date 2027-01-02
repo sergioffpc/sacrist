@@ -642,6 +642,27 @@ def test_a_byte_order_mark_is_named(tmp_path: pathlib.Path) -> None:
     ]
 
 
+def test_a_carriage_return_is_only_part_of_a_line_break(
+    tmp_path: pathlib.Path,
+) -> None:
+    package = helpers.hello_world(tmp_path)
+    path = package / "sacrist.toml"
+    text = '[package]\nname = "hello" # the name\rcxx = 20\n'
+    path.write_text(text, encoding="utf-8", newline="")
+
+    # Alone, it is not a line break for TOML: the rest would be hidden in what
+    # looks like a comment.
+    cleaned = helpers.sacrist("clean", cwd=package)
+
+    assert cleaned.returncode == 1
+    assert cleaned.stderr.startswith(f"error: {path}:2:26: invalid TOML: ")
+    assert cleaned.stderr.endswith("character '\\r'\n")
+
+    path.write_text(text.replace("\r", "\r\n"), encoding="utf-8", newline="")
+    cleaned = helpers.sacrist("clean", cwd=package)
+    assert cleaned.returncode == 0, cleaned.stderr
+
+
 def test_input_that_does_not_end_is_reported_at_the_end_of_the_file(
     tmp_path: pathlib.Path,
 ) -> None:
