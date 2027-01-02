@@ -15,6 +15,7 @@ built is for the other tests.
 
 from collections.abc import Mapping
 import contextlib
+import itertools
 import json
 import os
 import pathlib
@@ -260,9 +261,14 @@ def _check_manifest(parent: pathlib.Path, text: str) -> None:
 _COMMAND = hypothesis.strategies.sampled_from(("build", "test", "bench"))
 
 
+def _with(line: str) -> str:
+    """Returns a manifest with a dependency that has a line of its own."""
+    return f"{_START}[dependencies.x]\ngit = 'x'\n{line}\n"
+
+
 def _with_options(options: str) -> str:
     """Returns a manifest with the options of a dependency."""
-    return f"{_START}[dependencies.x]\ngit = 'x'\noptions = {{ {options} }}\n"
+    return _with(f"options = {{ {options} }}")
 
 
 @strategies.settings(0.25)
@@ -272,6 +278,10 @@ def _with_options(options: str) -> str:
     text=_with_options(
         """A = "x ", B = "'x'", C = " ", D = "", E = "a;${b}" """
     ),
+    command="build",
+)
+@hypothesis.example(
+    text=_with_options("A = true, B = false, C = 1_0.5, D = 1_000, E = 1.10"),
     command="build",
 )
 def test_the_project_has_what_the_manifest_says_and_nothing_else(
@@ -289,8 +299,14 @@ def _with_path(path: str) -> str:
     return f"{_START}[[bin]]\nname = 'one'\npath = '{path}'\n"
 
 
-@strategies.settings()
-@hypothesis.given(text=strategies.suspicious_manifests(), command=_COMMAND)
+@strategies.settings(0.6)
+@hypothesis.given(
+    # Twice, as it is the one whose manifests are accepted.
+    text=strategies.hostile_manifests()
+    | strategies.hostile_manifests()
+    | strategies.suspicious_manifests(),
+    command=_COMMAND,
+)
 @hypothesis.example(text=_with_path('a") message("b.cpp'), command="build")
 @hypothesis.example(text=_with_path("a;b.cpp"), command="build")
 @hypothesis.example(text=_with_path("a\\b.cpp"), command="build")
@@ -298,10 +314,11 @@ def _with_path(path: str) -> str:
 @hypothesis.example(
     text=f"{_START}[lints]\nwarnings = ['all;-Werror']\n", command="build"
 )
-@hypothesis.example(
-    text=f"{_START}[dependencies.x]\ngit = 'x'\ntargets = ['a;b']\n",
-    command="build",
-)
+@hypothesis.example(text=_with("targets = ['a;b']"), command="build")
+@hypothesis.example(text=_with("targets = ['a b']"), command="build")
+# CMake would give it to the linker, as a flag.
+@hypothesis.example(text=_with("targets = ['-lx']"), command="build")
+@hypothesis.example(text=_with("provides = ['a/b']"), command="build")
 # One more option than the manifest has, if the line break got through.
 @hypothesis.example(text=_with_options(r'A = "x\nB:STRING=y"'), command="build")
 def test_no_name_or_value_becomes_code(
@@ -310,6 +327,8 @@ def test_no_name_or_value_becomes_code(
     with sandbox.sandbox(parent) as box:
         built = _build(box, text, command)
 
+        # For `--hypothesis-show-statistics`.
+        hypothesis.event("refused" if built.status else "accepted")
         if built.status:
             # It can only be refused for what it has in it.
             _check_message(built, box.manifest)
@@ -347,7 +366,13 @@ def _check_project(box: sandbox.Sandbox, text: str, command: str) -> None:
     calls = _calls(box, project)
     assert {call["cmd"] for call in calls} <= _COMMANDS
     expected = _said_by_manifest(box, values, command)
-    assert _said_by_cmake(calls) == expected
+    said = _said_by_cmake(calls)
+    assert said == expected
+    # What was expected comes from the manifest, where a name may be wrong.
+    for target in itertools.chain(*said["checked"].values()):
+        assert re.fullmatch(r"[\w.+:][\w.+:-]*", target, re.ASCII)
+    for package in said["packages"]:
+        assert re.fullmatch(r"\w[\w.+-]*", package, re.ASCII)
     for name, table in _dependencies(values).items():
         if name in expected["checked"] and "options" in table:
             _check_options(box, name, table["options"])
@@ -702,6 +727,8 @@ def _check_names(
 @hypothesis.given(text=strategies.damaged_lockfiles())
 # It was read as a line break.
 @hypothesis.example(text="version = 1\r")
+# It equals 1 for Python.
+@hypothesis.example(text="version = true")
 def test_any_lockfile_is_used_or_refused(
     parent: pathlib.Path, text: str
 ) -> None:
@@ -738,7 +765,9 @@ def _check_lockfile(parent: pathlib.Path, text: str) -> None:
         if locked.status == 0 or "needs to change" in locked.stderr:
             values = _parsed(text)
             assert values is not None
-            assert values.pop("version") == 1
+            version = values.pop("version")
+            assert type(version) is int
+            assert version == 1
             packages = values.pop("package", [])
             assert not values
             _check_changes(locked, [each["name"] for each in packages])
@@ -767,9 +796,7 @@ def _check_changes(locked: sandbox.Result, names: list[str]) -> None:
 
 @strategies.settings(0.5)
 @hypothesis.given(text=strategies.lockfiles())
-def test_a_valid_lockfile_is_read_however_it_is_written(
-    parent: pathlib.Path, text: str
-) -> None:
+def test_a_valid_lockfile_is_read(parent: pathlib.Path, text: str) -> None:
     names = [each["name"] for each in _values(text).get("package", [])]
     with sandbox.sandbox(parent) as box:
         box.manifest.write_text('[package]\nname = "x"\n', encoding="utf-8")
@@ -784,6 +811,8 @@ def test_a_valid_lockfile_is_read_however_it_is_written(
 
 @strategies.settings(0.15)
 @hypothesis.given(text=strategies.dependencies())
+# JSON may have two escapes for one character, which TOML does not take.
+@hypothesis.example(text=f"{_START}[dependencies.x]\ngit = '\U0001f600'\n")
 def test_what_sacrist_locks_is_what_it_reads(
     parent: pathlib.Path, text: str
 ) -> None:

@@ -36,8 +36,8 @@ jobs:
         run: uv sync --locked
       - name: Test
         # The smallest input that fails is in the log, after "Failing test
-        # case". The seed, which is the number of the run, gives the
-        # same files again.
+        # case". The seed, which is the number of the run, gives the same files
+        # again with the same Python, whose version pytest prints first.
         run: |
           uv run pytest tests/test_generated_files.py -n auto \
             --hypothesis-profile=long --hypothesis-seed=${{ github.run_id }}

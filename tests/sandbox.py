@@ -14,6 +14,7 @@ libraries that do not exist: what it writes on the way is what the tests read.
 from collections.abc import Iterator
 import contextlib
 import dataclasses
+import gc
 import io
 import os
 import pathlib
@@ -329,15 +330,23 @@ def _process_as_it_was(root: pathlib.Path) -> Iterator[None]:
     of the entries of the cache. No module of it is cached on disk, which would
     be a file outside the sandbox.
 
+    The garbage collector waits for the end. Hypothesis has a callback in it,
+    which fails if it is called where a file is nested so deeply that Python is
+    near its limit: Python then writes about that in the output of sacrist.
+
     Args:
         root: The directory of the sandbox.
     """
     handler = signal.getsignal(signal.SIGINT)
     writes_bytecode = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
+    collects = gc.isenabled()
+    gc.disable()
     try:
         yield
     finally:
+        if collects:
+            gc.enable()
         sys.dont_write_bytecode = writes_bytecode
         signal.signal(signal.SIGINT, handler)
         for descriptor in os.listdir("/proc/self/fd"):

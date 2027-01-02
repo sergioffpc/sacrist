@@ -9,7 +9,7 @@ Every strategy gives the text of a file, so that an input that failed can be
 kept as an explicit example, whatever becomes of the strategies.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 import dataclasses
 import datetime
 import json
@@ -391,126 +391,67 @@ def _lockfile_values(draw: _Draw) -> _Values:
     return values
 
 
-class _Writer:
-    """Writes values as TOML, in any of the ways that it has for them."""
-
-    def __init__(self, choose: Callable[[int], int]) -> None:
-        """Creates a writer.
-
-        Args:
-            choose: Returns one of the first numbers, given how many. 0 is the
-                usual way to write something.
-        """
-        self._choose = choose
-
-    def file(self, values: _Values) -> str:
-        """Returns the text of a file."""
-        lines: list[str] = []
-        self._lines(values, "", lines)
-        line_break = ("\n", "\r\n")[self._choose(2)]
-        return "".join(f"{line}{line_break}" for line in lines)
-
-    def value(self, value: Any) -> str:
-        """Returns a value, in one line."""
-        match value:
-            case bool():
-                return "true" if value else "false"
-            case int():
-                forms = [str(value)]
-                if value >= 0:
-                    forms += [hex(value), oct(value), bin(value), f"+{value}"]
-                forms.append(f"{value:_}")
-                return forms[self._choose(len(forms))]
-            case float() | str() | list() | dict():
-                return self._other(value)
-            case _:
-                return str(value.isoformat())
-
-    def _other(self, value: float | str | list[Any] | _Values) -> str:
-        """Returns a number with a fraction, a string, an array or a table."""
-        if isinstance(value, float):
-            return repr(value)
-        if isinstance(value, str):
-            return self._string(value)
-        if isinstance(value, list):
-            comma = (", ", ",", "  ,\n\t", ", # x\n")[self._choose(4)]
-            return f"[{comma.join(map(self.value, value))}]"
-        pairs = [
-            f"{self._key(key)} = {self.value(each)}"
-            for key, each in value.items()
-        ]
-        return f"{{ {', '.join(pairs)} }}"
-
-    def _lines(self, table: _Values, name: str, lines: list[str]) -> None:
-        """Adds the lines of a table, and of those in it.
-
-        Args:
-            table: The table.
-            name: Its name, as TOML has it. Empty for the whole file.
-            lines: Where to add them.
-        """
-        later = []
-        for key, value in table.items():
-            written = self._key(key)
-            inner = f"{name}.{written}" if name else written
-            is_array = isinstance(value, list) and all(
-                isinstance(each, dict) for each in value
-            )
-            if isinstance(value, dict) and not self._choose(3):
-                later.append((f"[{inner}]", inner, value))
-            elif is_array and value and not self._choose(3):
-                later += [(f"[[{inner}]]", inner, each) for each in value]
-            else:
-                lines.append(f"{written} = {self.value(value)}")
-        for header, inner, value in later:
-            lines += ["", f"{header}{('', ' # x')[self._choose(2)]}"]
-            self._lines(value, inner, lines)
-
-    def _key(self, key: str) -> str:
-        """Returns a key, with quotes if it needs them."""
-        if re.fullmatch(r"[A-Za-z0-9_-]+", key) and not self._choose(4):
-            return key
-        return self._string(key, is_key=True)
-
-    def _string(self, text: str, is_key: bool = False) -> str:
-        """Returns a string.
-
-        Args:
-            text: The string.
-            is_key: Whether it is a key, which has to be in one line.
-        """
-        way = self._choose(3 if is_key else 4)
-        is_literal = text.isprintable() and "'" not in text
-        if way == 1 and is_literal:
-            return f"'{text}'"
-        if way == 2:
-            return '"' + "".join(f"\\U{ord(each):08x}" for each in text) + '"'
-        # JSON leaves one control character as it is.
-        quoted = json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
-        if way == 3:
-            return f'""\n{quoted}""' if is_key else f'"""\n{quoted[1:-1]}"""'
-        return quoted
-
-
 def written(values: _Values) -> str:
-    """Returns the text of a file that holds some values, as people write it."""
-    return _Writer(lambda count: 0).file(values)
+    """Returns the text of a file that holds some values, as people write it.
 
-
-@st.composite
-def _in_any_way(draw: _Draw, values: st.SearchStrategy[_Values]) -> str:
-    """Draws the text of a file, in an unusual form or in the usual one.
-
-    Returns:
-        The text.
+    TOML has more ways to write most of them. They are all the same to sacrist,
+    which gets the values from `tomllib`.
     """
-    drawn = draw(values)
-    if draw(st.booleans()):
-        return written(drawn)
-    names = draw(st.permutations(list(drawn)))
-    return _Writer(lambda count: draw(st.integers(0, count - 1))).file(
-        {name: drawn[name] for name in names}
-    )
+    lines: list[str] = []
+    _add_lines(values, "", lines)
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _add_lines(table: _Values, name: str, lines: list[str]) -> None:
+    """Adds the lines of a table, and of those in it.
+
+    Args:
+        table: The table.
+        name: Its name, as TOML has it. Empty for the whole file.
+        lines: Where to add them.
+    """
+    later = []
+    for key, value in table.items():
+        inner = f"{name}.{_key(key)}" if name else _key(key)
+        if isinstance(value, dict):
+            later.append((f"[{inner}]", inner, value))
+        elif (
+            isinstance(value, list)
+            and value
+            and all(isinstance(each, dict) for each in value)
+        ):
+            later += [(f"[[{inner}]]", inner, each) for each in value]
+        else:
+            lines.append(f"{_key(key)} = {_value(value)}")
+    for header, inner, value in later:
+        lines += ["", header]
+        _add_lines(value, inner, lines)
+
+
+def _value(value: Any) -> str:
+    """Returns a value as TOML has it, in one line."""
+    match value:
+        case bool():
+            return "true" if value else "false"
+        case int() | float():
+            return repr(value)
+        case str():
+            # JSON leaves one control character as it is.
+            quoted = json.dumps(value, ensure_ascii=False)
+            return quoted.replace("\x7f", "\\u007f")
+        case list():
+            return f"[{', '.join(map(_value, value))}]"
+        case dict():
+            pairs = [
+                f"{_key(key)} = {_value(each)}" for key, each in value.items()
+            ]
+            return f"{{ {', '.join(pairs)} }}"
+    return str(value.isoformat())
+
+
+def _key(key: str) -> str:
+    """Returns a key as TOML has it, with quotes if it needs them."""
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else _value(key)
 
 
 def manifests() -> st.SearchStrategy[str]:
@@ -518,12 +459,25 @@ def manifests() -> st.SearchStrategy[str]:
 
     The sources that they name have to be there: `sources` lists them.
     """
-    return _in_any_way(_manifest_values())
+    return _in_any_order(_manifest_values())
 
 
 def lockfiles() -> st.SearchStrategy[str]:
     """Returns a strategy for lockfiles that sacrist accepts."""
-    return _in_any_way(_lockfile_values())
+    return _in_any_order(_lockfile_values())
+
+
+@st.composite
+def _in_any_order(draw: _Draw, values: st.SearchStrategy[_Values]) -> str:
+    """Draws the text of a file, with its tables in any order.
+
+    Returns:
+        The text.
+    """
+    drawn = draw(values)
+    return written(
+        {name: drawn[name] for name in draw(st.permutations(list(drawn)))}
+    )
 
 
 @st.composite
@@ -542,6 +496,21 @@ def dependencies(draw: _Draw) -> str:
 
 # The strings that are one of a few: any other is refused at once.
 _CHOICES = ("edition", "stdlib", "type", "preset", "hardening", "for")
+
+
+# What the strings that reach the tools can have, next to what is valid there.
+# CMake or git gets each of these characters from one of them.
+_ALLOWED = {
+    "path": r"[^/;\\$|]",
+    "warnings": r"[\w#+=.-]",
+    "git": r".",
+    "tag": r".",
+    "branch": r".",
+    "provides": r"[\w.+-]",
+    "targets": r"[\w.+:-]",
+    "options": r".",
+    "a key of options": r"[\w/.+-]",
+}
 
 
 def _places(values: Any, name: str = "") -> list[tuple[str, Any, Any]]:
@@ -565,7 +534,8 @@ def _places(values: Any, name: str = "") -> list[tuple[str, Any, Any]]:
         # sacrist does not use the first two.
         if key in ("metadata", "version", *_CHOICES):
             continue
-        kind = str(key) if is_table else name
+        # The names of the options are of the manifest, not of sacrist.
+        kind = str(key) if is_table and name != "options" else name
         if isinstance(value, str):
             found.append((kind, values, key))
         elif isinstance(value, dict | list):
@@ -574,15 +544,55 @@ def _places(values: Any, name: str = "") -> list[tuple[str, Any, Any]]:
 
 
 @st.composite
-def suspicious_manifests(draw: _Draw) -> str:
-    """Draws a manifest where any string may be code for some program.
+def hostile_manifests(draw: _Draw) -> str:
+    """Draws a manifest where a string of each kind may be code.
 
-    All of it is as in `manifests`, but for one name or value.
+    Each one only has characters that sacrist allows there, so that most of the
+    manifests are accepted, and what is in them gets to CMake.
 
     Returns:
         The text.
     """
     # Drawn first, they do not depend on how much the rest takes.
+    texts = draw(
+        st.lists(
+            _CODE | _STRINGS, min_size=len(_ALLOWED), max_size=len(_ALLOWED)
+        )
+    )
+    number = draw(st.integers(0, 999))
+    values = draw(_manifest_values(whole=True))
+    places = _places(values)
+    for (kind, allowed), text in zip(_ALLOWED.items(), texts, strict=True):
+        these = [place for place in places if place[0] == kind]
+        if not these:
+            continue
+        safe = "".join(
+            each
+            for each in text
+            if each.isprintable() and re.fullmatch(allowed, each, re.ASCII)
+        )
+        _, table, key = these[number % len(these)]
+        if kind == "path":
+            stem, suffix = posixpath.splitext(table[key])
+            table[key] = f"{stem}{safe}{suffix}"
+        elif key is None:
+            old = min(table)
+            table[f"{old}{safe}"] = table.pop(old)
+        else:
+            table[key] += safe
+    return written(values)
+
+
+@st.composite
+def suspicious_manifests(draw: _Draw) -> str:
+    """Draws a manifest where any string may be code for some program.
+
+    All of it is as in `manifests`, but for one name or value. Most of them are
+    refused for it.
+
+    Returns:
+        The text.
+    """
     text = draw(_CODE | _STRINGS)
     form = draw(st.sampled_from(("{1}", "{0}{1}", "{1}{0}")))
     number = draw(st.integers(0, 999))
@@ -656,7 +666,7 @@ def _changed(draw: _Draw, texts: st.SearchStrategy[str]) -> str:
             # Most of the others are not TOML.
             case _:
                 key = line.partition("=")[0]
-                value = _Writer(lambda count: 0).value(draw(VALUES))
+                value = _value(draw(VALUES))
                 lines[number] = f"{key}= {value}"
         text = "\n".join(lines)
     return text
